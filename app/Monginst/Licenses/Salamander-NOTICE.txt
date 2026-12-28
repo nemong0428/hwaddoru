@@ -1,0 +1,12 @@
+Salamander Grand Piano V3+20161209
+Yamaha C5, stereo, 44.1 kHz / 16 bit, 16 velocity layers
+
+Samples and original SFZ by Alexander Holm
+Retuned version by Markus Fiedler
+Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+See CC-BY-3.0.txt for the license and README for the original credits.
+
+FreePats distribution
+https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html#SalamanderGrandPiano
+https://freepats.zenvoid.org/Piano/SalamanderGrandPiano/SalamanderGrandPianoV3+20161209_44khz16bit.tar.xz

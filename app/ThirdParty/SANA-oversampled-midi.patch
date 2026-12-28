@@ -1,0 +1,60 @@
+--- a/Source/PluginProcessor.cpp
++++ b/Source/PluginProcessor.cpp
+@@ -180,6 +180,10 @@
+ void PluginProcessor::prepareToPlay(double sampleRate, int32_t samplesPerBlock) {
+   lastHighcut=lastLowcut=-1;
+   oversampledStorage.setSize(getTotalNumOutputChannels(), samplesPerBlock * UP_SAMPLING_FACTOR);
++  // Hwaddoru: reuse storage on the render thread. MIDI timing is precise
++  // even when a reset and another event fall within the first 32 samples.
++  eventsToAdd.ensureSize(65536);
++  synth.setMinimumRenderingSubdivisionSize(1, true);
+   synth.clearSounds();
+   synth.clearVoices();
+   synth.setCurrentPlaybackSampleRate(sampleRate * UP_SAMPLING_FACTOR);
+@@ -222,7 +226,7 @@
+   procMidiMessages(buffer, midiMessages);
+ 
+   // 波形生成
+-  synth.renderNextBlock(upSampleBuffer, midiMessages, 0, upSampleBuffer.getNumSamples());
++  synth.renderNextBlock(upSampleBuffer, eventsToAdd, 0, upSampleBuffer.getNumSamples());
+ 
+   // アンチエイリアス
+   antiAliasFilter.process(buffer, upSampleBuffer, getTotalNumInputChannels(), getTotalNumOutputChannels());
+@@ -388,28 +392,13 @@
+ }
+ 
+ void PluginProcessor::procMidiMessages(const AudioBuffer<float>& buffer, const MidiBuffer& midiMessages) {
+-  auto midibuffer = midiMessages;
+-  auto startSample = 0;
+-  auto numSamples = buffer.getNumSamples();
+-
+-  MidiBuffer::Iterator i(midibuffer);
+-  MidiMessage message;
+-  int time;
+-
+-  {
+-    MidiBuffer::Iterator i2(eventsToAdd);
+-    const auto firstEventToAdd = eventsToAdd.getFirstEventTime();
+-    const auto scaleFactor =
+-        numSamples /
+-        (float)(eventsToAdd.getLastEventTime() + 1 - firstEventToAdd);
+-
+-    while (i2.getNextEvent(message, time)) {
+-      const int pos =
+-          jlimit(0, numSamples - 1,
+-                  roundToInt((time - firstEventToAdd) * scaleFactor));
+-      midibuffer.addEvent(message, startSample + pos);
+-    }
+-  }
+-
++  // The keyboard and host use device frames, while the oscillator renders
++  // oversampled frames. Leave the caller's MIDI buffer on its own timebase.
+   eventsToAdd.clear();
+-}
++  for (auto event : midiMessages) {
++    if (!isPositiveAndBelow(event.samplePosition, buffer.getNumSamples()))
++      continue;
++    eventsToAdd.addEvent(event.data, event.numBytes,
++                         event.samplePosition * UP_SAMPLING_FACTOR);
++  }
++}

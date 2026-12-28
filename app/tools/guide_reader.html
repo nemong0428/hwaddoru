@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">
+<title>화또루 가이드 · @VERSION@</title>
+<style>
+:root{--bg:#2b2a35;--panel:#343241;--edge:#514961;--lh:#85daeb;--dim:#bcb6d0;--fg:#f4f1fa;--glow:#464970;--size:17px}
+*{box-sizing:border-box}body,h1,h2,figure,p{margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.6 'Apple SD Gothic Neo','Malgun Gothic',sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+button,input,a{font:inherit;color:inherit;appearance:none}
+button,a{cursor:pointer;border:0;text-decoration:none}button{border-radius:4px;background:transparent;padding:7px 12px}button:hover,a:hover{background:#49435e;color:white}
+button:disabled{opacity:.36;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--lh);outline-offset:-2px}
+header,nav,.row,footer,.brand{display:flex;align-items:center;gap:8px}header{height:72px;border-bottom:1px solid var(--edge);padding:0 24px;background:#302e3b}
+.brand{min-width:261px;line-height:1.25}.brand img{image-rendering:pixelated;width:42px;height:42px}.brand strong,nav button,.pixel{font-family:Galmuri11,'Apple SD Gothic Neo','Malgun Gothic',sans-serif}
+.brand strong{font-size:19px}.brand small{display:block;color:var(--dim);font-size:11px;letter-spacing:.55px;margin-top:4px}
+nav button{font-weight:bold;padding:9px clamp(10px,2vw,32px)}nav button[aria-pressed=true]{color:var(--lh);background:#40445a;box-shadow:inset 0 -2px var(--lh)}
+.tools{margin-left:auto;white-space:nowrap}.tools button{padding:6px 10px}
+#frame{display:grid;grid-template-columns:290px 1fr;height:calc(100vh - 72px);height:calc(100dvh - 72px)}
+aside{background:var(--panel);border-right:1px solid var(--edge);padding:20px 10px 0;display:flex;flex-direction:column;overflow:hidden}
+#toc,main,dialog{overflow:auto;scrollbar-color:#696087 transparent;scrollbar-width:thin}
+aside .row{padding:0 6px;justify-content:space-between;color:var(--dim);font-size:14px;margin-bottom:8px}
+#q{background:#282635;border:1px solid #605277;padding:8px 10px;border-radius:4px;width:100%;min-width:0;color:white}#q::placeholder{color:var(--dim)}
+#clear{white-space:nowrap}#jump{color:var(--lh)}#toc{padding-right:4px;padding-bottom:18px}
+h3{font-size:13px;color:var(--lh);padding:14px 9px 6px;margin:0}
+#toc button{font-size:14px;display:grid;grid-template-columns:22px 1fr;gap:7px;width:100%;padding:9px 10px;text-align:left;align-items:baseline}
+#toc button span{font:12px monospace;color:#b5aacb}
+#toc button[aria-current=true]{background:var(--glow);box-shadow:inset 3px 0 var(--lh);color:#a1edff;font-weight:bold}
+#right{min-width:0;min-height:0;display:grid;grid-template-rows:1fr auto}
+main{outline:none}article{max-width:854px;padding:clamp(22px,3.5vw,54px) clamp(25px,4vw,58px) 56px;margin:0 auto;font-size:var(--size)}
+.crumb{font-weight:600;color:var(--lh);font-size:.83em;letter-spacing:.5px}
+h1{font-size:1.83em;line-height:1.35;letter-spacing:-.035em;margin:10px 0 14px}
+.intro{color:#d7d3e5;font-size:1.05em}h2{font-size:1.17em;line-height:1.4;color:var(--lh);margin:2em 0 .53em}p{line-height:1.85;white-space:pre-wrap;margin:0 0 1.1em}
+mark{background:#645077;color:#ffe2ab}figure{margin:28px 0 26px}figure button{display:block;padding:0;width:100%;cursor:zoom-in;background:#272631;border:1px solid #625476;overflow:hidden}figure img{display:block;width:100%;height:auto;max-height:420px;object-fit:contain}figcaption{color:var(--dim);margin-top:8px;font-size:.84em}
+audio{display:block;width:100%;max-width:430px;margin:0 0 16px}small.credit{display:block;color:var(--dim);margin-top:12px;font-size:13px}a,.jumpLink{display:inline-block;background:#464060;border:1px solid #6b6087;color:#d4f7ff;padding:7px 14px;border-radius:4px;font-size:.9em;margin:0 8px 8px 0}
+.callout{border-left:3px solid var(--lh);padding:14px 15px 10px;background:#353544;margin-top:20px}.callout p{font-size:.9em;margin-bottom:12px}
+footer{justify-content:space-between;border-top:1px solid var(--edge);padding:10px 22px;font-size:14px;background:#302e3b;color:var(--dim)}
+footer button{color:var(--fg)}#next{color:var(--lh)}
+dialog{max-width:98vw;max-height:98vh;padding:10px;background:var(--bg);border:1px solid #766491;border-radius:6px}
+dialog::backdrop{background:#171620eb}dialog img{max-width:92vw;max-height:80vh;display:block;cursor:zoom-out}
+dialog .row{justify-content:space-between;padding:6px 0}dialog button{white-space:nowrap;background:var(--glow)}
+#menu{display:none}
+@media(max-width:820px){
+header{height:111px;padding:8px 12px;flex-wrap:wrap;justify-content:space-between;gap:4px}
+.brand{min-width:0}.brand img{height:34px;width:34px}.brand strong{font-size:16px}.brand small{font-size:10px}
+nav{order:4;width:100%;gap:3px}nav button{flex:1;font-size:14px;padding:8px 3px}
+#frame{height:calc(100vh - 111px);height:calc(100dvh - 111px);display:block}
+#right{height:100%}#menu{display:inline-block;color:var(--lh);font-size:14px;padding:6px}
+aside{display:none;position:fixed;inset:111px 0 0;z-index:4;border-right:0}
+body.open aside{display:flex}article{padding:26px 20px 44px}h1{font-size:1.52em}
+dialog img{max-height:none;max-width:none}dialog{width:97vw}dialog .row{position:sticky;left:0;top:0;background:var(--bg);font-size:13px}
+}
+@media print{
+header,aside,footer,.callout,dialog,.jumpLink{display:none!important}body{background:white;color:black}
+#frame,#right,main{height:auto;display:block;overflow:visible}article{max-width:none;padding:0;font-size:11pt}
+p,.crumb,h2,figcaption{color:#1c2230!important}h2{break-after:avoid}figure{break-inside:avoid}
+}
+</style>
+<header>
+<div class="brand"><img alt="" src="@PLANET@"><div><strong>화또루 가이드</strong><small>@VERSION@ · by nemong</small></div></div>
+<nav aria-label="분야"></nav>
+<div class="tools"><button id="down" aria-label="글자 작게">가 −</button><button id="up" aria-label="글자 크게">가 +</button></div>
+<button id="menu" aria-expanded="false" aria-controls="side">목차</button>
+</header>
+<div id="frame">
+<aside id="side">
+<div class="row"><input id="q" type="search" autocomplete="off" aria-label="전체 검색" placeholder="전체 검색   ⌘ / Ctrl + F"><button id="clear">지우기</button></div>
+<div class="row"><span id="count" role="status"></span><button id="jump"></button></div>
+<div id="toc"></div>
+</aside>
+<div id="right">
+<main tabindex="-1"><article></article></main>
+<footer><button id="prev">← 이전</button><span id="pos"></span><button id="next">다음 →</button></footer>
+</div>
+</div>
+<dialog><div class="row"><span id="caption"></span><button id="close">닫기</button></div><img alt="확대 화면" id="zoom"></dialog>
+<script id="data" type="application/json">@BOOK@</script>
+<script>
+'use strict';
+const $=sel=>document.querySelector(sel);
+const {tabs,chapters,pictures,downloads,credit,preview}=JSON.parse($('#data').textContent);
+const article=$('article'),main=$('main'),toc=$('#toc'),input=$('#q'),modal=$('dialog');
+const clean=s=>s.normalize('NFKC').toLowerCase().replace(/[\s_.-]/g,'');
+const aliases=new Map(Object.entries({미디:'MIDI',믹서:'Mixer',믹서창:'Mixer',오토메이션:'Automation',오토메이션편집:'Automation',레이어:'Layer',벨로시티:'Velocity',리버브:'Reverb',딜레이:'Delay',플레이리스트:'Playlist',템포:'BPM',파미신스:'FAMISYNTH',사나:'SANA',바이얼:'Vial',몽인스트:'Monginst',팝컷:'Pop Cut',팝컷그랜드:'Pop Cut Grand',익스포트:'내보내기',피아노롤:'Piano Roll',피아노롤편집:'Piano Roll',솔로:'Solo',뮤트:'Mute',플러그인검사:'플러그인 점검'}));
+const alias=s=>aliases.get(clean(s))||s;
+const previewLink=URL.createObjectURL(new Blob([Uint8Array.from(atob(preview.split(',')[1]),ch=>ch.charCodeAt(0))],{type:'audio/mpeg'}));
+const byId=id=>chapters.find(c=>c.id===id);
+const index=chapters.map(c=>clean([c.title,c.intro,c.fig?.caption,...c.sections.flatMap(s=>[s.heading,s.body])].join(' ')));
+const last=tabs.map((_,i)=>chapters.find(c=>c.tab===i)), offsets=new Map();
+let active=0,current=null,results=[],words=[],scale=17;
+function node(parent,name,txt,css){
+  const el=document.createElement(name);if(txt)el.textContent=txt;if(css)el.className=css;parent.append(el);return el;
+}
+function bodyText(parent,name,text,cls){
+  const el=node(parent,name,'',cls);
+  if(!words.length){el.textContent=text;return el;}
+  const pattern=new RegExp([...new Set(words.flatMap(w=>[w,alias(w)]))].map(w=>w.replace(/[.*+?^$()|[\]\\]/g,'\\$&')).join('|'),'giu');
+  let pos=0;for(const m of text.matchAll(pattern)){
+    el.append(text.slice(pos,m.index));node(el,'mark',m[0]);pos=m.index+m[0].length;
+  }
+  el.append(text.slice(pos));return el;
+}
+function menu(show){
+  document.body.classList.toggle('open',show);$('#menu').setAttribute('aria-expanded',show);
+  $('#menu').textContent=show?'닫기':'목차';
+}
+function draw(c){
+  article.querySelector('audio')?.pause();
+  article.replaceChildren();main.scrollTop=0;
+  if(!c){node(article,'h1','검색 결과가 없습니다');node(article,'p','검색어를 줄이거나 지우기를 눌러 목차로 돌아가세요.');return;}
+  document.title=c.title+' · 화또루 가이드';
+  node(article,'div',tabs[c.tab]+'   /   '+c.group+'   '+c.num,'crumb');
+  bodyText(article,'h1',c.title);bodyText(article,'p',c.intro,'intro');
+  if(c.id==='learn-1'){
+    const b=node(article,'button','작은별 실습으로 이동 →','jumpLink');
+    b.onclick=()=>go('lab-1');
+  }
+  if(c.id==='lab-1'){
+    const box=node(article,'div','','callout');
+    node(box,'p','기존 작업을 저장하고 ‘빈 실습’을 내려받으세요. 화또루에서 열어 Cmd/Ctrl+Shift+S로 다른 이름으로 저장합니다. 소리가 나지 않으면 도움말 → 업데이트…에서 소리 라이브러리를 받으세요. Piano 01을 더블클릭하고 ‘기본’ 도구와 Snap을 켠 뒤 격자를 1/4로 맞춰 2단계부터 시작하세요. 앱에서 바로 연습하려면 작업 화면에서 F1 → 작곡 입문 → 실습 바로가기를 누르세요.');
+    node(box,'p','완성 예시 미리 듣기  ·  Salamander Grand Piano  ·  10초');
+    const player=node(box,'audio');player.controls=true;player.preload='metadata';player.src=previewLink;
+    player.setAttribute('aria-label','작은별 여덟 마디 미리 듣기');
+    for(const item of downloads){
+      const a=node(box,'a',item.label+' ↓');a.download=item.filename;a.href=item.href;
+    }
+  }
+  function illustration(i){
+    if(c.fig?.after!==i)return;
+    const f=node(article,'figure'),b=node(f,'button'),im=node(b,'img');
+    im.alt=c.fig.caption;im.src=pictures[c.fig.file];b.title='확대해서 보기';
+    b.onclick=()=>{$('#zoom').src=im.src;$('#caption').textContent=im.alt;modal.showModal();modal.scrollTo(0,0);};
+    bodyText(f,'figcaption','확대해서 보기  ·  '+im.alt);
+  }
+  illustration(0);
+  c.sections.forEach((s,i)=>{
+    bodyText(article,'h2',s.heading);
+    for(const p of s.body.split(/\n\n+/))bodyText(article,'p',p);
+    illustration(i+1);
+  });
+  if(c.source){const a=node(article,'a','1878년판 악보 열기 ↗');a.href=c.source;a.target='_blank';a.rel='noopener noreferrer';node(article,'small',credit,'credit');}
+}
+function choose(c,retain=false){
+  if(current&&!words.length)offsets.set(current.id,main.scrollTop);
+  current=c;const n=results.indexOf(c);
+  if(c&&!words.length)last[active]=c;
+  for(const b of toc.querySelectorAll('button'))b.setAttribute('aria-current',b.dataset.id===c?.id);
+  const here=toc.querySelector('[aria-current=true]');
+  if(here)here.scrollIntoView({block:'nearest'});
+  $('#prev').disabled=n<=0;$('#next').disabled=n<0||n===results.length-1;
+  $('#pos').textContent=n<0?'':(n+1)+'  /  '+results.length;
+  draw(c);
+  if(!retain)menu(false);
+  if(!c)return;
+  if(!words.length){
+    if(location.hash!=='#'+c.id)location.hash=c.id;
+    main.scrollTop=offsets.get(c.id)||0;
+  }else{
+    const m=article.querySelector('mark');
+    if(m&&!m.closest('h1,.intro'))main.scrollTop=m.getBoundingClientRect().top-main.getBoundingClientRect().top-90;
+  }
+}
+function show(preferred,retain=false){
+  if(current&&!words.length)offsets.set(current.id,main.scrollTop);
+  current=null;
+  words=input.value.trim().split(/\s+/).filter(Boolean);
+  const terms=words.map(clean).filter(Boolean),needle=clean(input.value),names=[needle,clean(alias(input.value))];
+  results=chapters.filter((c,i)=>words.length?terms.length&&terms.every(w=>index[i].includes(w)||index[i].includes(clean(alias(w)))):c.tab===active);
+  $('#clear').disabled=!input.value;$('#count').textContent=(words.length?'전체 검색  ':'목차  ')+results.length+'개';
+  $('#jump').textContent=words.length?'목차로':['실습 바로가기','용어집','Layer 실습'][active];
+  [...$('nav').children].forEach((b,i)=>b.setAttribute('aria-pressed',!words.length&&i===active));
+  toc.replaceChildren();let group='';
+  for(const c of results){
+    if(group!==c.group){group=c.group;node(toc,'h3',(words.length?tabs[c.tab]+' · ':'')+group);}
+    const b=node(toc,'button');node(b,'span',c.num);b.append(document.createTextNode(c.title));
+    b.dataset.id=c.id;b.onclick=()=>{choose(c);main.focus();};
+  }
+  const best=words.length?(results.find(c=>names.includes(clean(c.title)))||results.find(c=>names.some(n=>clean(c.title).startsWith(n)))||results.find(c=>names.some(n=>clean(c.title).includes(n)))):preferred;
+  choose(best||results[0],retain);
+}
+function go(id){
+  const c=byId(id)||last[active];active=c.tab;input.value='';show(c);
+}
+function reset(){go((current||last[active]).id);}
+function step(n){if(!current)return;const c=results[results.indexOf(current)+n];if(c)choose(c);}
+function size(d){scale=Math.min(24,Math.max(14,scale+d));document.documentElement.style.setProperty('--size',scale+'px');$('#up').disabled=scale===24;$('#down').disabled=scale===14;}
+tabs.forEach((label,i)=>{node($('nav'),'button',label).onclick=()=>go(last[i].id);});
+$('#menu').onclick=()=>menu(!document.body.classList.contains('open'));
+$('#jump').onclick=()=>words.length?reset():go(['lab-1','manual-12','sound-8'][active]);
+$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);
+$('#up').onclick=()=>size(1);$('#down').onclick=()=>size(-1);
+$('#zoom').onclick=$('#close').onclick=()=>modal.close();
+input.oninput=()=>{if(!input.value.trim()&&current&&words.length){active=current.tab;show(current,true);}else show(last[active],true);};$('#clear').onclick=reset;
+window.addEventListener('hashchange',()=>{if(location.hash.slice(1)!==current?.id&&!words.length)go(location.hash.slice(1)||'learn-1');});
+document.addEventListener('keydown',e=>{
+  if(e.isComposing||modal.open||e.target.closest('audio'))return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();if(matchMedia('(max-width: 820px)').matches)menu(true);input.focus();input.select();return;}
+  if(e.key==='Escape'){if(words.length)reset();else menu(false);return;}
+  if(e.target===input){if(e.key==='Enter'&&current){menu(false);main.focus();}return;}
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1);
+});
+go(location.hash.slice(1));
+</script>
+</html>

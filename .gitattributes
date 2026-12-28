@@ -1,0 +1,12 @@
+# 패치는 줄 끝까지 원본과 같아야 적용된다.
+*.patch -text -whitespace
+*.bank binary
+*.sf2 binary
+*.sh text eol=lf
+*.cmd -text whitespace=cr-at-eol
+app/windows/*.txt -text whitespace=cr-at-eol
+app/ThirdParty/TinySoundFont/tsf.h -text whitespace=cr-at-eol
+app/Monginst/ThirdParty/tiny.h -text whitespace=cr-at-eol
+
+# Preserve the upstream sample documentation verbatim.
+app/Monginst/Licenses/Salamander-README.txt -text -whitespace

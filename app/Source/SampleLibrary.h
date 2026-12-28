@@ -1,0 +1,30 @@
+#pragma once
+#include "Model.h"
+#include <map>
+
+namespace hw {
+struct SampleInfo21 {int patches=0,banks=0;juce::int64 bytes=0;};
+SampleInfo21 inspectBanks21(const juce::File&);
+juce::File activeSamples21();
+juce::File defaultSamples21();
+bool isSampleLibrary(const juce::String& instrument);
+juce::String sampleLibraryName(const juce::String& instrument);
+juce::StringArray samplePatches(const juce::String& instrument);
+juce::String samplePatchName(const juce::String& instrument, const juce::String& patch);
+juce::String samplePatchGroup(const juce::String& instrument, const juce::String& patch);
+juce::Range<int> sampleNoteRange(const juce::String& instrument, const juce::String& patch);
+float sampleGain25(const juce::String& instrument, const juce::String& patch);
+int sampleDefaultSwitch(const juce::String& instrument, const juce::String& patch);
+int samplePreviewNote(const juce::String& instrument, const juce::String& patch, int keyswitch = -1, int velocity = 100);
+std::map<int, juce::String> sampleSwitchMap(const juce::String& instrument, const juce::String& patch);
+// Notes that had to wait for the disk during live playback, over all samplers.
+unsigned sampleGaps() noexcept;
+// False while a sampler is still reading the beginning of its samples.
+bool sampleHeadsReady(const juce::AudioProcessor*) noexcept;
+// For checks that play faster than real time. While the result is held, live
+// samplers of this patch read the disk whenever they need it, like offline ones.
+std::shared_ptr<const void> assumeSamplesRead(const juce::String& instrument, const juce::String& patch={});
+// A generated one-key instrument for tests. Its sample is unread until arrive() is called.
+std::unique_ptr<juce::AudioProcessor> makeUnreadSampler(std::function<void()>& arrive);
+std::unique_ptr<juce::AudioProcessor> makeSampleInstrument(const Track&, juce::String& error);
+}

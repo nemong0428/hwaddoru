@@ -1,0 +1,4 @@
+https://github.com/schellingb/TinySoundFont/tree/853a0a171759f1ddba0de1442133a75912bbeffa
+
+Hwaddoru modifications, 2026-12-28
+Validate SoundFont tables and reads before creating presets. Reject invalid references and guard region allocation and writes.

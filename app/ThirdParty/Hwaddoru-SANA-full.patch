@@ -1,0 +1,1588 @@
+diff --git a/Source/DSP/AmpEnvelope.cpp b/Source/DSP/AmpEnvelope.cpp
+index 92c32fadee1eca56c8c0fab6a53aee7e6e1ae1d7..7abe28beea8d8b82efd4ee0b8dd1d6eb52242aa0 100644
+--- a/Source/DSP/AmpEnvelope.cpp
++++ b/Source/DSP/AmpEnvelope.cpp
+@@ -123,6 +123,8 @@ bool AmpEnvelope::isEchoEnded() {
+ void AmpEnvelope::cycle(float sampleRate) {
+   _sampleRate = sampleRate;
+   switch (_ampState) {
++    case AMPENV_STATE::ECHO:
++      break; // stay at the floor until the next gate
+     // Attack状態時の更新処理
+     case AMPENV_STATE::ATTACK:
+       _value = _timer * (2.0f - _timer);
+diff --git a/Source/DSP/ColorEnvelope.cpp b/Source/DSP/ColorEnvelope.cpp
+index a64956b7faa57ed732c88e52ad70a30b78cee03a..07269541c068b718daff161e8e500a01d594f643 100644
+--- a/Source/DSP/ColorEnvelope.cpp
++++ b/Source/DSP/ColorEnvelope.cpp
+@@ -70,6 +70,7 @@ float ColorEnvelope::getManipulateAngle() {
+       return 0;
+     }
+   }
++  return 0.0f; // Unknown or disabled mode must leave pitch unchanged.
+ }
+ 
+ void ColorEnvelope::clear() {
+diff --git a/Source/DSP/MIDIEcho.h b/Source/DSP/MIDIEcho.h
+index 3a305c86d827cf2c776aa1f6de414eb522bca6b6..e67594af878877ad1f89be277ac4599a4be02464 100644
+--- a/Source/DSP/MIDIEcho.h
++++ b/Source/DSP/MIDIEcho.h
+@@ -1,82 +1,41 @@
+-#include <vector>
++#pragma once
++#include <JuceHeader.h>
+ 
++// Hwaddoru, 2026-12-28. GPLv3 like SANA 8BIT VST.
++// One delay at the device rate for the sum of the chip voices. A note can
++// release its voice immediately without cutting off any of its repeats.
+ class EchoBuffer {
+  public:
+-  EchoBuffer(int freq, float sec, int count) {
+-    sampleRate = freq;
+-    echoTime = sec;
+-    echoCount = count;
+-    init();
+-  };
+-
+-  ~EchoBuffer(){};
+-
+-  void init() {
+-    index = 0;
+-    bufSize = (int)(sampleRate * echoTime);
+-
+-    if (bufSize <= 0) {
+-      bufSize = 0;
+-    }
+-
+-    buf.resize(echoCount);
+-
+-    for (int i = 0; i < echoCount; ++i) {
+-      buf[i].resize(bufSize);
+-    }
+-
+-    for (int i = 0; i < echoCount; ++i) {
+-      for (int j = 0; j < bufSize; ++j) {
+-        buf[i][j] = 0.0f;
+-      }
+-    }
++  void prepare(double rate, float maxTime, int maxRepeat) {
++    sampleRate = rate;
++    capacity = jmax(1, roundToInt(rate * maxTime)) * maxRepeat;
++    samples.malloc(capacity);
++    clear();
+   }
+ 
+-  void addSample(float val, float amp) {
+-    if (index >= bufSize) {
+-      init();
+-    }
+-    for (int i = echoCount - 1; i > 0; --i) {
+-      buf[i][index] = buf[i - 1][index] * amp;
+-    }
+-    buf[0][index] = val * amp;
+-  };
+-
+-  float getSample(int repeatCount) {
+-    if (repeatCount >= echoCount) {
+-      init();
+-      return 0.0f;
+-    }
+-
+-    if (index >= bufSize) {
+-      init();
+-      return 0.0f;
+-    }
+-
+-    return buf[repeatCount][index];
+-  };
+-
+-  void updateParam(float sec, int count) {
+-    if (echoTime != sec || echoCount != count) {
+-      echoTime = sec;
+-      echoCount = count;
+-      init();
+-    }
+-  }
+-
+-  void cycle() {
+-    index += 1;
+-    if (index >= bufSize) {
+-      index = 0;
++  // The valid count keeps a reset constant-time even with a 15 s delay.
++  void clear() noexcept { write = valid = 0; }
++
++  void process(AudioBuffer<float>& block, int start, int end, float time,
++               int repeats, float gain) noexcept {
++    const int interval = jmax(1, roundToInt(sampleRate * time));
++    for (int n = start; n < end; ++n) {
++      float wet = 0.0f, level = gain;
++      for (int k = 1; k <= repeats && k * interval <= valid; ++k) {
++        const int at = write - k * interval;
++        wet += samples[at < 0 ? at + capacity : at] * level;
++        level *= gain;
++      }
++      samples[write] = block.getSample(0, n);
++      if (++write == capacity) write = 0;
++      if (valid < capacity) ++valid;
++      for (int c = 0; c < block.getNumChannels(); ++c)
++        block.addSample(c, n, wet);
+     }
+   }
+ 
+  private:
+-  std::vector<std::vector<float>> buf;
+-  int sampleRate;
+-  int echoCount;
+-  float echoTime;
+-
+-  int bufSize;
+-  int index;
++  HeapBlock<float> samples;
++  double sampleRate = 44100.0;
++  int capacity = 0, write = 0, valid = 0;
+ };
+diff --git a/Source/DSP/SimpleVoice.cpp b/Source/DSP/SimpleVoice.cpp
+index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0acee1e80293 100644
+--- a/Source/DSP/SimpleVoice.cpp
++++ b/Source/DSP/SimpleVoice.cpp
+@@ -12,7 +12,6 @@ SimpleVoice::SimpleVoice(
+   VibratoParameters* vibratoParams,
+   VoicingParameters* voicingParams,
+   OptionsParameters* optionsParams, 
+-  MidiEchoParameters* midiEchoParams,
+   WaveformMemoryParameters* waveformMemoryParams,
+   WavePatternParameters* wavePatternParams)
+   : _chipOscParamsPtr(chipOscParams),
+@@ -20,18 +19,14 @@ SimpleVoice::SimpleVoice(
+     _vibratoParamsPtr(vibratoParams),
+     _voicingParamsPtr(voicingParams),
+     _optionsParamsPtr(optionsParams),
+-    _midiEchoParamsPtr(midiEchoParams),
+     _waveformMemoryParamsPtr(waveformMemoryParams),
+     _wavePatternParams(wavePatternParams),
+     ampEnv(chipOscParams->Attack->get(), chipOscParams->Decay->get(),
+             chipOscParams->Sustain->get(), chipOscParams->Release->get(),
+-            midiEchoParams->EchoDuration->get() * midiEchoParams->EchoRepeat->get()),
++            0.0f),
+     vibratoEnv(vibratoParams->VibratoAttackTime->get(), 0.1f, 1.0f, 0.1f, 0.0f),
+     portaEnv(voicingParams->StepTime->get(), 0.0f, 1.0f, 0.0f, 0.0f),
+-    colorEnv(chipOscParams),
+-    eb((std::int32_t)getSampleRate(),
+-        (float)midiEchoParams->EchoDuration->get(),
+-      midiEchoParams->EchoRepeat->get()) {
++    colorEnv(chipOscParams) {
+   clear();
+ }
+ 
+@@ -54,9 +49,6 @@ void SimpleVoice::startNote(int midiNoteNumber, float velocity,
+   }
+   clear();
+ 
+-  eb.updateParam(_midiEchoParamsPtr->EchoDuration->get(),
+-                 _midiEchoParamsPtr->EchoRepeat->get());
+-
+   velocity = std::max(0.01f, velocity);
+   level = velocity * 0.8f;
+ 
+@@ -107,6 +99,13 @@ void SimpleVoice::stopNote(float /*velocity*/, bool allowTailOff) {
+   clearCurrentNote();
+ }
+ 
++void SimpleVoice::reset() {
++  portaAngleDelta = 0.0f;
++  ampEnv.releaseEnd();
++  clear();
++  clearCurrentNote();
++}
++
+ void SimpleVoice::pitchWheelMoved(int newPitchWheelValue) {
+   pitchBend = ((float)newPitchWheelValue - 8192.0f) / 8192.0f;
+ }
+@@ -119,8 +118,6 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+   // 現状のパラメータを取得しておく
+   // NOTE: 適宜取得すると何度も取得関数が走るため重くなる
+   auto currentWaveName = _chipOscParamsPtr->OscWaveType->getCurrentChoiceName();
+-  auto isEchoEnabled = _midiEchoParamsPtr->IsEchoEnable->get();
+-  auto echoRepeatCount = _midiEchoParamsPtr->EchoRepeat->get();
+   auto isVibratoEnabled = _vibratoParamsPtr->VibratoEnable->get();
+   auto isInVibratoDelay = 
+     (_vibratoParamsPtr->VibratoAttackDeleySwitch->get() == false) &&
+@@ -142,13 +139,8 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+   }
+ 
+   updateEnvParams(ampEnv, vibratoEnv, portaEnv);
+-  eb.updateParam(_midiEchoParamsPtr->EchoDuration->get(), _midiEchoParamsPtr->EchoRepeat->get());
+-
+   while (--numSamples >= 0) {
+-    // エンベロープにおいて，エフェクトエコーが終わっている or
+-    // リリース状態のとき
+-    if ((ampEnv.isReleaseEnded()) ||
+-        (isEchoEnabled && ampEnv.isEchoEnded())) {
++    if (ampEnv.isReleaseEnded()) {
+       clearCurrentNote();
+       clear();
+       break;
+@@ -158,18 +150,6 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+     auto currentSample = angle2wave(currentAngle, angleDelta, currentWaveName);
+     currentSample *= ampEnv.getValue() * level;
+ 
+-    //エコー処理とエコーレンダリング
+-    if (isEchoEnabled) {
+-      eb.addSample(currentSample, _midiEchoParamsPtr->VolumeOffset->get() / 100.0f);
+-      eb.cycle();
+-
+-      for (auto channelNum = outputBuffer.getNumChannels(); --channelNum >= 0;) {
+-        for (auto i = 0; i < echoRepeatCount; ++i) {
+-          outputBuffer.addSample(channelNum, startSample, eb.getSample(i));
+-        }
+-      }
+-    }
+-
+     // バッファ書き込み
+     for (auto channelNum = outputBuffer.getNumChannels(); --channelNum >= 0;) {
+       outputBuffer.addSample(channelNum, startSample, currentSample);
+@@ -187,7 +167,7 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+     }
+ 
+     //ピッチ処理
+-    const auto pitchBendFactor = pow(2.0f, pitchBend / 13.0f * pitchBendRange);
++    const auto pitchBendFactor = pow(2.0f, pitchBend / 12.0f * pitchBendRange);
+     const auto pitchModulationFactor = pow(2.0f, modulationFactor / 13.0f);
+     const auto sweepFactor = pow(2.0f, pitchSweep);
+     const auto colorFactor = colorEnv.getManipulateAngle() + 1;
+@@ -325,8 +305,7 @@ void SimpleVoice::updateEnvParams(AmpEnvelope& ampEnv, AmpEnvelope& vibratoEnv,
+                       _chipOscParamsPtr->Decay->get(),
+                       _chipOscParamsPtr->Sustain->get(),
+                       _chipOscParamsPtr->Release->get(),
+-                      _midiEchoParamsPtr->EchoDuration->get() *
+-                          _midiEchoParamsPtr->EchoRepeat->get());
++                      0.0f);
+   vibratoEnv.setParameters(_vibratoParamsPtr->VibratoAttackTime->get(), 0.1f, 1.0f, 0.1f, 0.0f);
+   portaEnv.setParameters(_voicingParamsPtr->StepTime->get(), 0.0f, 1.0f, 0.0f, 0.0f);
+ }
+\ No newline at end of file
+diff --git a/Source/DSP/SimpleVoice.h b/Source/DSP/SimpleVoice.h
+index 268e8602b5e77a076e671307c395bcb6546eb8fa..8bd8e05442a9cd69699ef989f9aa507797204c91 100644
+--- a/Source/DSP/SimpleVoice.h
++++ b/Source/DSP/SimpleVoice.h
+@@ -3,7 +3,6 @@
+ #include <JuceHeader.h>
+ #include "AmpEnvelope.h"
+ #include "ColorEnvelope.h"
+-#include "MIDIEcho.h"
+ #include "SimpleSound.h"
+ #include "Waveforms.h"
+ 
+@@ -13,7 +12,6 @@ class SimpleVoice : public SynthesiserVoice {
+               SweepParameters* sweepParams, VibratoParameters* vibratoParams,
+               VoicingParameters* voicingParams,
+               OptionsParameters* optionsParams,
+-              MidiEchoParameters* midiEchoParams,
+               WaveformMemoryParameters* waveformMemoryParams,
+               WavePatternParameters* wavePatternParams);
+ 
+@@ -30,6 +28,8 @@ class SimpleVoice : public SynthesiserVoice {
+   virtual void renderNextBlock(AudioBuffer<float>& outputBuffer,
+                                int startSample, int numSamples) override;
+ 
++  void reset();
++
+  private:
+   void clear();
+   void patternWaveClear();
+@@ -41,9 +41,6 @@ class SimpleVoice : public SynthesiserVoice {
+   float currentAngle, vibratoAngle, angleDelta, portaAngleDelta = 0.0f;
+   float level;
+   float pitchBend, pitchSweep;
+-  std::vector<float> echoSamples;
+-
+-  EchoBuffer eb;
+ 
+   // Waveform用のパラメータ
+   Waveforms waveForms;
+@@ -58,7 +55,6 @@ class SimpleVoice : public SynthesiserVoice {
+   VibratoParameters* _vibratoParamsPtr;
+   VoicingParameters* _voicingParamsPtr;
+   OptionsParameters* _optionsParamsPtr;
+-  MidiEchoParameters* _midiEchoParamsPtr;
+   WaveformMemoryParameters* _waveformMemoryParamsPtr;
+   WavePatternParameters* _wavePatternParams;
+ 
+diff --git a/Source/EditorGUI.cpp b/Source/EditorGUI.cpp
+index ced614b5316132c17b6c2411ac909e731dbff6bd..4f2644117326d3b577a39354aba86212721b3854 100644
+--- a/Source/EditorGUI.cpp
++++ b/Source/EditorGUI.cpp
+@@ -1,231 +1,80 @@
++// Modified for Hwaddoru by nemong, 2026-11-01: shared studio theme and compact editor layout.
++// SANA synthesis and original parameter bindings: Masaki Mori, GPL-3.0.
+ #include "EditorGUI.h"
+-
+ #include "PluginProcessor.h"
+-#include "GUI/ScopeComponent.hpp"
+-
+-namespace {
+-const std::int32_t KEY_HEIGHT = 80;
+-const float KEY_WIDTH = 32.0f;
+-const float KEY_SCROLL_WIDTH = 32.0f;
+-const std::int32_t PANEL_MARGIN = 3;
+-
+-}  // namespace
+-
+-EditorGUI::EditorGUI(PluginProcessor &p)
+-    : AudioProcessorEditor(&p),
+-      processor(p),
+-      keyboardComponent(p.getKeyboardState(),
+-                        MidiKeyboardComponent::Orientation::horizontalKeyboard),
+-      OscButton("Wave", this),
+-      EffectButton("Effects", this),
+-      chipOscComponent(&p.chipOscParameters),
+-      sweepParamsComponent(&p.sweepParameters),
+-      vibratoParamsComponent(&p.vibratoParameters),
+-      voicingParamsComponent(&p.voicingParameters),
+-      optionsParamsComponent(&p.optionsParameters),
+-      waveformMemoryParamsComponent(&p.waveformMemoryParameters),
+-      midiEchoParamsComponent(&p.midiEchoParameters),
+-      filterParamsComponent(&p.filterParameters),
+-      wavePatternsComponent(&p.wavePatternParameters),
+-      scopeComponent(p.getAudioBufferQueue()) {
+-  /*
+-          TabComponentを使いたかったが，Tabだとメモリリークが収まらないので現在の形に．
+-          デストラクタ時にメモリリーク，CustomLookAndFeelまわりでエラーが取れない．
+-          安定化のためにアルファ切り替えによるGUI管理方式に変更
+-  */
+-
+-  {
+-    addAndMakeVisible(keyboardComponent);
+-    keyboardComponent.setKeyWidth(KEY_WIDTH);
+-    keyboardComponent.setScrollButtonWidth(KEY_SCROLL_WIDTH);
+-
+-    addAndMakeVisible(OscButton);
+-    addAndMakeVisible(EffectButton);
+-    OscButton.setToggleState(true);
+-    EffectButton.setToggleState(false);
+-  }
+-  {
+-    addAndMakeVisible(chipOscComponent);
+-    addAndMakeVisible(sweepParamsComponent);
+-    addAndMakeVisible(vibratoParamsComponent);
+-    addAndMakeVisible(voicingParamsComponent);
+-    addAndMakeVisible(optionsParamsComponent);
+-    addAndMakeVisible(waveformMemoryParamsComponent);
+-    addAndMakeVisible(scopeComponent);
+-    addAndMakeVisible(wavePatternsComponent);
+-  }
+-  {
+-    addAndMakeVisible(midiEchoParamsComponent);
+-    addAndMakeVisible(filterParamsComponent);
+-    addAndMakeVisible(scopeComponent);
+-  }
+-
+-  setSize(960, 540 + KEY_HEIGHT);
+-
+-  {
+-    customLookAndFeel = new LookAndFeel_V4(LookAndFeel_V4::getLightColourScheme());
+-
+-    customLookAndFeel->setColour(TextButton::ColourIds::buttonColourId, Colours::black);
+-    customLookAndFeel->setColour(TextButton::ColourIds::buttonOnColourId, Colours::black);
+-    customLookAndFeel->setColour(TextButton::ColourIds::textColourOffId, Colours::white);
+-    customLookAndFeel->setColour(TextButton::ColourIds::textColourOnId, Colours::white);
+-
+-    customLookAndFeel->setColour(Slider::ColourIds::trackColourId, Colours::lightgreen);
+-    customLookAndFeel->setColour(Slider::ColourIds::thumbColourId, Colours::greenyellow);
+-    customLookAndFeel->setColour(Slider::ColourIds::backgroundColourId, Colours::white);
+-    customLookAndFeel->setColour(Slider::ColourIds::textBoxBackgroundColourId,Colours::black);
+-    customLookAndFeel->setColour(Slider::ColourIds::textBoxTextColourId, Colours::white);
+-
+-    customLookAndFeel->setColour(ToggleButton::ColourIds::textColourId, Colours::white);
+-    customLookAndFeel->setColour(ToggleButton::ColourIds::tickColourId, Colours::white);
+-    customLookAndFeel->setColour(ToggleButton::ColourIds::tickDisabledColourId, Colours::grey);
+-
+-    customLookAndFeel->setColour(ComboBox::ColourIds::arrowColourId, Colours::white);
+-    customLookAndFeel->setColour(ComboBox::ColourIds::backgroundColourId, Colours::black);
+-    customLookAndFeel->setColour(ComboBox::ColourIds::buttonColourId, Colours::white);
+-    customLookAndFeel->setColour(ComboBox::ColourIds::focusedOutlineColourId, Colours::white);
+-    customLookAndFeel->setColour(ComboBox::ColourIds::outlineColourId, Colours::lightgrey);
+-    customLookAndFeel->setColour(ComboBox::ColourIds::textColourId, Colours::white);
+-    
+-    customLookAndFeel->setColour(Label::textColourId, Colours::white);
+-
+-    for (Component* child : AudioProcessorEditor::getChildren()) {
+-      child->setLookAndFeel(customLookAndFeel);
+-    }
+-
+-  }
+-
+-  // init each GUI Alpha
+-  {
+-    scopeComponent.setVisible(true);
+-
+-    chipOscComponent.setVisible(true);
+-    sweepParamsComponent.setVisible(true);
+-    vibratoParamsComponent.setVisible(true);
+-    voicingParamsComponent.setVisible(true);
+-    optionsParamsComponent.setVisible(true);
+-    waveformMemoryParamsComponent.setVisible(true);
+-    midiEchoParamsComponent.setVisible(false);
+-    filterParamsComponent.setVisible(false);
+-  }
++#include "GUI/StudioStyle.h"
++
++EditorGUI::EditorGUI(PluginProcessor& p)
++    : AudioProcessorEditor(&p), processor(p),
++      keyboardComponent(p.getKeyboardState(), MidiKeyboardComponent::horizontalKeyboard),
++      OscButton("Wave", this), EffectButton("Mod / FX", this),
++      scopeComponent(p.getAudioBufferQueue()), chipOscComponent(&p.chipOscParameters),
++      sweepParamsComponent(&p.sweepParameters), vibratoParamsComponent(&p.vibratoParameters),
++      voicingParamsComponent(&p.voicingParameters), optionsParamsComponent(&p.optionsParameters),
++      waveformMemoryParamsComponent(&p.waveformMemoryParameters), midiEchoParamsComponent(&p.midiEchoParameters),
++      filterParamsComponent(&p.filterParameters), wavePatternsComponent(&p.wavePatternParameters) {
++    processor.scopeEnabled=true;
++    customLookAndFeel = new studio_ui::LookAndFeel();
++    setLookAndFeel(customLookAndFeel);
++    for (auto* c : std::initializer_list<Component*>{&keyboardComponent,&OscButton,&EffectButton,
++            &scopeComponent,&chipOscComponent,&sweepParamsComponent,&vibratoParamsComponent,
++            &voicingParamsComponent,&optionsParamsComponent,&waveformMemoryParamsComponent,
++            &midiEchoParamsComponent,&filterParamsComponent,&wavePatternsComponent}) addAndMakeVisible(c);
++    keyboardComponent.setKeyWidth(25.f); keyboardComponent.setScrollButtonWidth(24.f);
++    OscButton.button.setTooltip(juce::String::fromUTF8("파형과 Wave Pattern을 편집합니다."));
++    EffectButton.button.setTooltip(juce::String::fromUTF8("Vibrato, Pitch Sweep, Filter, MIDI Echo를 조절합니다."));
++    setSize(1060,720);
++    buttonClicked(&OscButton.button);
+ }
+ 
+ EditorGUI::~EditorGUI() {
+-  for (Component* child : getChildren()) {
+-    child->setLookAndFeel(nullptr);
+-  }
+-
+-  delete customLookAndFeel;
++    processor.scopeEnabled=false;
++    setLookAndFeel(nullptr);
++    delete customLookAndFeel;
+ }
+ 
+ void EditorGUI::paint(Graphics& g) {
+-  g.fillAll(BACKGROUND_COLOUR());
+-  g.setColour(Colours::white);
+-  g.setFont(Font(32, Font::bold));
+-  std::string VersionName = "Version ";
+-  VersionName += JucePlugin_VersionString;
+-  g.drawFittedText(VersionName, AudioProcessorEditor::getLocalBounds(),
+-                   Justification::topRight, 1);
++    using namespace studio_ui;
++    g.fillAll(bg);g.setColour(panel);g.fillRect(0,0,getWidth(),64);
++    g.setColour(line);g.drawHorizontalLine(63,0.f,(float)getWidth());
++    g.setColour(accent);g.drawEllipse(18,18,24,24,1);g.drawLine(15,39,45,20,1);g.fillEllipse(37,19,4,4);
++    g.setColour(ink);g.setFont(FontOptions(20,Font::bold));
++    g.drawText("SANA 8BIT",58,10,260,27,Justification::centredLeft);
++    g.setColour(muted);g.setFont(FontOptions(13));
++    g.drawText("CHIP SYNTHESIZER",59,35,260,19,Justification::centredLeft);
++    g.setColour(line);g.drawHorizontalLine(getHeight()-25,0.f,(float)getWidth());
++    g.setColour(muted);g.drawText("SANA by Masaki Mori  /  UI by nemong",16,getHeight()-24,getWidth()-180,24,Justification::centredLeft);
++    g.drawText("Hwaddoru",getWidth()-150,getHeight()-24,134,24,Justification::centredRight);
+ }
+ 
+ void EditorGUI::resized() {
+-  Rectangle<int> bounds = getLocalBounds();
+-
+-  keyboardComponent.setBounds(bounds.removeFromBottom(KEY_HEIGHT));
+-
+-  {
+-    Rectangle<int> area = bounds.removeFromTop(40);
+-    OscButton.setBounds(area.removeFromLeft(80));
+-    EffectButton.setBounds(area.removeFromLeft(80));
+-  }
+-
+-  // Oscillator Page
+-  if (OscButton.button.getToggleState() == true) {
+-    Rectangle<int> mainbounds = bounds;
+-    {
+-      Rectangle<int> leftArea =
+-          mainbounds.removeFromLeft(bounds.getWidth() * 0.45f);
+-      chipOscComponent.setBounds(
+-          leftArea.removeFromTop(leftArea.getHeight() * 0.6f).reduced(PANEL_MARGIN));
+-      scopeComponent.setBounds(leftArea.reduced(PANEL_MARGIN));
+-    }
+-    {
+-      Rectangle<int> rightArea = mainbounds;
+-      auto HEIGHT = rightArea.getHeight();
+-      waveformMemoryParamsComponent.setBounds(
+-        rightArea.removeFromTop(HEIGHT * 0.6f).reduced(PANEL_MARGIN)
+-      );
+-      
+-      wavePatternsComponent.setBounds(rightArea);
+-    }
+-  }
+-
+-  if (EffectButton.button.getToggleState() == true) {
+-    Rectangle<int> mainbounds = bounds;
+-    {
+-      Rectangle<int> leftArea = mainbounds.removeFromLeft(bounds.getWidth() * 0.45f);
+-      chipOscComponent.setBounds(leftArea.removeFromTop(leftArea.getHeight() * 0.6f).reduced(PANEL_MARGIN));
+-      scopeComponent.setBounds(leftArea.reduced(PANEL_MARGIN));
++    OscButton.setBounds(getWidth()-224,15,94,34);EffectButton.setBounds(getWidth()-126,15,110,34);
++    auto bounds=getLocalBounds().withTrimmedTop(76).withTrimmedBottom(34).reduced(16,0);
++    keyboardComponent.setBounds(bounds.removeFromBottom(68));bounds.removeFromBottom(12);
++    auto left=bounds.removeFromLeft(370);bounds.removeFromLeft(12);
++    chipOscComponent.setBounds(left.removeFromTop(jmin(348,left.getHeight()-140)));
++    left.removeFromTop(12);scopeComponent.setBounds(left);
++    if(OscButton.button.getToggleState()) {
++        auto upper=bounds.removeFromTop(bounds.getHeight()*56/100);
++        waveformMemoryParamsComponent.setBounds(upper);bounds.removeFromTop(12);wavePatternsComponent.setBounds(bounds);
++    } else {
++        const int row=(bounds.getHeight()-24)/3;
++        auto placePair=[&](Component& a,Component& b,Rectangle<int> r) {
++            const int width=(r.getWidth()-12)/2;
++            a.setBounds(r.removeFromLeft(width));r.removeFromLeft(12);b.setBounds(r);
++        };
++        placePair(vibratoParamsComponent,sweepParamsComponent,bounds.removeFromTop(row));bounds.removeFromTop(12);
++        placePair(midiEchoParamsComponent,filterParamsComponent,bounds.removeFromTop(row));bounds.removeFromTop(12);
++        placePair(voicingParamsComponent,optionsParamsComponent,bounds);
+     }
+-    {
+-      Rectangle<int> rightArea = mainbounds;
+-      auto boundsHeight = rightArea.getHeight() / 3.f;
+-      auto boundsWidth = rightArea.getWidth() / 2.f;
+-      {
+-        auto bounds = rightArea.removeFromTop(boundsHeight);
+-        vibratoParamsComponent.setBounds(bounds.removeFromLeft(boundsWidth));
+-        sweepParamsComponent.setBounds(bounds);
+-      }
+-      {
+-        auto bounds = rightArea.removeFromTop(boundsHeight);
+-        midiEchoParamsComponent.setBounds(bounds.removeFromLeft(boundsWidth));
+-        filterParamsComponent.setBounds(bounds);
+-      }
+-      {
+-        auto bounds = rightArea.removeFromTop(boundsHeight);
+-        voicingParamsComponent.setBounds(bounds.removeFromLeft(boundsWidth));
+-        optionsParamsComponent.setBounds(bounds);
+-      }
+-    }
+-  }
+ }
+ 
+ void EditorGUI::buttonClicked(Button* button) {
+-  {
+-    chipOscComponent.setVisible(false);
+-    sweepParamsComponent.setVisible(false);
+-    vibratoParamsComponent.setVisible(false);
+-    voicingParamsComponent.setVisible(false);
+-    optionsParamsComponent.setVisible(false);
+-    waveformMemoryParamsComponent.setVisible(false);
+-    midiEchoParamsComponent.setVisible(false);
+-    filterParamsComponent.setVisible(false);
+-    scopeComponent.setVisible(false);
+-    wavePatternsComponent.setVisible(false);
+-
+-    OscButton.setToggleState(false);
+-    EffectButton.setToggleState(false);
+-  }
+-
+-  if (button == &OscButton.button) {
+-    chipOscComponent.setVisible(true);
+-    waveformMemoryParamsComponent.setVisible(true);
+-    scopeComponent.setVisible(true);
+-    wavePatternsComponent.setVisible(true);
+-
+-    OscButton.setToggleState(true);
+-  } else if (button == &EffectButton.button) {
+-    chipOscComponent.setVisible(true);
+-    scopeComponent.setVisible(true);
+-
+-    sweepParamsComponent.setVisible(true);
+-    vibratoParamsComponent.setVisible(true);
+-    midiEchoParamsComponent.setVisible(true);
+-    filterParamsComponent.setVisible(true);
+-    voicingParamsComponent.setVisible(true);
+-    optionsParamsComponent.setVisible(true);
+-
+-    EffectButton.setToggleState(true);
+-  }
+-  resized();
+-}
+\ No newline at end of file
++    const bool wave=button==&OscButton.button;
++    OscButton.setToggleState(wave);EffectButton.setToggleState(!wave);
++    // Common controls stay visible so their text editors retain focus/labels across page changes.
++    waveformMemoryParamsComponent.setVisible(wave);wavePatternsComponent.setVisible(wave);
++    for(auto* c:std::initializer_list<Component*>{&sweepParamsComponent,&vibratoParamsComponent,
++            &midiEchoParamsComponent,&filterParamsComponent,&voicingParamsComponent,&optionsParamsComponent}) c->setVisible(!wave);
++    resized();repaint();
++}
+diff --git a/Source/GUI/ColourPalette.h b/Source/GUI/ColourPalette.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..017ae6f1a660f29818c4654cfe2c337b59704f49
+--- /dev/null
++++ b/Source/GUI/ColourPalette.h
+@@ -0,0 +1,24 @@
++// Hwaddoru presentation palette, supplied by nemong (chasm-32x.png).
++#pragma once
++#include <JuceHeader.h>
++namespace studio_ui {
++inline const juce::Colour bg{0xff32313b}, purple{0xff463c5e},
++    panel=bg.interpolatedWith(purple,.20f), control=purple,
++    line{0xff5d4776}, ink{0xffffffff}, muted{0xff85daeb}, accent{0xff85daeb},
++    selection{0xff444774}, warning{0xfff5daa7}, keyWhite{0xff9da7b4}, keyBlack{0xff242c38}, sanaKeyWhite{0xffabb4be}, sanaKeyBlack{0xff252d39};
++inline const juce::Colour trackColours[]{
++    juce::Colour(0xff85daeb),juce::Colour(0xfff5daa7),juce::Colour(0xff5fa1e7),
++    juce::Colour(0xffca60ae),juce::Colour(0xff8dd894),juce::Colour(0xfff3a787),
++    juce::Colour(0xff4ab9a3),juce::Colour(0xffab58a8)};
++inline juce::Colour trackColour(int index) { return trackColours[index % 8]; }
++// Preserve stored project colours; only adapt their presentation to the current palette.
++inline juce::Colour displayTrackColour(juce::Colour source) {
++    auto result=trackColours[0]; int best=3*256*256;
++    for(auto c:trackColours) {
++        const int r=(int)c.getRed()-source.getRed(),g=(int)c.getGreen()-source.getGreen(),b=(int)c.getBlue()-source.getBlue();
++        const int distance=r*r+g*g+b*b;
++        if(distance<best) { best=distance; result=c; }
++    }
++    return result;
++}
++}
+diff --git a/Source/GUI/ComponentUtil.hpp b/Source/GUI/ComponentUtil.hpp
+index 70dd3a29f0ead435fc01dbd4f0294b820c154a6a..e5fc2983ae258b2404edc00808656d6c089c7bb2 100644
+--- a/Source/GUI/ComponentUtil.hpp
++++ b/Source/GUI/ComponentUtil.hpp
+@@ -1,5 +1,8 @@
++// Modified for Hwaddoru by nemong, 2026-11-01: Korean display translations.
++// Original author and GPLv3 terms are retained. DSP parameter identifiers are unchanged.
+ #pragma once
+ #include "JuceHeader.h"
++#include "StudioStyle.h"
+ 
+ struct Trail {
+   Trail(const MouseInputSource& ms) : source(ms) {}
+@@ -30,7 +33,7 @@ struct Trail {
+ 
+   MouseInputSource source;
+   Path path;
+-  Colour colour{Colours::rebeccapurple.withAlpha(0.6f)};
++  Colour colour{studio_ui::accent.withAlpha(0.4f)};
+   Point<float> lastPoint, currentPosition;
+   ModifierKeys modifierKeys;
+ 
+@@ -39,28 +42,30 @@ struct Trail {
+ 
+ class TextSlider : public Component {
+   public:
+-  int LOCAL_MARGIN = 2;
+-  int LABEL_WIDTH = 60;
++  int LOCAL_MARGIN = 4;
++  int LABEL_WIDTH = 82;
+ 
+   Slider slider;
+   Label label;
+ 
+   TextSlider(std::string labelName, std::string unit, float value, float start,
+              float end, Slider::Listener *listener, float degree = 0.1f,
+-             float pivot = NULL)
++             float pivot = 0.0f)
+       : slider(Slider::SliderStyle::LinearHorizontal,
+                Slider::TextEntryBoxPosition::TextBoxLeft) {
+     slider.setRange(start, end, degree);
++    slider.setTextBoxStyle(Slider::TextBoxLeft, false, 88, 26);
+     slider.setValue(value, dontSendNotification);
+-    slider.setTextValueSuffix(std::string(" ") + unit);
++    slider.setTextValueSuffix(" " + juce::translate(juce::String::fromUTF8(unit.c_str())));
+     slider.addListener(listener);
+ 
+-    if (pivot != NULL) {
++    if (pivot != 0.0f) {
+       slider.setSkewFactorFromMidPoint(pivot);
+     }
+ 
+-    label.setText(labelName, dontSendNotification);
+-    label.setJustificationType(Justification::centred);
++    label.setText(juce::translate(juce::String::fromUTF8(labelName.c_str())), dontSendNotification);
++    label.setJustificationType(Justification::centredLeft);
++    label.setFont(FontOptions(14));
+     label.setEditable(false, false, false);
+ 
+     addAndMakeVisible(slider);
+@@ -69,7 +74,7 @@ class TextSlider : public Component {
+ 
+   TextSlider(std::string labelName, std::string unit,
+              AudioParameterFloat *param, Slider::Listener *listener,
+-             float degree = 0.1f, float pivot = NULL)
++             float degree = 0.1f, float pivot = 0.0f)
+       : TextSlider(labelName, unit, param->get(), param->range.start,
+                    param->range.end, listener, degree, pivot){};
+   TextSlider(std::string labelName, std::string unit, AudioParameterInt *param,
+@@ -122,22 +127,25 @@ class TextSliderIncDec : public TextSlider {
+ 
+ class TextSelector : public Component {
+  public:
+-  int LOCAL_MARGIN = 2;
+-  int LABEL_WIDTH = 60;
++  int LOCAL_MARGIN = 4;
++  int LABEL_WIDTH = 82;
+ 
+   ComboBox selector;
+   Label label;
+ 
+   TextSelector(std::string labelName, AudioParameterChoice *paramList, ComboBox::Listener *listener)
+       : selector(labelName) {
+-    selector.addItemList(paramList->getAllValueStrings(), 1);
++    auto labels = paramList->getAllValueStrings();
++    for (auto& label : labels) label = juce::translate(label);
++    selector.addItemList(labels, 1);
+     selector.setSelectedItemIndex(paramList->getIndex(), dontSendNotification);
+-    selector.setJustificationType(Justification::centred);
++    selector.setJustificationType(Justification::centredLeft);
+     selector.addListener(listener);
+     addAndMakeVisible(selector);
+ 
+-    label.setText(labelName, dontSendNotification);
+-    label.setJustificationType(Justification::centred);
++    label.setText(juce::translate(juce::String::fromUTF8(labelName.c_str())), dontSendNotification);
++    label.setJustificationType(Justification::centredLeft);
++    label.setFont(FontOptions(14));
+     label.setEditable(false, false, false);
+     addAndMakeVisible(label);
+   };
+@@ -177,7 +185,7 @@ class SwitchButton : public Component {
+   ToggleButton button;
+ 
+   SwitchButton(std::string label, AudioParameterBool *param, ToggleButton::Listener *listener) {
+-    button.setButtonText(label);
++    button.setButtonText(juce::translate(juce::String::fromUTF8(label.c_str())));
+     button.setToggleState(param->get(), dontSendNotification);
+     button.addListener(listener);
+     addAndMakeVisible(button);
+@@ -205,20 +213,14 @@ class SwitchButton : public Component {
+ 
+ class PageButton : public Component {
+  public:
+-  const int LOCAL_MARGIN = 2;
+-  const int LABEL_WIDTH = 60;
++  const int LOCAL_MARGIN = 4;
++  const int LABEL_WIDTH = 82;
+ 
+   TextButton button;
+ 
+   PageButton(std::string labelName, Button::Listener *listener)
+-      : button(labelName) {
++      : button(juce::translate(juce::String::fromUTF8(labelName.c_str()))) {
+     button.addListener(listener);
+-    button.setColour(TextButton::ColourIds::buttonColourId,
+-                     Colours::rebeccapurple);
+-    button.setColour(TextButton::ColourIds::buttonOnColourId,
+-                     Colours::rebeccapurple.darker().darker());
+-    button.setColour(TextButton::ColourIds::textColourOffId, Colours::white);
+-    button.setColour(TextButton::ColourIds::textColourOnId, Colours::white);
+     button.setToggleState(true, NotificationType::dontSendNotification);
+ 
+     addAndMakeVisible(button);
+@@ -273,13 +275,13 @@ class WaveSampleSliders : public Component, private juce::Timer {
+       for (auto i = 0; i <= 4; ++i) {
+         float p_y = getHeight() * 0.25f * i;
+         Line<float> line(0.0f, p_y, (float)getWidth(), p_y);
+-        g.setColour(Colours::white);
++        g.setColour(studio_ui::line);
+         g.drawLine(line, 1.0f);
+       }
+       for (auto i = 0; i <= 8; ++i) {
+         float p_x = getWidth() * 0.125f * i;
+         Line<float> line(p_x, 0.0f, p_x, (float)getHeight());
+-        g.setColour(Colours::white);
++        g.setColour(studio_ui::line);
+         g.drawLine(line, 1.0f);
+       }
+ 
+@@ -291,7 +293,7 @@ class WaveSampleSliders : public Component, private juce::Timer {
+           i * barWidth, getHeight() - barHeight,
+           barWidth, barHeight);
+         float saturateRate = (i + WAVESAMPLE_LENGTH / 2.f) / (WAVESAMPLE_LENGTH + WAVESAMPLE_LENGTH / 2.f);
+-        g.setColour(Colours::lime.withSaturation(saturateRate));
++        g.setColour(studio_ui::accent.withAlpha(.45f + .45f * saturateRate));
+         g.fillRect(area2.reduced(0.5f));
+       }
+     }
+@@ -309,10 +311,10 @@ class WaveSampleSliders : public Component, private juce::Timer {
+ 
+  private:
+   virtual void timerCallback() override {
++    if (!isShowing()) return;
+     for (auto i = 0; i < WAVESAMPLE_LENGTH; ++i) {
+       _sampleSliders[i].setValue(_waveformMemoryParamsPtr->WaveSamplesArray[i]->get(), dontSendNotification);
+     }
+-    repaint();
+   };
+ 
+   virtual void mouseDrag(const MouseEvent& e) override {
+@@ -395,13 +397,13 @@ class PatternSliders : public Component, private juce::Timer {
+       for (auto i = 0; i <= valueMax; ++i) {
+         float p_y = getHeight() / float(valueMax) * i;
+         Line<float> line(0.0f, p_y, (float)getWidth(), p_y);
+-        g.setColour(Colours::white);
++        g.setColour(studio_ui::line);
+         g.drawLine(line, 1.0f);
+       }
+       for (auto i = 0; i <= sampleNum; ++i) {
+         float p_x = getWidth() / float(sampleNum) * i;
+         Line<float> line(p_x, 0.0f, p_x, (float)getHeight());
+-        g.setColour(Colours::white);
++        g.setColour(studio_ui::line);
+         g.drawLine(line, 1.0f);
+       }
+ 
+@@ -413,7 +415,7 @@ class PatternSliders : public Component, private juce::Timer {
+           i * barWidth, getHeight() - barHeight,
+           barWidth, barHeight);
+         float saturateRate = (i + sampleNum / 2.f) / (sampleNum + sampleNum / 2.f);
+-        g.setColour(Colours::lime.withSaturation(saturateRate));
++        g.setColour(studio_ui::accent.withAlpha(.45f + .45f * saturateRate));
+         g.fillRect(area2.reduced(0.5f));
+       }
+     }
+@@ -432,10 +434,10 @@ class PatternSliders : public Component, private juce::Timer {
+ 
+  private:
+   virtual void timerCallback() override {
++    if (!isShowing()) return;
+     for (auto i = 0; i < sampleNum; ++i) {
+       _sampleSliders[i].setValue(_wavePatternParameters->WavePatternArray[i]->get(), dontSendNotification);
+     }
+-    repaint();
+   };
+ 
+   virtual void mouseDrag(const MouseEvent& e) override {
+diff --git a/Source/GUI/ParametersComponent.cpp b/Source/GUI/ParametersComponent.cpp
+index 0aeec0db370e0a047b469bc34f7049b76afc3158..78d3518402b5fc8ca989e6c41cb013074d9ee867 100644
+--- a/Source/GUI/ParametersComponent.cpp
++++ b/Source/GUI/ParametersComponent.cpp
+@@ -1,16 +1,12 @@
++// Modified for Hwaddoru by nemong, 2026-11-01: Korean display translations.
++// Original author and GPLv3 terms are retained. DSP parameter identifiers are unchanged.
+ #include "ParametersComponent.h"
+ 
+ namespace {
+-const Colour PANEL_COLOUR() { return Colours::cornsilk; }
+-const Colour HEADER_COLOUR() { return Colours::darkorange; }
+-const Colour FONT_COLOUR() { return Colours::black; }
+-const Colour TEXT_COLOUR() { return Colours::white; }
+-const Colour BACKGROUND_COLOUR() { return Colour(60,14,60); }
+-
+ const float MIN_DELTA = 0.0001f;
+ 
+-const float HEADER_HEIGHT = 24.0f;
+-const std::int32_t LOCAL_MARGIN = 2;
++const float HEADER_HEIGHT = 32.0f;
++const std::int32_t LOCAL_MARGIN = 4;
+ 
+ static File preFilePath = File::getSpecialLocation(File::currentApplicationFile);
+ }  // namespace
+@@ -44,29 +40,12 @@ static std::vector<std::string> split(std::string str, char del) {
+   return result;
+ }
+ 
+-static void paintHeader(Graphics& g, Rectangle<int> bounds, std::string text) {
+-  { // 枠の描画
+-    auto x = 0.0f, y = HEADER_HEIGHT / 2.0f;
+-    auto width = (float)bounds.getWidth(), height = (float)bounds.getHeight() - y;
+-    auto cornerSize = 8.0f, thickness = 2.0f;
+-    g.setColour(Colours::orange);
+-    g.drawRoundedRectangle(x, y, width, height, cornerSize, thickness);
+-  }
+-
+-  { // ヘッダー描画
+-    g.setFont(Font(24, Font::bold));
+-    auto x = 20.f, y = 0.0f;
+-    auto width = (float)g.getCurrentFont().getStringWidth(text), height = HEADER_HEIGHT;
+-
+-    g.setColour(BACKGROUND_COLOUR());
+-    g.fillRect(x,y,width,height);
+-    g.setColour(Colours::orange);
+-    g.drawText(text, x, y, width, height, Justification::centred, false);
+-  }
++static void paintHeader(Graphics& g, Rectangle<int> bounds, std::string sourceText) {
++  studio_ui::paintPanel(g, bounds, juce::translate(juce::String::fromUTF8(sourceText.c_str())));
+ }
+ 
+ static void saveWaveFile(WaveformMemoryParameters* _waveformMemoryParamsPtr, std::unique_ptr<FileChooser>& fc) {
+-  auto chooser = new FileChooser("Save File As", preFilePath, "*.wfm");
++  auto chooser = new FileChooser(juce::translate("Save File As"), preFilePath, "*.wfm");
+   fc.reset(chooser);
+   fc->launchAsync(FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles,
+     [_waveformMemoryParamsPtr] (const FileChooser& chooser) {
+@@ -88,7 +67,7 @@ static void saveWaveFile(WaveformMemoryParameters* _waveformMemoryParamsPtr, std
+ }
+ 
+ static void loadWaveFile(WaveformMemoryParameters* _waveformMemoryParamsPtr, std::unique_ptr<FileChooser>& fc) {
+-  auto chooser = new FileChooser ("Load File From", preFilePath, "*.wfm");
++  auto chooser = new FileChooser (juce::translate("Load File From"), preFilePath, "*.wfm");
+   fc.reset(chooser);
+   fc->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+     [_waveformMemoryParamsPtr] (const FileChooser& chooser) {
+@@ -138,7 +117,7 @@ void ChipOscillatorComponent::resized() {
+   float rowSize = 7.0f;
+   auto compHeight = ((getHeight() - HEADER_HEIGHT) / rowSize);
+ 
+-  Rectangle<int> bounds = getLocalBounds();  // コンポーネント基準の値
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);  // panel content
+   bounds.removeFromTop(HEADER_HEIGHT);
+ 
+   waveTypeSelector.setBounds(bounds.removeFromTop(compHeight));
+@@ -156,6 +135,7 @@ void ChipOscillatorComponent::resized() {
+ }
+ 
+ void ChipOscillatorComponent::timerCallback() {
++  if (!isShowing()) return;
+   waveTypeSelector.setSelectedItemIndex(_oscParamsPtr->OscWaveType->getIndex());
+   volumeLevelSlider.setValue(_oscParamsPtr->VolumeLevel->get());
+   attackSlider.setValue(_oscParamsPtr->Attack->get());
+@@ -208,7 +188,7 @@ void SweepParametersComponent::resized() {
+   std::int32_t compHeight =
+       std::int32_t((getHeight() - HEADER_HEIGHT) * divide);
+ 
+-  Rectangle<int> bounds = getLocalBounds();  // コンポーネント基準の値
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);  // panel content
+   bounds.removeFromTop(HEADER_HEIGHT);
+ 
+   {
+@@ -220,6 +200,7 @@ void SweepParametersComponent::resized() {
+ }
+ 
+ void SweepParametersComponent::timerCallback() {
++  if (!isShowing()) return;
+   sweepSwitchSelector.setSelectedItemIndex(
+       _sweepParamsPtr->SweepSwitch->getIndex());
+   timeSlider.setValue(_sweepParamsPtr->SweepTime->get());
+@@ -258,7 +239,7 @@ VibratoParametersComponent::VibratoParametersComponent(
+   addAndMakeVisible(attackDeleyTimeSlider);
+ 
+   // 切り替えSwitchのカスタマイズ
+-  { attackDeleySwitch.button.setButtonText("Attack / Deley"); }
++  { attackDeleySwitch.button.setButtonText(juce::translate("Attack / Deley")); }
+ }
+ 
+ void VibratoParametersComponent::paint(Graphics& g) {
+@@ -271,7 +252,7 @@ void VibratoParametersComponent::resized() {
+   std::int32_t compHeight =
+       std::int32_t((getHeight() - HEADER_HEIGHT) * divide);
+ 
+-  Rectangle<int> bounds = getLocalBounds();  // コンポーネント基準の値
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);  // panel content
+   bounds.removeFromTop(HEADER_HEIGHT);
+ 
+   {
+@@ -291,13 +272,14 @@ void VibratoParametersComponent::resized() {
+ 
+   //切り替えスイッチ処理
+   if (_vibratoParamsPtr->VibratoAttackDeleySwitch->get() == true) {
+-    attackDeleyTimeSlider.label.setText("Attack", dontSendNotification);
++    attackDeleyTimeSlider.label.setText(juce::translate("Attack"), dontSendNotification);
+   } else {
+-    attackDeleyTimeSlider.label.setText("Deley", dontSendNotification);
++    attackDeleyTimeSlider.label.setText(juce::translate("Deley"), dontSendNotification);
+   }
+ }
+ 
+ void VibratoParametersComponent::timerCallback() {
++  if (!isShowing()) return;
+   enableSwitch.setToggleState(_vibratoParamsPtr->VibratoEnable->get());
+   attackDeleySwitch.setToggleState(
+       _vibratoParamsPtr->VibratoAttackDeleySwitch->get());
+@@ -351,7 +333,7 @@ void VoicingParametersComponent::resized() {
+   std::int32_t compHeight =
+       std::int32_t((getHeight() - HEADER_HEIGHT) * divide);
+ 
+-  Rectangle<int> bounds = getLocalBounds();  // コンポーネント基準の値
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);  // panel content
+   bounds.removeFromTop(HEADER_HEIGHT);
+ 
+   {
+@@ -371,6 +353,7 @@ void VoicingParametersComponent::resized() {
+ }
+ 
+ void VoicingParametersComponent::timerCallback() {
++  if (!isShowing()) return;
+   voicingTypeSelector.setSelectedItemIndex(
+       _voicingParamsPtr->VoicingSwitch->getIndex());
+   stepTimeSlider.setValue(_voicingParamsPtr->StepTime->get());
+@@ -394,7 +377,7 @@ void VoicingParametersComponent::comboBoxChanged(
+ OptionsParametersComponent::OptionsParametersComponent(
+     OptionsParameters* optionsParams)
+     : _optionsParamsPtr(optionsParams),
+-      pitchStandardSlider("Tunes", "", _optionsParamsPtr->PitchStandard, this),
++      pitchStandardSlider("Tunes", "Hz", _optionsParamsPtr->PitchStandard, this),
+       pitchBendRangeSlider("PB Range", "", _optionsParamsPtr->PitchBendRange, this) {
+   addAndMakeVisible(pitchStandardSlider);
+   addAndMakeVisible(pitchBendRangeSlider);
+@@ -410,7 +393,7 @@ void OptionsParametersComponent::resized() {
+   std::int32_t compHeight =
+       std::int32_t((getHeight() - HEADER_HEIGHT) * divide);
+ 
+-  Rectangle<int> bounds = getLocalBounds();  // コンポーネント基準の値
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);  // panel content
+   bounds.removeFromTop(HEADER_HEIGHT);
+ 
+   pitchStandardSlider.setBounds(bounds.removeFromTop(compHeight));
+@@ -418,6 +401,7 @@ void OptionsParametersComponent::resized() {
+ }
+ 
+ void OptionsParametersComponent::timerCallback() {
++  if (!isShowing()) return;
+   pitchStandardSlider.setValue(_optionsParamsPtr->PitchStandard->get());
+   pitchBendRangeSlider.setValue(_optionsParamsPtr->PitchBendRange->get());
+ }
+@@ -455,7 +439,7 @@ void MidiEchoParametersComponent::resized() {
+   std::int32_t compHeight =
+       std::int32_t((getHeight() - HEADER_HEIGHT) * divide);
+ 
+-  Rectangle<int> bounds = getLocalBounds();  // コンポーネント基準の値
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);  // panel content
+   bounds.removeFromTop(HEADER_HEIGHT);
+ 
+   {
+@@ -472,6 +456,7 @@ void MidiEchoParametersComponent::resized() {
+ }
+ 
+ void MidiEchoParametersComponent::timerCallback() {
++  if (!isShowing()) return;
+   enableButton.setToggleState(_midiEchoParamsPtr->IsEchoEnable->get());
+   durationSlider.setValue(_midiEchoParamsPtr->EchoDuration->get());
+   repeatSlider.setValue(_midiEchoParamsPtr->EchoRepeat->get());
+@@ -516,15 +501,15 @@ WaveformMemoryParametersComponent::WaveformMemoryParametersComponent(
+   _fileBrowser->addListener(this);
+   addAndMakeVisible(_fileBrowser);
+ 
+-  saveButton.setButtonText("Save to File");
++  saveButton.setButtonText(juce::translate("Save to File"));
+   saveButton.addListener(this);
+   addAndMakeVisible(saveButton);
+ 
+-  loadButton.setButtonText("Load from File");
++  loadButton.setButtonText(juce::translate("Load from File"));
+   loadButton.addListener(this);
+   addAndMakeVisible(loadButton);
+ 
+-  fileBrowserButton.setButtonText("Browser");
++  fileBrowserButton.setButtonText(juce::translate("Browser"));
+   fileBrowserButton.addListener(this);
+   addAndMakeVisible(fileBrowserButton);
+ 
+@@ -541,8 +526,9 @@ void WaveformMemoryParametersComponent::paint(Graphics& g) {
+ }
+ 
+ void WaveformMemoryParametersComponent::resized() {
+-  Rectangle<int> bounds = getLocalBounds();
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);
+   bounds.removeFromTop(HEADER_HEIGHT);
++  bounds.removeFromBottom(8);
+ 
+   {
+     Rectangle<int> area = bounds.removeFromBottom(BUTTON_HEIGHT);
+@@ -635,7 +621,7 @@ void FilterParametersComponent::resized() {
+   std::int32_t compHeight =
+       std::int32_t((getHeight() - HEADER_HEIGHT) * divide);
+ 
+-  Rectangle<int> bounds = getLocalBounds();  // コンポーネント基準の値
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);  // panel content
+   bounds.removeFromTop(HEADER_HEIGHT);
+ 
+   {
+@@ -654,6 +640,7 @@ void FilterParametersComponent::resized() {
+ }
+ 
+ void FilterParametersComponent::timerCallback() {
++  if (!isShowing()) return;
+   hicutFreqSlider.setValue(_filterParamsPtr->HicutFreq->get());
+   lowcutFreqSlider.setValue(_filterParamsPtr->LowcutFreq->get());
+ }
+@@ -703,8 +690,9 @@ void WavePatternsComponent::paint(Graphics& g) {
+ }
+ 
+ void WavePatternsComponent::resized() {
+-  Rectangle<int> bounds = getLocalBounds();
++  Rectangle<int> bounds = getLocalBounds().reduced(10, 0);
+   bounds.removeFromTop(HEADER_HEIGHT);
++  bounds.removeFromBottom(8);
+   {
+     auto area = bounds.removeFromTop(bounds.getHeight() / 4.0f);
+     auto width = area.getWidth() / 4.0f; 
+@@ -725,6 +713,7 @@ void WavePatternsComponent::resized() {
+ }
+ 
+ void WavePatternsComponent::timerCallback() {
++  if (!isShowing()) return;
+   _enableSwitch.setToggleState(_wavePatternParameters->PatternEnabled->get());
+   _loopSwitch.setToggleState(_wavePatternParameters->LoopEnabled->get());
+ 
+@@ -756,4 +745,4 @@ void WavePatternsComponent::sliderValueChanged(Slider* slider) {
+   if (slider == &_stepTimeSlider.slider) {
+     *_wavePatternParameters->StepTime = (float)_stepTimeSlider.getValue();
+   }
+-}
+\ No newline at end of file
++}
+diff --git a/Source/GUI/ScopeComponent.hpp b/Source/GUI/ScopeComponent.hpp
+index 61b73f58e95541d518ca69ba45f16ac3e9bda92f..b47536ba5faa8cd46419da8f5be47e285ab29f76 100644
+--- a/Source/GUI/ScopeComponent.hpp
++++ b/Source/GUI/ScopeComponent.hpp
+@@ -1,3 +1,5 @@
++// Modified for Hwaddoru by nemong, 2026-11-01: Korean display translations.
++// Original author and GPLv3 terms are retained. DSP parameter identifiers are unchanged.
+ /*
+   ==============================================================================
+ 
+@@ -20,13 +22,10 @@
+ #pragma once
+ 
+ #include <JuceHeader.h>
++#include "StudioStyle.h"
+ 
+ namespace {
+-const Colour PANEL_COLOUR() { return Colours::cornsilk; }
+-const Colour HEADER_COLOUR() { return Colours::darkorange; }
+-const Colour FONT_COLOUR() { return Colours::black; }
+-const Colour BACKGROUND_COLOUR() { return Colour(60,14,60); }
+-const float HEADER_HEIGHT = 24.0f;
++const float HEADER_HEIGHT = 32.0f;
+ const std::int32_t LOCAL_MARGIN = 2;
+ }  // namespace
+ 
+@@ -77,7 +76,7 @@ class AudioBufferQueue {
+     abstractFifo.finishedWrite(size1);
+   }
+ 
+-  void pop(SampleType* outputBuffer) {
++  bool pop(SampleType* outputBuffer) {
+     // DBG("POP");
+ 
+     int start1, size1, start2, size2;
+@@ -103,6 +102,7 @@ class AudioBufferQueue {
+     // 引数で渡された値だけ、先頭のインデックスを移動する
+     // 内部でインデックス値の循環が行われている
+     abstractFifo.finishedRead(size1);
++    return size1>0;
+   }
+ 
+  private:
+@@ -195,7 +195,7 @@ class ScopeComponent : public juce::Component, private juce::Timer {
+   // ②引数付きコンストラクタ。AudioBufferQueueクラスの参照を引数として受け取ってクラス内変数に代入する。
+   ScopeComponent(Queue& queueuToUse) : audioBufferQueue(queueuToUse) {
+     sampleData.fill(SampleType(0));
+-    setFramePerSecond(30);
++    setFramePerSecond(15);
+   }
+ 
+   // ③波形のプロットを更新する時間間隔を設定する関数
+@@ -204,25 +204,8 @@ class ScopeComponent : public juce::Component, private juce::Timer {
+     startTimerHz(framePerSecond);
+   }
+ 
+-  static void paintHeader(Graphics& g, Rectangle<int> bounds, std::string text) {
+-    { // 枠の描画
+-      auto x = 0.0f, y = HEADER_HEIGHT / 2.0f;
+-      auto width = (float)bounds.getWidth(), height = (float)bounds.getHeight() - y;
+-      auto cornerSize = 8.0f, thickness = 2.0f;
+-      g.setColour(Colours::orange);
+-      g.drawRoundedRectangle(x, y, width, height, cornerSize, thickness);
+-    }
+-
+-    { // ヘッダー描画
+-      g.setFont(Font(24, Font::bold));
+-      auto x = 20.f, y = 0.0f;
+-      auto width = (float)g.getCurrentFont().getStringWidth(text), height = HEADER_HEIGHT;
+-
+-      g.setColour(BACKGROUND_COLOUR());
+-      g.fillRect(x,y,width,height);
+-      g.setColour(Colours::orange);
+-      g.drawText(text, x, y, width, height, Justification::centred, false);
+-    }
++  static void paintHeader(Graphics& g, Rectangle<int> bounds, std::string sourceText) {
++    studio_ui::paintPanel(g, bounds, juce::translate(juce::String::fromUTF8(sourceText.c_str())));
+   }
+ 
+   // ④SCOPEパネルの状態を描画する関数。パネルの領域を塗りつぶす処理と波形をプロットする処理を実行する。
+@@ -234,7 +217,7 @@ class ScopeComponent : public juce::Component, private juce::Timer {
+     drawArea.removeFromTop(HEADER_HEIGHT);
+ 
+     { // 経線描画
+-      g.setColour( Colour(240,100,240));
++      g.setColour(studio_ui::line);
+       auto center = drawArea.getHeight() / 2 + HEADER_HEIGHT;
+       g.drawLine(0, center, drawArea.getWidth(), center, 1.0f);
+     }
+@@ -248,7 +231,7 @@ class ScopeComponent : public juce::Component, private juce::Timer {
+         Rectangle<SampleType>{drawX, drawY, drawW, drawH};
+ 
+     // 波形をプロットする
+-    g.setColour(juce::Colours::cyan);
++    g.setColour(studio_ui::accent);
+     plot(sampleData.data(), sampleData.size(), g, scopeRect, SampleType(1.0));
+   }
+ 
+@@ -257,8 +240,9 @@ class ScopeComponent : public juce::Component, private juce::Timer {
+  private:
+   // ⑤juce::Timerクラスのスレッドから呼び出されるコールバック関数。
+   void timerCallback() override {
+-    audioBufferQueue.pop(sampleData.data());
+-    repaint();
++    if (!isShowing()) return;
++    bool changed=false;for(int i=0;i<(int)Queue::numBuffers;++i){if(!audioBufferQueue.pop(sampleData.data()))break;changed=true;}
++    if(changed)repaint();
+   }
+ 
+   // ⑥サンプルデータの配列から折れ線グラフをプロットする
+diff --git a/Source/GUI/StudioStyle.h b/Source/GUI/StudioStyle.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..183eccb4bd42016d43fc49690d89dc5098e5d5d5
+--- /dev/null
++++ b/Source/GUI/StudioStyle.h
+@@ -0,0 +1,108 @@
++// Hwaddoru UI by nemong, 2026-11-01. GPL-3.0.
++// Shared presentation only; no synthesis or parameter-state changes.
++#pragma once
++#include <JuceHeader.h>
++#include "ColourPalette.h"
++
++namespace studio_ui {
++
++inline void paintPanel(juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title) {
++    auto r=bounds.toFloat().reduced(.5f);
++    g.setColour(panel); g.fillRoundedRectangle(r,4);
++    g.setColour(line); g.drawRoundedRectangle(r,4,1);
++    g.drawHorizontalLine(31, r.getX()+1, r.getRight()-1);
++    g.setColour(accent); g.fillRect(12,12,3,8);
++    g.setColour(ink); g.setFont(juce::FontOptions(14));
++    g.drawText(title,bounds.withHeight(31).reduced(24,0),juce::Justification::centredLeft,true);
++}
++
++class LookAndFeel : public juce::LookAndFeel_V4 {
++public:
++    LookAndFeel(juce::Typeface::Ptr regularFont={},juce::Typeface::Ptr boldFont={})
++        :regular(std::move(regularFont)),bold(std::move(boldFont)) {
++        using namespace juce;
++        setColour(ResizableWindow::backgroundColourId,bg);
++        setColour(TextButton::buttonColourId,control); setColour(TextButton::buttonOnColourId,selection);
++        setColour(TextButton::textColourOffId,ink); setColour(TextButton::textColourOnId,accent);
++        setColour(ComboBox::backgroundColourId,control); setColour(ComboBox::outlineColourId,line);
++        setColour(ComboBox::textColourId,ink); setColour(ComboBox::arrowColourId,muted);
++        setColour(ComboBox::focusedOutlineColourId,accent);
++        setColour(PopupMenu::backgroundColourId,panel); setColour(PopupMenu::textColourId,ink);
++        setColour(PopupMenu::highlightedBackgroundColourId,selection);
++        setColour(PopupMenu::highlightedTextColourId,accent);
++        setColour(Slider::thumbColourId,accent); setColour(Slider::trackColourId,accent);
++        setColour(Slider::backgroundColourId,line); setColour(Slider::textBoxTextColourId,ink);
++        setColour(Slider::textBoxBackgroundColourId,control); setColour(Slider::textBoxOutlineColourId,line);
++        setColour(TextEditor::backgroundColourId,control); setColour(TextEditor::outlineColourId,line);
++        setColour(TextEditor::textColourId,ink); setColour(TextEditor::focusedOutlineColourId,accent);
++        setColour(Label::textColourId,ink); setColour(TooltipWindow::backgroundColourId,control);
++        setColour(TooltipWindow::textColourId,ink); setColour(TooltipWindow::outlineColourId,line);
++        setColour(AlertWindow::backgroundColourId,panel); setColour(AlertWindow::textColourId,ink);
++        setColour(ToggleButton::textColourId,ink); setColour(ToggleButton::tickColourId,accent);
++        setColour(ToggleButton::tickDisabledColourId,muted);
++        setColour(ListBox::backgroundColourId,bg); setColour(ListBox::textColourId,ink);
++        setColour(MidiKeyboardComponent::whiteNoteColourId,sanaKeyWhite);
++        setColour(MidiKeyboardComponent::blackNoteColourId,sanaKeyBlack);
++        setColour(MidiKeyboardComponent::keySeparatorLineColourId,bg);
++        setColour(MidiKeyboardComponent::keyDownOverlayColourId,accent.withAlpha(.8f));
++        setColour(MidiKeyboardComponent::mouseOverKeyOverlayColourId,accent.withAlpha(.3f));
++        setColour(MidiKeyboardComponent::textLabelColourId,bg);
++        setColour(MidiKeyboardComponent::upDownButtonBackgroundColourId,panel);
++        setColour(MidiKeyboardComponent::upDownButtonArrowColourId,muted);
++    }
++    juce::Typeface::Ptr getTypefaceForFont(const juce::Font& f) override {
++        if(regular) return f.isBold()&&bold?bold:regular;
++        auto& global=juce::LookAndFeel::getDefaultLookAndFeel();
++        if(&global!=this) return global.getTypefaceForFont(f);
++        return juce::LookAndFeel_V4::getTypefaceForFont(f);
++    }
++    juce::Font getTextButtonFont(juce::TextButton&,int h) override { return juce::FontOptions(juce::jmin(16.f,h*.6f)); }
++    juce::Font getComboBoxFont(juce::ComboBox&) override { return juce::FontOptions(16.f); }
++    juce::Font getPopupMenuFont() override { return juce::FontOptions(16.f); }
++    juce::Font getLabelFont(juce::Label& l) override { return l.getFont().withHeight(juce::jlimit(13.f,16.f,l.getFont().getHeight())); }
++    juce::Font getAlertWindowTitleFont() override { return juce::FontOptions(18.f,juce::Font::bold); }
++    juce::Font getAlertWindowMessageFont() override { return juce::FontOptions(16.f); }
++    juce::Font getAlertWindowFont() override { return juce::FontOptions(16.f); }
++    juce::TextLayout tooltipLayout(const juce::String& tip) const {
++        juce::AttributedString content;
++        content.setJustification(juce::Justification::topLeft);
++        content.setLineSpacing(5.f);
++        content.append(tip,juce::Font(juce::FontOptions(14.f)),ink);
++        juce::TextLayout layout; layout.createLayout(content,370.f); return layout;
++    }
++    juce::Rectangle<int> getTooltipBounds(const juce::String& tip,juce::Point<int> pos,juce::Rectangle<int> area) override {
++        const auto layout=tooltipLayout(tip);
++        const int w=(int)std::ceil(layout.getWidth())+28,h=(int)std::ceil(layout.getHeight())+24;
++        return juce::Rectangle<int>(pos.x>area.getCentreX()?pos.x-w-12:pos.x+18,
++                                   pos.y>area.getCentreY()?pos.y-h-12:pos.y+18,w,h).constrainedWithin(area);
++    }
++    void drawTooltip(juce::Graphics& g,const juce::String& tip,int w,int h) override {
++        g.fillAll(control); g.setColour(line);g.drawRect(0,0,w,h);
++        g.setColour(accent);g.fillRect(0,0,3,h);
++        tooltipLayout(tip).draw(g,juce::Rectangle<float>(14,12,w-28.f,h-24.f));
++    }
++    void drawButtonBackground(juce::Graphics& g,juce::Button& b,const juce::Colour& c,bool over,bool down) override {
++        auto r=b.getLocalBounds().toFloat().reduced(.5f);
++        g.setColour(c.withMultipliedBrightness(down?.8f:over?1.15f:1.f));g.fillRoundedRectangle(r,4);
++        g.setColour(b.getToggleState()?accent.withAlpha(.55f):line);g.drawRoundedRectangle(r,4,1);
++    }
++    void drawToggleButton(juce::Graphics& g,juce::ToggleButton& b,bool over,bool) override {
++        const auto opacity=b.isEnabled()?1.f:.4f;
++        auto box=juce::Rectangle<float>(2.f,b.getHeight()*.5f-7,14,14);
++        g.setColour((b.getToggleState()?accent:control).withAlpha(opacity));g.fillRoundedRectangle(box,3);
++        g.setColour((over?accent:line).withAlpha(opacity));g.drawRoundedRectangle(box,3,1);
++        if(b.getToggleState()){g.setColour(bg);juce::Path p;p.startNewSubPath(5,box.getY()+7);p.lineTo(8,box.getY()+10);p.lineTo(13,box.getY()+4);g.strokePath(p,juce::PathStrokeType(1.5f));}
++        g.setColour(ink.withAlpha(opacity));g.setFont(juce::FontOptions(14));
++        g.drawText(b.getButtonText(),b.getLocalBounds().withTrimmedLeft(24),juce::Justification::centredLeft,true);
++    }
++    void drawComboBox(juce::Graphics& g,int w,int h,bool,int,int,int,int,juce::ComboBox& b) override {
++        auto r=juce::Rectangle<float>(.5f,.5f,w-1.f,h-1.f);
++        g.setColour(b.findColour(juce::ComboBox::backgroundColourId));g.fillRoundedRectangle(r,4);
++        g.setColour(b.hasKeyboardFocus(true)?accent:line);g.drawRoundedRectangle(r,4,1);
++        juce::Path p;p.startNewSubPath(w-19.f,h*.5f-2);p.lineTo(w-14.f,h*.5f+2);p.lineTo(w-9.f,h*.5f-2);
++        g.setColour(muted);g.strokePath(p,juce::PathStrokeType(1.4f));
++    }
++private:
++    juce::Typeface::Ptr regular,bold;
++};
++}
+diff --git a/Source/PluginProcessor.cpp b/Source/PluginProcessor.cpp
+index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc520f951c6 100644
+--- a/Source/PluginProcessor.cpp
++++ b/Source/PluginProcessor.cpp
+@@ -178,6 +178,12 @@ const String PluginProcessor::getProgramName(int index) {
+ }
+ 
+ void PluginProcessor::prepareToPlay(double sampleRate, int32_t samplesPerBlock) {
++  lastHighcut=lastLowcut=-1;
++  oversampledStorage.setSize(getTotalNumOutputChannels(), samplesPerBlock * UP_SAMPLING_FACTOR);
++  // Hwaddoru: reuse storage on the render thread. MIDI timing is precise
++  // even when a reset and another event fall within the first 32 samples.
++  eventsToAdd.ensureSize(65536);
++  synth.setMinimumRenderingSubdivisionSize(1, true);
+   synth.clearSounds();
+   synth.clearVoices();
+   synth.setCurrentPlaybackSampleRate(sampleRate * UP_SAMPLING_FACTOR);
+@@ -202,12 +208,75 @@ void PluginProcessor::prepareToPlay(double sampleRate, int32_t samplesPerBlock)
+   spec.maximumBlockSize = samplesPerBlock;
+   initEffecters(spec);
+ 
+-  antiAliasFilter.prepare((int32_t)sampleRate, UP_SAMPLING_FACTOR);
++  antiAliasFilter.prepare(sampleRate, UP_SAMPLING_FACTOR);
++  echo.prepare(sampleRate, midiEchoParameters.EchoDuration->range.end,
++               midiEchoParameters.EchoRepeat->getRange().getEnd());
++  reset();
++}
++
++// Hwaddoru, 2026-12-28. JUCE treats CC120 and CC123 alike by default.
++// Keep the release for CC123, but stop a voice immediately on CC120.
++void PluginProcessor::ChipSynth::handleMidiEvent(const MidiMessage& message) {
++  Synthesiser::handleMidiEvent(message);
++  if (message.isAllSoundOff()) {
++    for (int i = 0; i < getNumVoices(); ++i) {
++      auto* voice = static_cast<SimpleVoice*>(getVoice(i));
++      if (voice->isPlayingChannel(message.getChannel())) voice->reset();
++    }
++  }
++}
++
++void PluginProcessor::ChipSynth::reset() {
++  allNotesOff(0, false);
++  for (int i = 0; i < getNumVoices(); ++i)
++    static_cast<SimpleVoice*>(getVoice(i))->reset();
++  for (auto& wheel : lastPitchWheelValues) wheel = 8192;
++}
++
++void PluginProcessor::reset() {
++  synth.reset();
++  antiAliasFilter.reset();
++  hicutFilter.reset();
++  lowcutFilter.reset();
++  echo.clear();
++}
++
++double PluginProcessor::getTailLengthSeconds() const {
++  const double repeats = midiEchoParameters.IsEchoEnable->get()
++      ? midiEchoParameters.EchoDuration->get() * midiEchoParameters.EchoRepeat->get()
++      : 0.0;
++  return chipOscParameters.Release->get() + repeats;
++}
++
++void PluginProcessor::downsampleAndEcho(AudioBuffer<float>& output,
++                                        const AudioBuffer<float>& up,
++                                        const MidiBuffer& events) {
++  const bool enabled = midiEchoParameters.IsEchoEnable->get();
++  if (!enabled) echo.clear();
++  const float seconds = midiEchoParameters.EchoDuration->get();
++  const int repeats = midiEchoParameters.EchoRepeat->get();
++  const float gain = midiEchoParameters.VolumeOffset->get() * 0.01f;
++  int start = 0;
++  auto renderTo = [&](int end) {
++    if (end <= start) return;
++    antiAliasFilter.process(output, up, start, end);
++    if (enabled) echo.process(output, start, end, seconds, repeats, gain);
++    start = end;
++  };
++  for (auto event : events) {
++    if (event.numBytes != 3 || !event.getMessage().isAllSoundOff() ||
++        !isPositiveAndBelow(event.samplePosition, output.getNumSamples())) continue;
++    renderTo(event.samplePosition);
++    // A filter tail after CC120 would otherwise feed the freshly cleared delay.
++    antiAliasFilter.reset();
++    echo.clear();
++  }
++  renderTo(output.getNumSamples());
+ }
+ 
+ void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiMessages) {
+   // 高サンプルのバッファを用意しておく  
+-  AudioBuffer<float> upSampleBuffer(buffer.getNumChannels(), buffer.getNumSamples() * UP_SAMPLING_FACTOR);
++  AudioBuffer<float> upSampleBuffer(oversampledStorage.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples() * UP_SAMPLING_FACTOR);
+   clearBuffers(buffer, upSampleBuffer);
+ 
+   // MIDIキーボードUI情報の更新
+@@ -220,10 +289,10 @@ void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiM
+   procMidiMessages(buffer, midiMessages);
+ 
+   // 波形生成
+-  synth.renderNextBlock(upSampleBuffer, midiMessages, 0, upSampleBuffer.getNumSamples());
++  synth.renderNextBlock(upSampleBuffer, eventsToAdd, 0, upSampleBuffer.getNumSamples());
+ 
+   // アンチエイリアス
+-  antiAliasFilter.process(buffer, upSampleBuffer, getTotalNumInputChannels(), getTotalNumOutputChannels());
++  downsampleAndEcho(buffer, upSampleBuffer, midiMessages);
+ 
+   // エフェクトセクション
+   dsp::AudioBlock<float> audioBlock(buffer);
+@@ -236,13 +305,13 @@ void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiM
+   // フィルタ処理
+   {
+     if (filterParameters.HicutEnable->get()) {
+-      *hicutFilter.state = *dsp::IIR::Coefficients<float>::makeLowPass(
+-          getSampleRate(), filterParameters.HicutFreq->get());
++      const float hz=filterParameters.HicutFreq->get();
++      if(hz!=lastHighcut){*hicutFilter.state=dsp::IIR::ArrayCoefficients<float>::makeLowPass(getSampleRate(),hz);lastHighcut=hz;}
+       hicutFilter.process(context);
+     }
+     if (filterParameters.LowcutEnable->get()) {
+-      *lowcutFilter.state = *dsp::IIR::Coefficients<float>::makeHighPass(
+-          getSampleRate(), filterParameters.LowcutFreq->get());
++      const float hz=filterParameters.LowcutFreq->get();
++      if(hz!=lastLowcut){*lowcutFilter.state=dsp::IIR::ArrayCoefficients<float>::makeHighPass(getSampleRate(),hz);lastLowcut=hz;}
+       lowcutFilter.process(context);
+     }
+   }
+@@ -250,7 +319,7 @@ void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiM
+   clipper.process(context);
+ 
+   // ⑧現時点でオーディオバッファで保持しているサンプルデータをScopeDataCollectorクラスのオブジェクトに渡す。
+-  scopeDataCollector.process(buffer.getReadPointer(0),
++  if(scopeEnabled.load(std::memory_order_relaxed))scopeDataCollector.process(buffer.getReadPointer(0),
+                              (size_t)buffer.getNumSamples());
+ }
+ 
+@@ -335,7 +404,7 @@ std::int32_t PluginProcessor::getNumVoices() {
+ void PluginProcessor::addVoice() {
+   synth.addVoice(new SimpleVoice(&chipOscParameters, &sweepParameters,
+                                  &vibratoParameters, &voicingParameters,
+-                                 &optionsParameters, &midiEchoParameters,
++                                 &optionsParameters,
+                                  &waveformMemoryParameters, &wavePatternParameters));
+ }
+ 
+@@ -386,28 +455,13 @@ void PluginProcessor::initEffecters(dsp::ProcessSpec& spec) {
+ }
+ 
+ void PluginProcessor::procMidiMessages(const AudioBuffer<float>& buffer, const MidiBuffer& midiMessages) {
+-  auto midibuffer = midiMessages;
+-  auto startSample = 0;
+-  auto numSamples = buffer.getNumSamples();
+-
+-  MidiBuffer::Iterator i(midibuffer);
+-  MidiMessage message;
+-  int time;
+-
+-  {
+-    MidiBuffer::Iterator i2(eventsToAdd);
+-    const auto firstEventToAdd = eventsToAdd.getFirstEventTime();
+-    const auto scaleFactor =
+-        numSamples /
+-        (float)(eventsToAdd.getLastEventTime() + 1 - firstEventToAdd);
+-
+-    while (i2.getNextEvent(message, time)) {
+-      const int pos =
+-          jlimit(0, numSamples - 1,
+-                  roundToInt((time - firstEventToAdd) * scaleFactor));
+-      midibuffer.addEvent(message, startSample + pos);
+-    }
+-  }
+-
++  // The keyboard and host use device frames, while the oscillator renders
++  // oversampled frames. Leave the caller's MIDI buffer on its own timebase.
+   eventsToAdd.clear();
+-}
+\ No newline at end of file
++  for (auto event : midiMessages) {
++    if (!isPositiveAndBelow(event.samplePosition, buffer.getNumSamples()))
++      continue;
++    eventsToAdd.addEvent(event.data, event.numBytes,
++                         event.samplePosition * UP_SAMPLING_FACTOR);
++  }
++}
+diff --git a/Source/PluginProcessor.h b/Source/PluginProcessor.h
+index 7f5b099bc7959476d08a929d5809dd7ae6e8acbc..500465b13a12b901a785d4fa9972b24b056cc3f2 100644
+--- a/Source/PluginProcessor.h
++++ b/Source/PluginProcessor.h
+@@ -3,6 +3,7 @@
+ #include <JuceHeader.h>
+ #include "BaseAudioProcessor.h"
+ #include "DSP/DspUtils.h"
++#include "DSP/MIDIEcho.h"
+ #include "DSP/SynthParameters.h"
+ #include "GUI/ScopeComponent.hpp"
+ 
+@@ -21,11 +22,14 @@ class PluginProcessor : public BaseAudioProcessor {
+ 
+   void prepareToPlay(double sampleRate, std::int32_t samplesPerBlock) override;
+   void processBlock(AudioBuffer<float>&, MidiBuffer&) override;
++  void reset() override;
++  double getTailLengthSeconds() const override;
+   
+   void getStateInformation(MemoryBlock& destData) override;
+   void setStateInformation(const void* data, int sizeInBytes) override;
+   
+   MidiKeyboardState& getKeyboardState() { return keyboardState; }
++  std::atomic<bool> scopeEnabled{false};
+   AudioBufferQueue<float>& getAudioBufferQueue() { return scopeDataQueue; }
+ 
+   const StringArray SWEEP_SWITCH {"OFF", "Positive", "Negative"};
+@@ -52,13 +56,18 @@ class PluginProcessor : public BaseAudioProcessor {
+   void initEffecters(dsp::ProcessSpec& spec);
+   void procMidiMessages(const AudioBuffer<float>& buffer, const MidiBuffer& midiMessages);
+ 
+-  Synthesiser synth;
++  void downsampleAndEcho(AudioBuffer<float>&, const AudioBuffer<float>&, const MidiBuffer&);
++  EchoBuffer echo;
++  struct ChipSynth final : Synthesiser {
++    void handleMidiEvent(const MidiMessage&) override;
++    void reset();
++  } synth;
+ 
+   // preset index
+-  std::int32_t currentProgIndex;
++  std::int32_t currentProgIndex = 0;
+ 
+   //アンチエイリアスフィルタ用
+-  antiAliasFilter antiAliasFilter;
++  AntiAliasFilter antiAliasFilter;
+ 
+   // DSPエフェクト，クリッパー，ドライブ，フィルタ
+   dsp::WaveShaper<float> clipper;
+@@ -75,10 +84,12 @@ class PluginProcessor : public BaseAudioProcessor {
+   MidiKeyboardState keyboardState;
+ 
+   // スコープパネルに波形を表示するためのデータバッファ
++  float lastHighcut=-1,lastLowcut=-1;
+   AudioBufferQueue<float> scopeDataQueue;
+   ScopeDataCollector<float> scopeDataCollector;
+ 
+   MidiBuffer eventsToAdd;
++  AudioBuffer<float> oversampledStorage;
+   
+   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor )
+ };

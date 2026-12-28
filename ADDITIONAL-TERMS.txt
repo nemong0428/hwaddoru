@@ -1,0 +1,37 @@
+Hwaddoru, Copyright (C) 2026 nemong
+https://github.com/nemong0428/hwaddoru
+
+Hwaddoru is free software. You may redistribute and modify it under the
+GNU Affero General Public License version 3 only (LICENSE), with the following
+additional terms under section 7. The program is provided without warranty,
+including the implied warranties of merchantability and fitness for a
+particular purpose.
+
+These terms apply only to material contributed by nemong to Hwaddoru.
+Third-party software, fonts, recordings and other assets retain their own
+licences. See app/THIRD_PARTY_NOTICES.txt in the source distribution or
+THIRD_PARTY_NOTICES.txt in the application distribution.
+
+1. Preserve the attribution and original project URL at the top of this
+   document in the material or in the Appropriate Legal Notices displayed
+   by works containing it (section 7(b)).
+2. Do not misrepresent the origin of this material or claim authorship of
+   someone else's work. Mark modified versions in a reasonable way as
+   different from the original (section 7(c)).
+3. Do not use the name of nemong to advertise a modified distribution or
+   imply endorsement. Proper attribution is permitted (section 7(d)).
+4. This licence grants no trademark rights in the names Hwaddoru or 화또루
+   or in the project's logo (section 7(e)). It does not limit truthful
+   attribution or any use otherwise permitted by applicable law.
+
+한국어 안내
+
+위 영문과 GNU AGPL 제3판이 적용됩니다. 화또루는 자유롭게 실행하고
+수정할 수 있으며, 유료 배포도 허용됩니다. 원작자와 원본 주소를 남겨야
+합니다. 타인의 작업을 자신이 만들었다고 표시해서는 안 되며, 수정판은
+원본과 구분해야 합니다. 원작자가 수정판을 홍보하거나 보증하는 것처럼
+표시해서는 안 됩니다. 이 라이선스는 상표권을 부여하지 않습니다.
+
+실행 파일을 배포할 때는 라이선스에 따라 수령자에게 해당 버전의 대응
+소스를 제공해야 합니다. 수정한 프로그램과 사용자가 네트워크를 통해
+원격으로 상호작용하는 경우에는 제13조의 소스 제공 조건도 확인하세요.

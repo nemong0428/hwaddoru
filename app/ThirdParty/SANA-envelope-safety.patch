@@ -1,0 +1,50 @@
+--- a/Source/DSP/ColorEnvelope.cpp
++++ b/Source/DSP/ColorEnvelope.cpp
+@@ -70,6 +70,7 @@
+       return 0;
+     }
+   }
++  return 0.0f; // Unknown or disabled mode must leave pitch unchanged.
+ }
+ 
+ void ColorEnvelope::clear() {
+--- a/Source/DSP/AmpEnvelope.cpp
++++ b/Source/DSP/AmpEnvelope.cpp
+@@ -123,6 +123,8 @@
+ void AmpEnvelope::cycle(float sampleRate) {
+   _sampleRate = sampleRate;
+   switch (_ampState) {
++    case AMPENV_STATE::ECHO:
++      break; // stay at the floor until the next gate
+     // Attack状態時の更新処理
+     case AMPENV_STATE::ATTACK:
+       _value = _timer * (2.0f - _timer);
+--- a/Source/GUI/ComponentUtil.hpp
++++ b/Source/GUI/ComponentUtil.hpp
+@@ -50,7 +50,7 @@
+ 
+   TextSlider(std::string labelName, std::string unit, float value, float start,
+              float end, Slider::Listener *listener, float degree = 0.1f,
+-             float pivot = NULL)
++             float pivot = 0.0f)
+       : slider(Slider::SliderStyle::LinearHorizontal,
+                Slider::TextEntryBoxPosition::TextBoxLeft) {
+     slider.setRange(start, end, degree);
+@@ -59,7 +59,7 @@
+     slider.setTextValueSuffix(" " + juce::translate(juce::String::fromUTF8(unit.c_str())));
+     slider.addListener(listener);
+ 
+-    if (pivot != NULL) {
++    if (pivot != 0.0f) {
+       slider.setSkewFactorFromMidPoint(pivot);
+     }
+ 
+@@ -74,7 +74,7 @@
+ 
+   TextSlider(std::string labelName, std::string unit,
+              AudioParameterFloat *param, Slider::Listener *listener,
+-             float degree = 0.1f, float pivot = NULL)
++             float degree = 0.1f, float pivot = 0.0f)
+       : TextSlider(labelName, unit, param->get(), param->range.start,
+                    param->range.end, listener, degree, pivot){};
+   TextSlider(std::string labelName, std::string unit, AudioParameterInt *param,

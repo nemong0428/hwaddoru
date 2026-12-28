@@ -1,0 +1,114 @@
+Hwaddoru 1.0.0
+Copyright (C) 2026 nemong. https://github.com/nemong0428/hwaddoru
+
+Hwaddoru is licensed under the GNU Affero General Public License, version 3 only,
+with additional terms (LICENSE.txt and ADDITIONAL-TERMS.txt). It comes without any
+warranty. The corresponding source and build scripts are provided as
+Hwaddoru-<version>-source.zip alongside each release:
+https://github.com/nemong0428/hwaddoru/releases
+
+The components below belong to their authors and keep their own licences. See the
+Licenses folder of each package. On macOS the app also carries these notices in
+Contents/Resources.
+
+
+COMPILED INTO THE APPLICATION
+
+JUCE 9.0.4 · Copyright (c) Raw Material Software Limited · AGPLv3 option
+https://github.com/juce-framework/JUCE
+  JUCE itself contains these libraries (Licenses/JUCE):
+  zlib 1.3.2 (Zlib), libpng 1.6.58 (libpng-2.0), libwebp 1.6.0 (BSD-3-Clause),
+  HarfBuzz 14.2.1 (MIT), SheenBidi 2.9.0 (Apache-2.0), LunaSVG 3.5.0 and PlutoVG
+  1.3.2 (MIT), FLAC 1.5.0, libogg 1.3.6, libvorbis 1.3.7, Opus 1.6.1, opusfile and
+  libopusenc 0.3 (BSD-3-Clause), VST 3 SDK 3.8.0 (MIT) and jpeglib 10.
+  This software is based in part on the work of the Independent JPEG Group.
+
+ASIO SDK 2.3 (Windows) · Copyright (c) Steinberg Media Technologies GmbH · GPLv3 option
+
+SANA 8BIT VST · Copyright Masaki Mori and contributors · GPLv3
+https://github.com/m-masaki72/SANA_8BIT_VST
+  Modified by nemong for Hwaddoru on 2026-12-28. The changes include Korean
+  labels, colours, rendering, echo timing, pitch bend and a JUCE low-pass filter.
+  See app/ThirdParty/Hwaddoru-SANA-full.patch and Hwaddoru-SANA-DspUtils.h.
+  app/tools/fetch_deps.py applies both to the pinned SANA source.
+  Its scope display comes from the JUCE tutorials:
+    Copyright (c) 2017 - ROLI Ltd.
+    Permission to use, copy, modify, and/or distribute this software for any purpose
+    with or without fee is hereby granted provided that the above copyright notice
+    and this permission notice appear in all copies.
+    THE SOFTWARE IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL WARRANTIES, WHETHER
+    EXPRESSED OR IMPLIED, INCLUDING MERCHANTABILITY AND FITNESS FOR PURPOSE, ARE
+    DISCLAIMED.
+
+TinySoundFont · Copyright (C) 2017-2023 Bernhard Schelling · MIT
+  Based on SFZero, Copyright (C) 2012 Steve Folta.
+Signalsmith Stretch and Signalsmith Linear · Signalsmith Audio · MIT
+libebur128 · Copyright (c) 2011 Jan Kokemüller · MIT
+  Contains queue.h, Copyright (c) 1991, 1993 The Regents of the University of
+  California, BSD-3-Clause (Licenses/libebur128/queue-LICENSE.txt).
+Galmuri11 Regular and Bold · Copyright (c) 2019-2025 Lee Minseo · SIL OFL 1.1
+
+
+SEPARATE FILES IN THE PACKAGES
+
+LAME 3.100 command-line encoder · The LAME Project · LGPL-2.0-or-later
+https://lame.sourceforge.io
+  Runs as its own program and can be replaced. The original source archive and the
+  Windows build script are in app/ThirdParty and app/tools of the source archive.
+
+TimGM6mb SoundFont · Tim Brechbill, David Bolton · GPL-2.0
+  Unmodified and replaceable, with its licence in the GM folder.
+
+Vial 1.0.6 · Copyright (c) 2013-2019 Matt Tytel and contributors · GPLv3
+https://github.com/mtytel/vital/tree/636ca0ef517a4db087a6a08a6a8a5e704e21f836
+  An independent offline build with Korean menus and Hwaddoru colours, not made or
+  endorsed by the original author. The vendor's presets and online services are not
+  included. It uses JUCE 6.0.5 and its VST 3 SDK under their GPLv3 options. The
+  complete source and build scripts are in Vial-1.0.6-source.zip inside each package.
+  Its fonts are listed in Licenses/Vial-fonts.
+
+
+Monginst · Pop Cut Grand · nemong · plug-in code under AGPLv3
+  The VST3 includes a custom bank with Salamander Grand Piano (CC BY 3.0) and
+  Versilian Community Sample Library (CC0) piano recordings, listed below. The bank
+  is embedded and does not require a separate sample download. Its creators, source
+  links, changes, licence terms and additional notices are in Licenses/Monginst.
+  The release source archive includes app/Monginst, with the modified TinySoundFont
+  code (MIT), the bank and the plug-in build files.
+
+
+SAMPLE LIBRARIES (additional banks downloaded inside the application)
+
+Salamander Grand Piano V3+20161209, Yamaha C5 · CC BY 3.0
+Recordings and SFZ by Alexander Holm, retuned version by Markus Fiedler.
+https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html#SalamanderGrandPiano
+https://creativecommons.org/licenses/by/3.0/
+  Changed: the 44.1 kHz 16-bit stereo edition is repacked into PCM banks.
+
+Versilian Community Sample Library (VCSL) · Versilian Studios LLC and contributors · CC0 1.0
+https://github.com/sgossner/VCSL/tree/b6e6ac82d22248edee98a0bde185eb9ef6d439ad
+  Yamaha upright mapping and updates from dfcf4a4918771eee884b96ad4493de82ef84daf6.
+VS Chamber Orchestra 2 Community Edition · Sam Gossner, Simon Dalzell, Elan Hickler · CC0 1.0
+https://github.com/sgossner/VSCO-2-CE/tree/28092772094b2d9f1148d84cea97f4545b8c687d
+  Changed: repacked PCM and maps, with small coverage fixes to Legacy Toms and
+  GM-StylePerc. The original notices are in SampleLibraries/Licenses.
+
+
+NOT INCLUDED
+
+These products belong to their publishers. Each user gets them from the publisher
+under the publisher's terms. Do not pass on the copies Hwaddoru downloads for you.
+  Kilohearts Essentials   https://kilohearts.com/products/kilohearts_essentials
+  ValhallaSupermassive    https://valhalladsp.com/shop/reverb/valhalla-supermassive/
+  Xfer OTT                https://xferrecords.com/freeware
+  FAMISYNTH-II            https://mu-station.chillout.jp/plugins/FAMISYNTH-II/index.html
+VST is a trademark of Steinberg Media Technologies GmbH. ASIO is a trademark and
+software of Steinberg Media Technologies GmbH. Hwaddoru is not affiliated with these
+companies.
+
+
+PRACTICE PROJECT
+
+W. A. Mozart, Twelve Variations on "Ah, vous dirai-je, Maman", K.265, theme. Public
+domain (Breitkopf & Härtel, 1878), simplified for practice. The preview in the guide
+was rendered in Hwaddoru with the Salamander Grand Piano credited above.

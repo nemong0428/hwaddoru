@@ -1,0 +1,23 @@
+// Embed unmodified local data with the assembler to avoid expanding 73 MB into a C++ initializer.
+asm(R"mn(
+.section __TEXT,__const
+.p2align 4
+.private_extern _mnPiano
+_mnPiano:
+.incbin "@bank@"
+.private_extern _mnPianoEnd
+_mnPianoEnd:
+.p2align 4
+.private_extern _mnRegular
+_mnRegular:
+.incbin "@fonts@/Galmuri11.ttf"
+.private_extern _mnRegularEnd
+_mnRegularEnd:
+.p2align 4
+.private_extern _mnBold
+_mnBold:
+.incbin "@fonts@/Galmuri11-Bold.ttf"
+.private_extern _mnBoldEnd
+_mnBoldEnd:
+.text
+)mn");
