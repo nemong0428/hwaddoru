@@ -32,8 +32,8 @@
 
 | 작업 | 할 수 있는 일 |
 | --- | --- |
-| **Step Grid** | 트랙을 건반별로 펼쳐 스텝 입력, Velocity와 재생 확률 편집 |
-| **Drum Sampler** | 내 샘플로 만드는 128패드 드럼 키트, 패드별 음정과 재생 구간, 초크 그룹 |
+| **Step Grid** | 드럼, 피아노, 신스 트랙을 건반별로 펼쳐 스텝 입력(`F6`). Piano Roll과 같은 음표를 편집하며, 최대 8마디를 한 화면에 표시. 여러 줄 복사, 스텝별 Velocity와 재생 확률 |
+| **Drum Sampler** | 샘플 파일을 끌어 놓아 만드는 128패드 드럼 키트. 패드별 음량, 팬, 음정, 재생 구간과 초크 그룹. 완성한 키트는 `.hwkit` 파일로 저장 |
 | **Piano Roll** | Scale Snap, Ghost 노트, 여러 파트 동시 편집, MPE 표현 |
 | **Layer** | 한 트랙에 음색을 네 개까지 겹치고 음역과 Velocity로 나누기 |
 | **녹음** | 테이크 녹음과 Comp, 여러 입력 동시 녹음 |
@@ -52,31 +52,11 @@
     <td width="50%"><img src="docs/readme/mixer.png" alt="재생 중인 Mixer"><br><p align="center"><b>Mixer</b></p></td>
     <td width="50%"><img src="docs/readme/layer.png" alt="글로켄슈필에 비브라폰과 뮤직 박스를 겹친 Layer 창"><br><p align="center"><b>Layer</b></p></td>
   </tr>
+  <tr>
+    <td width="50%"><img src="docs/readme/step-grid.png" alt="드럼 트랙을 소리별로 펼쳐 두 마디를 보여 주는 Step Grid"><br><p align="center"><b>Step Grid</b></p></td>
+    <td width="50%"><img src="docs/readme/drum-sampler.png" alt="열한 개 패드에 드럼 샘플을 담은 Drum Sampler"><br><p align="center"><b>Drum Sampler</b></p></td>
+  </tr>
 </table>
-
-### Step Grid
-
-<p align="center">
-  <img src="docs/readme/step-grid.png" width="100%" alt="드럼 트랙을 소리별로 펼쳐 두 마디를 보여 주는 Step Grid">
-</p>
-
-`F6`으로 엽니다. 트랙을 펼치면 건반마다 한 줄이 생기고, 칸을 클릭해 음표를 찍습니다. Piano Roll과 같은 음표를 편집하므로 두 창을 오가며 작업할 수 있습니다.
-
-- 드럼은 물론 피아노와 신스 트랙도 펼칩니다. 쓰는 건반만 골라 이름과 순서를 바꿀 수 있습니다.
-- 최대 8마디를 한 화면에서 보고, 여러 줄을 한꺼번에 선택해 다른 마디로 복사합니다.
-- 스텝마다 Velocity와 재생 확률을 정합니다.
-
-### Drum Sampler
-
-<p align="center">
-  <img src="docs/readme/drum-sampler.png" width="100%" alt="열한 개 패드에 드럼 샘플을 담은 Drum Sampler">
-</p>
-
-가지고 있는 드럼 샘플을 패드에 담아 트랙 하나로 연주합니다. Step Grid에서 `+ Drum Sampler`를 누르고 파일을 패드로 끌어 놓으면 됩니다. 여러 파일을 놓으면 빈 패드에 차례로 들어갑니다.
-
-- 패드마다 음량, 팬, 음정, 재생 구간을 따로 정합니다.
-- 초크 그룹으로 묶으면 닫힌 하이햇이 열린 하이햇의 울림을 끊습니다.
-- 완성한 키트는 `.hwkit` 파일로 저장합니다. 프로젝트를 저장하면 사용한 샘플도 `.media` 폴더에 함께 모입니다.
 
 ### 내장 악기
 
