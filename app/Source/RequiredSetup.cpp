@@ -212,6 +212,24 @@ int AddOnTask::poll(){
 }
 #endif
 
+void tidyInstallers(const File& parent,const String& pattern,Time before){
+    if(parent.isSymbolicLink())return;
+    for(const auto& folder:parent.findChildFiles(File::findDirectories,false,pattern)){
+        const auto name=folder.getFileName();
+        const bool ours=name.startsWith("Hwaddoru-")?name.length()==41&&name.substring(9).containsOnly("0123456789abcdef"):
+                        name.startsWith("ott.")||name.startsWith("supermassive.");
+        if(ours&&!folder.isSymbolicLink()&&folder.getLastModificationTime()<before)folder.deleteRecursively(false);
+    }
+}
+void tidyInstallers(){
+    const auto before=Time::getCurrentTime()-RelativeTime::days(1);
+   #if JUCE_MAC
+    tidyInstallers(File::getSpecialLocation(File::userHomeDirectory).getChildFile("Library/Caches/Hwaddoru/Installers"),"*.*",before);
+   #else
+    tidyInstallers(File::getSpecialLocation(File::tempDirectory),"Hwaddoru-*",before);
+   #endif
+}
+
 bool verifyRequiredSetup(){
     Summary example;
     example.missing.add("Delay");
@@ -245,6 +263,15 @@ bool verifyRequiredSetup(){
     if(dir.createDirectory().failed())return false;
     const ScopeGuard cleanup{[&]{dir.deleteRecursively(false);}};
     const auto never=[]{return false;};
+    // Old installer copies go, new ones and other folders stay.
+    const auto cache=dir.getChildFile("cache");
+    for(auto* name:{"ott.old","ott.new","other.old","Hwaddoru-0123456789abcdef0123456789abcdef","Hwaddoru-notes"}){
+        const auto folder=cache.getChildFile(name);
+        if(folder.createDirectory().failed()||!folder.setLastModificationTime(Time::getCurrentTime()-RelativeTime::days(String(name)=="ott.new"?0:3)))return false;
+    }
+    tidyInstallers(cache,"*",Time::getCurrentTime()-RelativeTime::days(1));
+    if(cache.getChildFile("ott.old").exists()||cache.getChildFile("Hwaddoru-0123456789abcdef0123456789abcdef").exists()||
+       cache.getNumberOfChildFiles(File::findDirectories)!=3)return false;
     const auto file=dir.getChildFile("source.vst3");
     if(!file.replaceWithText("plug-in"))return false;
     // Anything but the vendor's exact archive is refused before a folder appears.

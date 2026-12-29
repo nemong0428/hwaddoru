@@ -106,12 +106,12 @@
 시작 화면의 `추천 설정` 또는 `창 → 추천 설정…`을 여세요. `모두 설치`를 누르면 아래 다섯 항목 중 설치하지 않은 항목만 받습니다. 필요한 항목만 하나씩 설치해도 됩니다.
 
 - **VCSL**은 건반과 타악기 등 183개 음색을 추가합니다. 다운로드는 약 4.04 GB, 설치 후 약 6.12 GB입니다.
-- **[Kilohearts Essentials](https://kilohearts.com/products/kilohearts_essentials)**는 효과 34개를 추가합니다.
-- **[ValhallaSupermassive](https://valhalladsp.com/shop/reverb/valhalla-supermassive/)**는 딜레이와 리버브 효과입니다.
+- [**Kilohearts Essentials**](https://kilohearts.com/products/kilohearts_essentials)는 효과 34개를 추가합니다.
+- [**ValhallaSupermassive**](https://valhalladsp.com/shop/reverb/valhalla-supermassive/)는 딜레이와 리버브 효과입니다.
 - **Xfer OTT**는 주파수 대역별로 소리의 강약을 조절하는 컴프레서입니다.
 - **FAMISYNTH-II**는 옛 게임기 소리를 내는 신시사이저입니다. macOS에서 사용하려면 Rosetta가 필요합니다.
 
-설치 파일은 각 제작사의 공식 주소에서 바로 받습니다. 받기 전에 제작사별 사용 조건 링크를 보여 주며, 동의하면 공식 설치기가 열립니다. FAMISYNTH-II는 설치기가 없어 전용 폴더에 바로 풉니다.
+플러그인은 각 제작사의 공식 주소에서 바로 받습니다. 받기 전에 제작사별 사용 조건이나 배포 안내 링크를 보여 주며, 동의하면 공식 설치기가 열립니다. FAMISYNTH-II는 설치기가 없어 전용 폴더에 바로 풉니다. VCSL은 [hwaddoru-libraries](https://github.com/nemong0428/hwaddoru-libraries)에서 받습니다.
 
 Kilohearts Installer가 열리면 제작사 계정으로 로그인해 VST3 설치를 마치세요.
 

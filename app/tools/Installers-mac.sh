@@ -42,8 +42,6 @@ cache="$HOME/Library/Caches/Hwaddoru/Installers"
 [[ ! -L "$HOME/Library/Caches/Hwaddoru" && ! -L "$cache" ]] || exit 1
 /bin/mkdir -p "$cache" || exit 1
 [[ -O "$cache" && -w "$cache" ]] || exit 1
-# Installers opened earlier may still be running. Only remove copies older than a day.
-/usr/bin/find "$cache" -mindepth 1 -maxdepth 1 -type d -name "$1.*" -mtime +1 -exec /bin/rm -rf {} +
 
 temp=$(/usr/bin/mktemp -d "$cache/$1.XXXXXXXX") || exit 1
 mount_point="$temp/disk"

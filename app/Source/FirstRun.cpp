@@ -215,7 +215,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         savedSuper=summary.supermassive;savedOtt=summary.ott;
         savedFami=hasFami;savedEffects=summary.found.size();
         automatic=true;
-        errors.clear();failedProducts.clear();
+        errors.clear();
         // Kilohearts downloads on its own. The others follow one another:
         // they share a task, which owns its session token until poll().
         khStatus=plan.essentials?(startTask(AddOn::essentials)?-1:1):0;
@@ -229,8 +229,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         while(currentJob<direct.size()){
             const auto item=direct[currentJob];
             if(startTask(item))return;
-            failedProducts.insert(item);
-            errors.add(failure(brand(item),1));
+            errors[item]=failure(brand(item),1);
             ++currentJob;
         }
     }
@@ -251,10 +250,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             const auto item=direct[currentJob];
             const int code=pollTask(item);
             if(code>=0){
-                if(code){
-                    errors.add(failure(brand(item),code));
-                    failedProducts.insert(item);
-                }
+                if(code)errors[item]=failure(brand(item),code);
                 ++currentJob;
                 startNext();
             }
@@ -264,10 +260,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         }else if(khStatus<0){
             message=ko("Kilohearts Installer 받는 중…");
         }else{
-            if(khStatus){
-                errors.add(failure("Kilohearts",khStatus));
-                failedProducts.insert(AddOn::essentials);
-            }
+            if(khStatus)errors[AddOn::essentials]=failure("Kilohearts",khStatus);
             return true;
         }
         repaint();return false;
@@ -280,20 +273,27 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     // Products whose official installer is open and whose VST3 has not appeared yet.
     StringArray awaited()const{
         StringArray names;
-        const auto add=[&](AddOn item,bool wanted,bool found){
-            if(wanted&&!found&&!failedProducts.contains(item))names.add(brand(item));
-        };
-        add(AddOn::essentials,plan.essentials,summary.missing.isEmpty());
-        add(AddOn::supermassive,plan.supermassive,summary.supermassive);
-        add(AddOn::ott,plan.ott,summary.ott);
+        for(const auto item:asked())
+            if(item!=AddOn::famisynth&&!present(item)&&!errors.contains(item))names.add(brand(item));
         return names;
     }
     void checkInstalled(){
         // The helper can return success for an earlier but incomplete folder.
-        const auto issue=brand(AddOn::famisynth)+ko(" 설치 확인 실패");
-        if(hasFami)errors.removeString(issue);
-        else if(plan.famisynth&&!failedProducts.contains(AddOn::famisynth))errors.addIfNotAlreadyThere(issue);
+        if(plan.famisynth&&!errors.contains(AddOn::famisynth))
+            errors[AddOn::famisynth]=brand(AddOn::famisynth)+ko(" 설치 확인 실패");
+        // A product that is there needs no message, also when the user installed it by hand.
+        std::erase_if(errors,[this](const auto& entry){return present(entry.first);});
     }
+    bool present(AddOn item)const{
+        return item==AddOn::essentials?summary.missing.isEmpty():item==AddOn::supermassive?summary.supermassive:
+               item==AddOn::ott?summary.ott:hasFami;
+    }
+    String errorText()const{
+        StringArray lines;
+        for(const auto& [item,text]:errors)lines.add(text);
+        return lines.joinIntoString(" · ");
+    }
+    String scanFailures()const{return ko("확인 실패 ")+String(problems.size())+ko("개");}
     bool registrationsChanged()const{
         return (plan.supermassive&&summary.supermassive&&!savedSuper)||
                (plan.ott&&summary.ott&&!savedOtt)||
@@ -328,6 +328,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             if(event==setup::InstallWatch::Event::expired){
                 endAutomatic();
                 message=ko("자동 확인 시간 초과 · 설치 후 ‘다시 확인’");
+                if(!problems.isEmpty())message=scanFailures()+ko("   ·   ‘플러그인 점검’에서 확인하세요.");
                 reflect();
             }
             return;
@@ -357,18 +358,19 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             if(afterInstall)checkInstalled();
             // Save verified VST3s even while Kilohearts waits for sign-in. FAMISYNTH-II
             // uses its own instrument folder and only needs a browser refresh.
-            const bool persist=afterInstall&&focus.empty()&&registrationsChanged();
+            const bool persist=afterInstall&&registrationsChanged();
             const bool refreshFami=afterInstall&&plan.famisynth&&hasFami&&!savedFami;
             const auto open=awaited();
             if(automatic&&watch.running()&&!open.isEmpty()){
                 message=ko("설치기에서 VST3를 골라 설치하세요   ·   대기 중: ")+open.joinIntoString(", ");
-                if(!errors.isEmpty())message=errors.joinIntoString(" · ")+ko("   ·   대기 중: ")+open.joinIntoString(", ");
+                if(!errors.empty()||!problems.isEmpty())
+                    message=(errors.empty()?scanFailures():errorText())+ko("   ·   대기 중: ")+open.joinIntoString(", ");
                 startTimer(2200);
             }else{
                 endAutomatic();
                 message=afterInstall?ko("플러그인 확인 완료"):String();
-                if(!problems.isEmpty())message=ko("확인 실패 ")+String(problems.size())+ko("개   ·   ‘플러그인 점검’에서 확인하세요.");
-                if(!errors.isEmpty())message=errors.joinIntoString(" · ")+ko("   ·   공식 페이지에서 직접 받아 설치하세요.");
+                if(!problems.isEmpty())message=scanFailures()+ko("   ·   ‘플러그인 점검’에서 확인하세요.");
+                if(!errors.empty())message=errorText()+ko("   ·   공식 페이지에서 직접 받아 설치하세요.");
             }
             if(persist||refreshFami){
                 if(!persist||setup::save(plugins)){
@@ -541,7 +543,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             label("8-bit Synthesizer",106,y+35,w-422,14,muted);
            #endif
         }
-        g.setFont(galmuri(14));g.setColour(scanning?accent:errors.isEmpty()?ink:warning);
+        g.setFont(galmuri(14));g.setColour(scanning?accent:errors.empty()?ink:warning);
         g.drawFittedText(message,28,getHeight()-136,w-56,50,Justification::centredLeft,2);
         g.setColour(line);g.drawHorizontalLine(getHeight()-82,28.f,(float)w-28.f);
         if(!scanning){
@@ -563,7 +565,6 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     setup::InstallPlan plan;
     std::vector<AddOn> direct;
     size_t currentJob=0;
-    setup::Selection failedProducts;
     std::function<bool(AddOn)> startTask=[this](AddOn item){
         return (item==AddOn::essentials?khJob:extraJob).start(item);
     };
@@ -571,12 +572,12 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         return (item==AddOn::essentials?khJob:extraJob).poll();
     };
     TextButton install,agree{ko("동의하고 설치")},decline{ko("취소")};
-    TextButton readLicence{ko("사용 약관")},readSuper{ko("사용 조건")},readOtt{ko("사용 조건")},readFami{ko("사용 조건")};
+    TextButton readLicence{ko("사용 약관")},readSuper{ko("사용 조건")},readOtt{ko("배포 안내")},readFami{ko("배포 안내")};
     setup::AddOnTask khJob,extraJob;
     setup::InstallWatch watch;
     bool hasFami=false,confirming=false,automatic=false,finishing=false;
     int khStatus=0;
-    StringArray errors;
+    std::map<AddOn,String> errors;
     TextButton fami;
     diagnostics::Worker worker;
     TextButton help{ko("도움말  F1")};
@@ -649,7 +650,7 @@ bool verifySetupPanel(){
         if(all.confirming||libraries!=!(present&1)||all.automatic!=!expected.empty())return false;
         if(all.automatic){
             all.install.onClick(); // extra clicks cannot start duplicate installs
-            if(!drain()||!all.errors.isEmpty())return false;
+            if(!drain()||!all.errors.empty())return false;
             if(all.awaited().size()!=!(present&2)+!(present&4)+!(present&8))return false;
         }
         if(started!=expected||libraries!=!(present&1))return false;
@@ -666,9 +667,10 @@ bool verifySetupPanel(){
     if(!drain()||started!=std::vector<AddOn>{AddOn::essentials,AddOn::supermassive,AddOn::ott,AddOn::famisynth}||
        all.errors.size()!=2||all.awaited()!=StringArray{"Kilohearts Essentials"}||libraries)return false;
     all.checkInstalled();
-    if(all.errors.size()!=3||!all.errors[2].contains("FAMISYNTH-II"))return false;
-    all.hasFami=true;all.checkInstalled();
-    if(all.errors.size()!=2)return false;
+    if(all.errors.size()!=3||!all.errors[AddOn::famisynth].contains("FAMISYNTH-II"))return false;
+    // Installing the failed ones by hand clears their messages.
+    all.hasFami=true;all.summary.ott=true;all.checkInstalled();
+    if(all.errors.size()!=1||!all.errorText().contains("ValhallaSupermassive"))return false;
     all.summary.found=all.summary.missing;all.summary.missing.clear();
     all.summary.supermassive=all.summary.ott=true;all.errors.clear();
     all.vcslMissing=true;all.download.task=update::State::Task::samples;all.download.library="vsco2";
@@ -701,6 +703,7 @@ Component* makeFirstRun(std::function<void(bool)> ready,setup::Selection focus) 
     // Keep the established pixel layout. At high display scales the viewport
     // makes every control, including consent and Apply, reachable by scrolling.
     auto* panel=new SetupPanel(std::move(ready),std::move(focus));
+    setup::tidyInstallers();
     panel->observeLibrary();
     panel->beginScan();
     auto* view=new Viewport();

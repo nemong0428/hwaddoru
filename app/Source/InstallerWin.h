@@ -91,6 +91,7 @@ inline int openInstaller(const File& file,const Pinned& expected,const Stop& can
 inline int openSupermassive(const File& dir,const Stop& cancelled){
     const auto setup=dir.getChildFile(supermassiveSetup.name);
     if(auto error=unpackOne(dir.getChildFile(supermassiveZip.name),supermassiveZip,supermassiveSetup,setup,cancelled))return error;
+    dir.getChildFile(supermassiveZip.name).deleteFile();
     return openInstaller(setup,supermassiveSetup,cancelled);
 }
 

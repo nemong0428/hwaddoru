@@ -69,6 +69,9 @@ juce::File famisynthFolder(const std::vector<juce::File>& places);
 juce::Array<juce::File> famisynthPresets();
 // Puts the vendor's verified Windows ZIP into a new folder. Same result codes as RequiredTask.
 int unpackFamisynth(const juce::File& zip,const juce::File& target,const std::function<bool()>& cancelled);
+// Removes installer copies older than a day. A newer one may still be running.
+void tidyInstallers();
+void tidyInstallers(const juce::File& parent,const juce::String& pattern,juce::Time before);
 bool verifyRequiredSetup();
 
 // Essentials, Supermassive and OTT open the official installer. FAMISYNTH-II has none, so its
