@@ -268,7 +268,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         repaint();return false;
     }
     static String awaitingApproval(AddOn item){
-        return brand(item)+ko(" 설치기 여는 중   ·   Windows 승인 창이 나오면 확인하세요.");
+        return brand(item)+ko("   ·   Windows 승인 대기 중");
     }
     void pollRecommended(){
         if(!jobsFinished())return;
