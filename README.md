@@ -125,7 +125,7 @@ Salamander Grand Piano와 VSCO 2 CE는 `창 → 소리 라이브러리…`에서
 | Salamander Grand Piano · 피아노 음색 2개 | 약 0.67 GB | 약 1.20 GB |
 | VSCO 2 CE · 관현악 음색 75개 | 약 1.55 GB | 약 2.24 GB |
 
-**오프라인에서 VCSL을 설치하려면** 옮긴 앱 옆에 `libraries` 폴더를 두고 [라이브러리 릴리즈](https://github.com/nemong0428/hwaddoru/releases/tag/libraries-v1)의 `Hwaddoru-vcsl` ZIP 13개를 압축 상태로 넣으세요. 소리 라이브러리에서 VCSL의 `설치`를 누릅니다.
+**오프라인에서 VCSL을 설치하려면** 옮긴 앱 옆에 `libraries` 폴더를 두고 [라이브러리 저장소](https://github.com/nemong0428/hwaddoru-libraries/releases/tag/v1)의 `Hwaddoru-vcsl` ZIP 13개를 압축 상태로 넣으세요. 소리 라이브러리에서 VCSL의 `설치`를 누릅니다.
 
 ## 문서
 

@@ -43,7 +43,7 @@ Salamander Grand Piano와 VSCO 2 CE는 ‘창 → 소리 라이브러리…’�
 
 설치한 악기는 F8에서 고르세요. 기존 샘플팩은 ‘폴더 연결’로 지정하고, 손상된 파일은 ‘검사·복구’로 복원하세요.
 VCSL 오프라인 설치 시 Hwaddoru.exe 옆에 libraries 폴더를 두세요. 아래 주소에서 받은 Hwaddoru-vcsl-v1-00.zip부터 12.zip까지 13개를 그대로 넣고 소리 라이브러리에서 VCSL의 ‘설치’를 누르세요.
-   https://github.com/nemong0428/hwaddoru/releases/tag/libraries-v1
+   https://github.com/nemong0428/hwaddoru-libraries/releases/tag/v1
 기본 설치 위치는 %APPDATA%\Hwaddoru\SampleLibraries 폴더입니다. 앱을 업데이트할 때도 이 폴더를 재사용합니다.
 
 업데이트

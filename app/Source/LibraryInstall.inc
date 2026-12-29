@@ -122,7 +122,7 @@ Result Service::installLibrary(const String& id,const File& media,bool allowDown
         auto zip=fromDisk?local:stage.getChildFile("download.zip");
         if(!fromDisk&&!allowDownload)return Result::fail(ko("설치 파일 없음 · ")+p.name);
         auto result=fromDisk?(zip.getSize()==p.size&&fileHash(zip,stop)==p.sha256?Result::ok():damaged)
-            :fetch({p.name,downloads()+samplePackTag+"/"+p.name,p.sha256,p.size},zip,offset,total);
+            :fetch({p.name,libraryDownloads()+samplePackTag+"/"+p.name,p.sha256,p.size},zip,offset,total);
         if(result.wasOk())result=inspectArchive(zip,"SampleLibraries/"+id,p.unpacked);
         if(result.wasOk()){
             offset+=p.size;
