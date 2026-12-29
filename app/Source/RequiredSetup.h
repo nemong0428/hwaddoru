@@ -80,6 +80,8 @@ class AddOnTask {
 public:
     bool start(AddOn);
     int poll(); // -1 busy, 0 installer opened or files ready, positive error
+    // The download is done and Windows may be asking the user to allow the installer.
+    bool opening()const;
     ~AddOnTask();
 private:
    #if JUCE_WINDOWS

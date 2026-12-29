@@ -104,7 +104,7 @@ int unpackFamisynth(const File& archive,const File& target,const std::function<b
 // This worker holds no references to the view or to user credentials.
 struct AddOnTask::Job {
     std::atomic<int> result{-1};
-    std::atomic<bool> cancelled{false};
+    std::atomic<bool> cancelled{false},opening{false};
 
     int download(String address,const File& target,int64 limit) const {
         const auto deadline=Time::getMillisecondCounterHiRes()+120000.;
@@ -148,7 +148,7 @@ struct AddOnTask::Job {
         }
         return 2;
     }
-    int run(AddOn product) const {
+    int run(AddOn product) {
         const auto dir=File::getSpecialLocation(File::tempDirectory).getChildFile("Hwaddoru-"+Uuid().toString());
         if(dir.exists() || dir.isSymbolicLink() || dir.createDirectory().failed() || dir.isSymbolicLink())return 1;
         struct Cleanup {
@@ -160,6 +160,7 @@ struct AddOnTask::Job {
             const auto file=dir.getChildFile("Kilohearts Installer.exe");
             if(auto code=download("https://kilohearts.com/data/install/_/win",file,64<<20))return code;
             if(cancelled)return 1;
+            opening=true;
             const int code=launchKilohearts(file);
             cleanup.keep=code==0; // The official installer may relaunch itself.
             return code;
@@ -175,6 +176,7 @@ struct AddOnTask::Job {
         if(auto code=download(isOtt?"https://xferrecords.com/product_downloads/25/freeware"
                                    :"https://valhallaproduction.s3.us-west-2.amazonaws.com/supermassive/ValhallaSupermassiveWin_V6_0_1.zip",
                               dir.getChildFile(item.name),item.size))return code;
+        opening=true;
         const int code=isOtt?win::openOtt(dir,stop):win::openSupermassive(dir,stop);
         cleanup.keep=code==0; // The installer reads itself while its window is open.
         return code;
@@ -190,6 +192,7 @@ bool AddOnTask::start(AddOn product){
     });
 }
 int AddOnTask::poll(){return job->result.load();}
+bool AddOnTask::opening()const{return job&&job->opening;}
 #else
 AddOnTask::~AddOnTask()=default;
 bool AddOnTask::start(AddOn product){
@@ -210,6 +213,7 @@ int AddOnTask::poll(){
     session.reset();
     return (int)child.getExitCode();
 }
+bool AddOnTask::opening()const{return false;} // macOS asks inside the installer.
 #endif
 
 void tidyInstallers(const File& parent,const String& pattern,Time before){

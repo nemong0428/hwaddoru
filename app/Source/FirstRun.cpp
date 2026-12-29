@@ -256,14 +256,19 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             }
         }
         if(currentJob<direct.size()){
-            message=brand(direct[currentJob])+ko(" 받는 중   ")+String((int)currentJob+1)+" / "+String((int)direct.size());
+            const auto item=direct[currentJob];
+            message=opening(item)?awaitingApproval(item):
+                brand(item)+ko(" 받는 중   ")+String((int)currentJob+1)+" / "+String((int)direct.size());
         }else if(khStatus<0){
-            message=ko("Kilohearts Installer 받는 중…");
+            message=opening(AddOn::essentials)?awaitingApproval(AddOn::essentials):ko("Kilohearts Installer 받는 중…");
         }else{
             if(khStatus)errors[AddOn::essentials]=failure("Kilohearts",khStatus);
             return true;
         }
         repaint();return false;
+    }
+    static String awaitingApproval(AddOn item){
+        return brand(item)+ko(" 설치기 여는 중   ·   Windows 승인 창이 나오면 확인하세요.");
     }
     void pollRecommended(){
         if(!jobsFinished())return;
@@ -304,8 +309,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         if(!keepRun){endAutomatic();errors.clear();}
         worker.stop();problems.clear();
         hasFami=setup::famisynthInstalled();
-        plugins.clear();
-        summary=setup::status(plugins);
+        clearResults(keepRun);
         queue=setup::candidates({});
         for(const auto& dir:locations)
             for(auto& f:setup::candidates(dir))
@@ -315,6 +319,11 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         message=ko("VST3 확인 중…");
         reflect();
         startTimer(24);
+    }
+    // While an installer is open the rows keep their last state until the new check ends.
+    void clearResults(bool keepRun){
+        plugins.clear();
+        if(!keepRun)summary=setup::status(plugins);
     }
     static String brand(AddOn kind){
         return kind==AddOn::essentials?"Kilohearts Essentials":kind==AddOn::famisynth?"FAMISYNTH-II":
@@ -343,7 +352,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             if(!worker.poll())return;
             if(worker.result.completed()){
                 setup::acceptScan(plugins,file,worker.result.description);
-                summary=setup::status(plugins);
+                if(!automatic)summary=setup::status(plugins);
             }else problems.add(displayText(file.getFileNameWithoutExtension())+ko("  ·  ")+worker.result.detail);
             ++next;
         }
@@ -571,6 +580,9 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     std::function<int(AddOn)> pollTask=[this](AddOn item){
         return (item==AddOn::essentials?khJob:extraJob).poll();
     };
+    std::function<bool(AddOn)> opening=[this](AddOn item){
+        return (item==AddOn::essentials?khJob:extraJob).opening();
+    };
     TextButton install,agree{ko("동의하고 설치")},decline{ko("취소")};
     TextButton readLicence{ko("사용 약관")},readSuper{ko("사용 조건")},readOtt{ko("배포 안내")},readFami{ko("배포 안내")};
     setup::AddOnTask khJob,extraJob;
@@ -659,6 +671,23 @@ bool verifySetupPanel(){
             if(!all.registrationsChanged())return false;
         }
     }
+    // Rows keep their state during the checks that follow an installer.
+    all.summary=setup::status(all.plugins);all.summary.ott=true;
+    all.clearResults(true);
+    if(!all.summary.ott)return false;
+    all.clearResults(false);
+    if(all.summary.ott)return false;
+    // Waiting for the Windows prompt is not shown as a download.
+    all.hasFami=all.summary.supermassive=true;all.vcslMissing=false;
+    bool prompt=false;
+    all.pollTask=[](AddOn){return -1;};
+    all.opening=[&](AddOn){return prompt;};
+    all.ott.onClick();all.agree.onClick();
+    if(all.jobsFinished()||!all.message.startsWith("Xfer OTT")||!all.message.contains("1 / 1"))return false;
+    prompt=true;
+    if(all.jobsFinished()||!all.message.startsWith("Xfer OTT")||!all.message.contains("Windows"))return false;
+    all.endAutomatic();
+    all.direct.clear();all.khStatus=0;
     // A failed launch and a download error must not suppress later jobs.
     all.summary=setup::status(all.plugins);all.hasFami=false;started.clear();
     all.startTask=[&](AddOn item){started.push_back(item);return item!=AddOn::supermassive;};
