@@ -240,6 +240,7 @@ public:
             addAndMakeVisible(b);b->setWantsKeyboardFocus(false);editor21::style(*b,b==&cancel?"text":"field");
         }
         all.setComponentID("spectrumAll23");noise.setComponentID("spectrumNoise23");zoom.setComponentID("spectrumZoom23");
+        apply.getProperties().remove("hwTool");apply.setColour(TextButton::buttonColourId,studio_ui::accent);apply.setColour(TextButton::textColourOffId,studio_ui::keyBlack);
         apply.setComponentID("spectrumApply23");cancel.setComponentID("spectrumCancel23");
         dry.setComponentID("spectrumBefore23");wet.setComponentID("spectrumAfter23");
         for(auto* b:{&mode,&channel}){addAndMakeVisible(b);editor21::style(*b);b->setScrollWheelEnabled(false);}

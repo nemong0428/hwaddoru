@@ -5,6 +5,7 @@
 #include "Fami.h"
 #include "SampleLibrary.h"
 #include "SoundFont.h"
+#include "DrumSampler.h"
 #include "PluginProcessor.h"
 
 namespace hw {
@@ -67,6 +68,11 @@ Result AudioEngine::audition(const Track& patch,int pitch)try{
     std::unique_ptr<AudioProcessor> instrument;
     constexpr int step=512;
     if(isSampleLibrary(patch.instrument))instrument=makeSampleInstrument(patch,error);
+    else if(patch.instrument=="drumsampler"){
+        if(patch.drumPads.empty())return Result::fail(String::fromUTF8("드럼 패드에 샘플을 먼저 추가하세요."));
+        if(!patch.drumPads.contains(pitch))pitch=patch.drumPads.begin()->first;
+        instrument=makeDrumSampler(patch,error);
+    }
     else if(patch.instrument=="gm")instrument=makeSoundFont(patch,error);
     else if(patch.instrument=="sana"){
         auto p=std::make_unique<PluginProcessor>();
@@ -74,7 +80,6 @@ Result AudioEngine::audition(const Track& patch,int pitch)try{
         instrument=std::move(p);
     }else if(patch.instrument=="fami")instrument=createFamiInstrument(sr,step,formats,error);
     else if(patch.instrument=="vst3") {
-        if(safePlugins)return Result::fail(String::fromUTF8("보호 모드 · 내장 VST3 중지"));
         if(auto xml=parseXML(patch.pluginXml)){
             PluginDescription d;
             if(d.loadFromXml(*xml) && (setup::bundledVial(d)||setup::bundledMonginst(d))) {

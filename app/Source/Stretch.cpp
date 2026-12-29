@@ -42,7 +42,17 @@ String stretchKey22(const AudioClip& c,double seconds){
 }
 void AudioEngine::cacheEditedAudio(const AudioClip& c,double seconds,const std::shared_ptr<AudioAsset>& rendered){
     const ScopedLock lock(configurationGuard);
-    if(rendered)stretchCache[stretchKey22(c,seconds)]=rendered;
+    if(rendered){stretchCache[stretchKey22(c,seconds)]=rendered;keepStretch28(rendered);}
+}
+void AudioEngine::keepStretch28(const std::shared_ptr<AudioAsset>& sound){
+    if(!sound)return;
+    std::erase(recentStretch28,sound);
+    recentStretch28.push_front(sound);
+    size_t bytes=0;
+    for(size_t i=0;i<recentStretch28.size();++i){
+        bytes+=(size_t)recentStretch28[i]->frames()*(size_t)recentStretch28[i]->channels()*sizeof(float);
+        if(i&&bytes>128u*1024*1024){recentStretch28.resize(i);break;}
+    }
 }
 std::shared_ptr<AudioAsset> stretchAsset(const AudioAsset &original,const AudioClip &clip,double seconds,const std::atomic<bool>* cancel) {
     if((cancel&&cancel->load())||!std::isfinite(clip.transpose)||std::abs(clip.transpose)>24||

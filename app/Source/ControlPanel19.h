@@ -375,7 +375,7 @@ public:
         insert.setTooltip(txt("입력한 위치와 값으로 새 점 추가"));
         for(int i=1;i<=16;++i)channel.addItem(String(i),i);
         for(auto* field:{&name,&position,&amount}){
-            field->setFont(FontOptions(15));field->setSelectAllWhenFocused(true);
+            field->setFont(FontOptions(15));field->setJustification(Justification::centredLeft);field->setIndents(4,0);field->setSelectAllWhenFocused(true);
             field->onEscapeKey=[this]{reload();if(isShowing())grabKeyboardFocus();};
         }
         name.setInputRestrictions(4096);
@@ -506,10 +506,12 @@ public:
     }
     void mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& w)override{
         if(drag||!active()||!graph().expanded(8,20).contains(e.getPosition()))return;
-        if(e.mods.isShiftDown()||std::abs(w.deltaX)>std::abs(w.deltaY)){
+        if(e.mods.isCommandDown()){
+            if(w.deltaY!=0&&!w.isInertial)zoom(std::pow(2.,-2.*w.deltaY),(at(e.x)-origin)/span);
+        }else{
             const double delta=std::abs(w.deltaX)>std::abs(w.deltaY)?w.deltaX:w.deltaY;
             setView(origin-delta*.35*span,span);
-        }else zoom(std::pow(2.,-2.*w.deltaY),(at(e.x)-origin)/span);
+        }
     }
     bool keyPressed(const KeyPress& k)override{
         if(dynamic_cast<TextEditor*>(Component::getCurrentlyFocusedComponent()))return false;
@@ -537,9 +539,7 @@ namespace hw {
 juce::Component* Studio::makeControlPanel(){return new control19::Panel(*this);}
 void Studio::openControlPanel(){
     if(busy())return;
-    if(settingsWindow&&dynamic_cast<control19::Panel*>(settingsWindow->getContentComponent())){
-        settingsWindow->toFront(true);return;
-    }
+    if(raiseUtility(juce::String::fromUTF8("MIDI 컨트롤 트랙")))return;
     openUtility(juce::String::fromUTF8("MIDI 컨트롤 트랙"),makeControlPanel());
     settingsWindow->setResizeLimits(780,440,2400,1500);
 }

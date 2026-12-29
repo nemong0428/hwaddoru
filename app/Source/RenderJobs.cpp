@@ -112,8 +112,11 @@ void Studio::renderTo(File destination, String mode,Range<double> range) {
     withStates27(-2,String::fromUTF8("내보내기"),[this,destination,mode,range]{renderReady27(destination,mode,range);});
 }
 void Studio::renderReady27(File destination,String mode,Range<double> range){
+    settleTempo28();
+    renderedFile=mode=="freeze"?String::fromUTF8("트랙 Freeze 완료"):mode=="bounce"?String::fromUTF8("트랙 Bounce 완료 · 새 오디오 트랙에 추가됨"):
+        String::fromUTF8("내보내기 완료 · ")+destination.getParentDirectory().getFileName()+"/"+destination.getFileName();
     const auto views = openViews();
-    closeFloatingEditors();
+    closeProjectWindows();
     const auto snapshot = project;
     const auto selected = selectedTrack;
     returnPosition = audio.position();

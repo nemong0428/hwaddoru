@@ -7,7 +7,9 @@ import stat
 import tempfile
 import unicodedata
 import zipfile
-from fetch_deps import FILTER_REL, SANA_FILTER
+# Packaging is offline and must never import the dependency downloader.
+FILTER_REL = 'Source/DSP/DspUtils.h'
+SANA_FILTER = Path(__file__).resolve().parents[1] / 'ThirdParty/Hwaddoru-SANA-DspUtils.h'
 
 root = Path(__file__).resolve().parents[2]
 release = re.search(r'set\(HWADDORU_RELEASE "([^"]+)"\)', (root / 'app/CMakeLists.txt').read_text(encoding='utf-8')).group(1)

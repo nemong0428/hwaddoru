@@ -27,6 +27,44 @@
     check(first<=124999&&last>=125009&&last-first<=128,"Dense MIDI lookup visits at most two 64-note blocks for a narrow time slice");
 }
 {
+    // Undo during playback: the instrument stays, gets its old state back and keeps sounding.
+    Project song;song.loop=false;song.protectOutput=true;song.tracks.resize(2);
+    for(auto& t:song.tracks){t.instrument="sana";t.clips.emplace_back().notes.push_back({0,3.5,60,.7f});}
+    auto run=[&](bool undo,AudioBuffer<float>& out){
+        auto e=std::make_unique<AudioEngine>();e->offline=true;e->prepare(48000,512);
+        e->setProject(song,true);e->captureStates(song);
+        e->seek(0);e->setPlaying(true);
+        const auto* first=e->processor(0);
+        for(int i=0;i<out.getNumSamples();i+=512){
+            if(undo&&i==16384){e->restoreInPlace=true;e->setProject(song,true);}
+            e->process(out,i,512);
+        }
+        return first&&first==e->processor(0)&&e->isPlaying();
+    };
+    AudioBuffer<float> plain(2,32768),undone(2,32768);
+    bool same=run(false,plain)&&run(true,undone)&&plain.getMagnitude(16384,16384)>.0001f;
+    for(int c=0;c<2;++c)for(int i=0;i<plain.getNumSamples();++i)same&=plain.getSample(c,i)==undone.getSample(c,i);
+    check(same,"Undo during playback leaves the sound of untouched tracks unchanged");
+    auto e=std::make_unique<AudioEngine>();e->prepare(48000,512);
+    e->setProject(song,true);e->captureStates(song);
+    auto* chip=dynamic_cast<PluginProcessor*>(e->processor(0));
+    auto* value=chip?chip->chipOscParameters.Attack:nullptr;
+    const float before=value?value->get():0.f;
+    if(value)*value=.4f;
+    auto edited=song;e->captureStates(edited);
+    e->restoreInPlace=true;e->setProject(song,true);
+    const bool back=value&&chip==e->processor(0)&&value->get()==before&&edited.tracks[0].pluginState!=song.tracks[0].pluginState;
+    e->setProject(edited,true);
+    check(back&&chip==e->processor(0)&&std::abs(value->get()-.4f)<1.e-4f,"Undo and redo of a synth setting keep the running instrument");
+    // A project that never stored the state returns to the settings it opened with.
+    auto fresh=song;for(auto& t:fresh.tracks){t.id=Uuid().toString();t.pluginState={};}
+    e->setProject(fresh,true);chip=dynamic_cast<PluginProcessor*>(e->processor(0));
+    e->keepDefaults(chip);value=chip?chip->chipOscParameters.Attack:nullptr;
+    const float opened=value?value->get():0.f;if(value)*value=.4f;
+    edited=fresh;e->captureStates(edited);e->setProject(fresh,true);
+    check(value&&chip==e->processor(0)&&value->get()==opened,"Undo of the first change to a new instrument keeps its window open");
+}
+{
     auto guarded=std::make_unique<AudioEngine>();
     guarded->safePlugins=true;
     guarded->prepare(48000,512);
@@ -38,4 +76,14 @@
     guarded->captureStates(raw);
     check(!guarded->processor(0)&&err.isNotEmpty()&&t.pluginState=="saved-instrument"&&fx.state=="saved-effect",
           "Safe start blocks processors without clearing instrument or master effect state");
+    if(File(setup::monginst().fileOrIdentifier).exists()){
+        Project own;auto& piano=own.tracks.emplace_back();
+        piano.instrument="vst3";piano.pluginXml=setup::monginst().createXml()->toString();
+        piano.clips.emplace_back().notes.push_back({0,2,60,.8f});
+        const auto problem=guarded->setProject(own,true);
+        const auto* first=guarded->processor(0);
+        guarded->setProject(own,false);
+        check(problem.isEmpty()&&first&&first==guarded->processor(0)&&guarded->blockedPlugin(raw.tracks[0].pluginXml),
+              "Safe start keeps the bundled Monginst and blocks external instruments");
+    }
 }

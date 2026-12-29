@@ -2,6 +2,7 @@
 #include "Isolated22.h"
 #include "SetupScan.h"
 #include "PluginDiagnostics.h"
+#include "SampleLibrary.h"
 #include <deque>
 namespace hw {
 using namespace juce;
@@ -252,8 +253,22 @@ bool verifyPluginSources28() {
     list.addType(synth);
     return paths(inside) == StringArray(in);
 }
+bool AudioEngine::blockedPlugin(const String& text) const {
+    if(!safePlugins)return false;
+    PluginDescription d;
+    const auto xml=parseXML(text);
+    return !xml||!d.loadFromXml(*xml)||(!setup::bundledMonginst(d)&&!setup::bundledVial(d));
+}
+int64 AudioEngine::sources28() const {
+    int64 sum=1;
+    for(const auto& d:plugins.getTypes())
+        sum+=(d.fileOrIdentifier+"|"+d.version+"|"+String(d.uniqueId)+"|"+String(d.lastFileModTime.toMilliseconds())).hashCode64();
+    sum+=sampleSources21();
+    return sum?sum:1; // 0 means that nothing is missing
+}
 std::unique_ptr<AudioPluginInstance> AudioEngine::instantiate(PluginDescription wanted, String &error) try {
-    if(safePlugins){error=String::fromUTF8("보호 모드 · 플러그인 중지");return {};}
+    // Vial and Monginst come with the app and run in their own process, so safe
+    // mode keeps them. The path is always ours, whatever the project says.
     if (setup::bundledMonginst(wanted)) {
         const auto local=setup::monginst();
         if(File(local.fileOrIdentifier).exists())
@@ -263,6 +278,7 @@ std::unique_ptr<AudioPluginInstance> AudioEngine::instantiate(PluginDescription 
         wanted.fileOrIdentifier=setup::bundledFolder().getChildFile("Vial.vst3").getFullPathName();
         return isolate22::open(wanted,sampleRate,maximumBlock,error);
     }
+    if(safePlugins){error=String::fromUTF8("보호 모드 · 외부 플러그인 중지");return {};}
     auto create=[&](const PluginDescription& d){
         return d.pluginFormatName=="VST3"?isolate22::open(d,sampleRate,maximumBlock,error):
                formats.createPluginInstance(d,sampleRate,maximumBlock,error);
@@ -322,6 +338,25 @@ std::vector<RackEntry> AudioEngine::makeRack(const std::vector<EffectSlot> &slot
             if(result.back().identity23.isEmpty())result.back().identity23=slot.uid;
             continue;
         }
+        if(prior<old.size()&&!old[prior].plugin&&old[prior].missing28&&old[prior].xml==slot.xml&&
+           (old[prior].identity23.isEmpty()||old[prior].identity23==slot.uid)&&old[prior].wantedSidechain28==slot.sidechain&&
+           !retryFaults22&&(!restore||restoreInPlace)&&old[prior].missing28==sources28()){
+            result.push_back(old[prior]);
+            result.back().identity23=slot.uid;result.back().initialState=slot.state;
+            continue;
+        }
+        // A state can also carry a bus layout. Load it into the running effect only
+        // when there is no sidechain input whose layout could change with it.
+        if(same&&restore&&restoreInPlace&&!slot.sidechain&&old[prior].sidechainChannels==0&&old[prior].plugin->getBusCount(true)<=1&&
+           old[prior].healthy()&&!isolate22::failed(old[prior].plugin.get())){
+            MemoryBlock state;
+            if(state.fromBase64Encoding(slot.state.isEmpty()?old[prior].defaults:slot.state)&&!state.isEmpty())try{
+                old[prior].plugin->setStateInformation(state.getData(),(int)state.getSize());
+                result.push_back(old[prior]);
+                result.back().initialState=slot.state;result.back().identity23=slot.uid;
+                continue;
+            }catch(...){}
+        }
         RackEntry entry{slot.xml,slot.state};entry.identity23=slot.uid;
         PluginDescription description;
         String err;
@@ -362,6 +397,10 @@ std::vector<RackEntry> AudioEngine::makeRack(const std::vector<EffectSlot> &slot
             }
         }catch(...){
             entry.plugin.reset();err=String::fromUTF8("FX 설정 복원 오류");
+        }
+        if (!entry.plugin && !blockedPlugin(slot.xml)) {
+            entry.missing28=sources28();
+            entry.wantedSidechain28=slot.sidechain;
         }
         if (!entry.plugin)
             errors.add(description.name + String::fromUTF8(" · Stereo FX를 열 수 없음 ") + err);

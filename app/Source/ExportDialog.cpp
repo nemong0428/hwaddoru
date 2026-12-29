@@ -59,8 +59,9 @@ class ExportDialog final : public Component {
             studio.exportRate=rate.getSelectedId();studio.exportBits=bits.getSelectedId();
         }
         MessageManager::callAsync([s=Component::SafePointer<Studio>(&studio),dialog=Component::SafePointer<ExportDialog>(this),save,r,outputMode]{
-            if(!s||!dialog||!s->settingsWindow||s->settingsWindow->getContentComponent()!=dialog.getComponent())return;
-            s->settingsWindow.reset();
+            auto* window=s?s->settingsWindow.holding(dialog):nullptr;
+            if(!window)return;
+            s->settingsWindow.close(window);
             if(save)s->beginRender(outputMode==3?"buses":outputMode==2?"stems":"mix",r);
         });
     }

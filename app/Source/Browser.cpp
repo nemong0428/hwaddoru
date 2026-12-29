@@ -1,3 +1,4 @@
+#include "PixelIcons.h"
 #include "EditorStyle21.h"
 #include "InstrumentLabel.h"
 #include "SetupScan.h"
@@ -52,7 +53,7 @@ constexpr RoleInfo roles[] = {
 static_assert(std::size(roles)==(size_t)Role::count);
 String roleTitle(Role tag) { return ko(roles[(size_t)tag].title); }
 
-Roles classify(const String& kind,const String& title,int program,bool kit) {
+Roles classify(const String& kind,const String& title,int program,bool kit,int source) {
     Roles tags;
     auto add=[&](Role role){tags.set((size_t)role);};
     const auto name=normalise(title);
@@ -63,7 +64,7 @@ Roles classify(const String& kind,const String& title,int program,bool kit) {
     if (kind=="sana" || kind=="fami") {
         add(Role::chips); add(Role::synth); add(Role::lead);
     } else if (kind=="vst3") {
-        add(name.contains("popcutgrand") ? Role::keys : Role::synth);
+        add(source==mong ? Role::keys : Role::synth);
     } else if (kind=="gm") {
         // GM programme IDs are zero-based here. Use IDs rather than the display
         // language or broad GM bank labels (Bassoon is a wind, not a Bass).
@@ -195,6 +196,7 @@ struct Preset {
         // Only GM drums require a reserved channel. Preserve other channel routing and MIDI events.
         if (drums) t.midiChannel = 10;
         else if (t.midiChannel == 10 && (t.instrument == "gm" || kind == "gm")) t.midiChannel = 0;
+        t.grid={};t.drumPads.clear();
         t.instrument = kind;
         t.samplePatch = patch;
         t.sampleSwitch = -1;
@@ -217,7 +219,7 @@ std::vector<Preset> buildCatalog(const KnownPluginList* installed=nullptr) {
         p.group = group;
         p.program = program;
         p.drums = drums;
-        p.tags=classify(kind,title,program,drums);
+        p.tags=classify(kind,title,program,drums,source);
         p.displayName=p.shortTitle();
         p.titleKey=normalise(title);
         p.key = kind + "|" + (drums ? String("drums") : kind == "gm" ? String(program) : patch);
@@ -261,11 +263,11 @@ std::vector<Preset> buildCatalog(const KnownPluginList* installed=nullptr) {
     if(installed) {
         const auto d=setup::monginst();
         if(File(d.fileOrIdentifier).exists()){
-            add(mong,"vst3",{},"Pop Cut Grand","Piano");
+            add(mong,"vst3",{},monginstSounds()[0],"Piano");
             auto& p=result.back();
             p.key="vst3|Monginst";
             p.pluginXml=d.createXml()->toString();
-            p.searchable+=normalise(ko("몽인스트 팝컷 그랜드 릴리즈컷 피아노 Jpop piano"));
+            p.searchable+=normalise(ko("Monginst 몽인스트 히카리 그랜드 PopCutGrand 팝컷 그랜드 릴리즈컷 피아노 Jpop piano"));
         }
     }
     if(installed)for(const auto& d:installed->getTypes())
@@ -338,6 +340,9 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
         audition.onClick=[this]{listen();};
         preview.setTooltip(ko("음색을 적용하거나 새 트랙을 만든 직후 한 음 듣기"));
         for (auto* b:{&presetButton,&samples,&layers,&append,&apply,&create,&reset}) b->setWantsKeyboardFocus(false);
+        addChildComponent(library);
+        editor21::style(library);
+        library.onClick=[this]{studio.openUpdates();};
         samples.setTooltip(ko("오디오 샘플 찾아보기"));
         samples.onClick = [this] { studio.audio.stopAudition(); studio.openSampleBrowser(); };
         layers.setTooltip(ko("선택 트랙의 Layer 편집"));
@@ -386,6 +391,7 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
         for (int i = 0; i < sourceCount; ++i)
             sources[(size_t)i].setBounds(x, header+4 + spacing * i + (i >= 2 ? 8 : 0), sidebar - 24, spacing-4);
         list.setBounds(sidebar, header, getWidth() - sidebar - 8, getHeight() - header - footer);
+        library.setBounds(list.getBounds().withSizeKeepingCentre(188,32).translated(0,20));
         auto actions = Rectangle<int>(14, getHeight() - 43, getWidth() - 28, 31);
         apply.setBounds(actions.removeFromRight(narrow?144:155));
         actions.removeFromRight(6);
@@ -418,6 +424,11 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
         }
         drawText(g, targetLabel, {hasTarget?26:14, h - footer + 3, w - (hasTarget?40:28), 29}, hasTarget ? editor21::secondary : warning);
         if (visible.empty()) {
+            if(library.isVisible()){
+                drawText(g,sourceName(selectedSource)+ko(" · 설치하거나 기존 폴더를 연결하세요."),
+                         list.getBounds().translated(0,-20),keyWhite,14,Justification::centred);
+                return;
+            }
             const auto text=selectedSource==favourites && saved.isEmpty() ?
                 ko("음색 왼쪽의 별표를 눌러 즐겨찾기에 추가하세요.") :
                 ko("검색 결과가 없습니다. ‘초기화’로 검색 조건을 지워 보세요.");
@@ -433,6 +444,7 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
             return true;
         }
         if (studio.openWindowFor(key)) return true;
+        if (key.getModifiers().isCommandDown() && String("SON").containsChar((juce_wchar)key.getKeyCode())) return studio.keyPressed(key);
         if (search.hasKeyboardFocus(true)) return false;
         if (key.getModifiers().isCommandDown() && key.getKeyCode()=='L') { addLayer(); return true; }
         if(key.getKeyCode()==KeyPress::spaceKey){listen();return true;}
@@ -447,7 +459,11 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
   private:
     static constexpr int sidebar = 156, header=94, footer = 78;
     Studio& studio;
-    const std::vector<Preset> catalog;
+    int64 sampleRevision=sampleSources21();
+    std::vector<Preset> catalog;
+    bool famiAvailable=setup::famisynthInstalled();
+    int pluginRevision=studio.pluginRevision28;
+    TextButton library{ko("소리 라이브러리…")};
     const File favouritesFile;
     StringArray saved;
     std::vector<int> visible;
@@ -531,6 +547,9 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
             if (query.isEmpty() || at(0)->titleKey!=query || previous->titleKey==query) selected=(int)i;
             break;
         }
+        const bool sampled=selectedSource==salamander||selectedSource==vsco||selectedSource==vcsl;
+        library.setVisible(sampled&&visible.empty()&&std::none_of(catalog.begin(),catalog.end(),
+            [this](const Preset& p){return p.source==selectedSource;}));
         list.setVisible(!visible.empty());
         list.updateContent();
         list.repaint();
@@ -549,24 +568,20 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
             g.setColour(tint);
             g.fillRect(0, 0, 3, h);
         }
-        Path star;
-        star.addStar({19.f, h * .5f}, 5, 4.15f, 8.5f);
-        if (saved.contains(p->key)) {
-            g.setColour(warning);
-            g.fillPath(star);
-        } else {
-            g.setColour(keyWhite);
-            g.strokePath(star, PathStrokeType(1.15f));
-        }
-        const int textWidth=w-(p->range.isEmpty()?49:144);
+        const bool starred=saved.contains(p->key);
+        g.setColour(starred?warning:keyWhite);
+        pixel::centred(g,starred?pixel::star:pixel::starOutline,19.f,h*.5f);
+        const auto hint=p->kind=="fami"&&!famiAvailable?ko("선택 설치"):p->range;
+        const int textWidth=w-(hint.isEmpty()?49:144);
         drawText(g, p->displayName, {38, 2, textWidth, 21}, ink, 15);
         drawText(g, sourceName(p->source) + ko("  ·  ") + p->group, {38, 22, textWidth, 18},
                      tint.interpolatedWith(ink, .29f), 12.5f);
-        drawText(g, p->range, {w - 105, 0, 95, h}, selected ? ink : keyWhite, 13, Justification::centredRight);
+        drawText(g, hint, {w - 105, 0, 95, h}, selected ? ink : keyWhite, 13, Justification::centredRight);
     }
     String getTooltipForRow(int row) override {
         const auto* p = at(row);
         if (!p) return {};
+        if(p->kind=="fami"&&!famiAvailable)return ko("FAMISYNTH-II · 더블클릭으로 설치 방법 보기");
         StringArray types;
         for (size_t i=1; i<std::size(roles); ++i)
             if (p->tags.test(i)) types.add(roleTitle((Role)i));
@@ -623,7 +638,29 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
             studio.audio.preview(index,note,96.f/127.f);
         refreshActions();
     }
-    void timerCallback() override { refreshActions(); }
+    void timerCallback() override {
+        if(const auto revision=sampleSources21();revision!=sampleRevision||pluginRevision!=studio.pluginRevision28){
+            const auto key=current()?current()->key:String();
+            const auto category=group.getText();
+            auto updated=buildCatalog(&studio.audio.plugins);
+            visible.clear(); // Rows index the old catalogue until filter() runs.
+            catalog=std::move(updated);
+            sampleRevision=revision;
+            pluginRevision=studio.pluginRevision28;famiAvailable=setup::famisynthInstalled();
+            selectSource(selectedSource);
+            for(int i=1;i<group.getNumItems();++i)if(group.getItemText(i)==category){
+                group.setSelectedItemIndex(i,dontSendNotification);
+                filter();
+                break;
+            }
+            for(int row=0;row<getNumRows();++row)if(at(row)->key==key){
+                list.selectRow(row);
+                list.scrollToEnsureRowIsOnscreen(row);
+                break;
+            }
+        }
+        refreshActions();
+    }
     void refreshActions() {
         const auto* t = studio.track();
         hasTarget = t && t->instrument != "audio" && !t->reference && t->frozenFile.isEmpty();
@@ -637,10 +674,12 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
         }
         targetId = t ? t->id : String();
         const bool available = canEdit();
-        const bool ready = available && current();
+        const bool offer=current()&&current()->kind=="fami"&&!famiAvailable;
+        const bool ready = available && current() && !offer;
+        apply.setButtonText(offer?ko("설치 방법 보기…"):ko("선택 트랙에 적용"));
         create.setEnabled(ready && studio.project.tracks.size() < limits21::tracks);
         audition.setEnabled(ready);
-        apply.setEnabled(ready && hasTarget);
+        apply.setEnabled((available&&offer)||(ready&&hasTarget));
         layers.setEnabled(available && hasTarget);
         append.setEnabled(ready && hasTarget && current()->layerable() && t->layers.size()<3);
         append.setTooltip(!hasTarget ? ko("편집할 MIDI 트랙을 선택하세요.") :
@@ -649,6 +688,7 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
             ko("기본 악기를 유지하고 같은 음표로 함께 연주   Cmd/Ctrl+L"));
         String caption;
         if (!available) caption = ko("녹음이나 내보내기가 끝나면 적용할 수 있습니다.");
+        else if (offer) caption=ko("FAMISYNTH-II · 선택 설치");
         else if (t && t->frozenFile.isNotEmpty()) caption = ko("선택한 트랙의 Freeze를 해제하거나 새 트랙에 추가하세요.");
         else if (!hasTarget) caption = ko("MIDI 트랙을 선택하거나 새 트랙에 추가하세요.");
         else if (programChanges && current() && current()->kind == "gm")
@@ -659,18 +699,20 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
                 caption << instrumentLabel(*t) << "  " << samplePatchName(t->instrument, t->samplePatch);
             else if (t->instrument == "gm")
                 caption << "GM  " << (t->midiChannel == 10 ? "Drum Kit" : MidiMessage::getGMInstrumentName(t->gmProgram));
-            else caption << instrumentLabel(*t);
+            else caption << soundLabel(*t);
             if (!t->layers.empty()) caption << ko("   ·   Layer ") << String((int)t->layers.size()) << "/3";
         }
         if (targetLabel != caption) {
-            apply.setTooltip(hasTarget?caption+ko("\n선택 트랙의 악기만 변경합니다. MIDI와 믹서 설정은 유지됩니다."):caption);
+            apply.setTooltip(hasTarget&&!offer?caption+ko("\n선택 트랙의 악기만 변경합니다. MIDI와 믹서 설정은 유지됩니다."):caption);
             targetLabel = caption;
             repaint(0, getHeight() - footer, getWidth(), footer);
         }
     }
 
     void listen(){
-        const auto* p=current();if(!p||!canEdit())return;
+        if(!current()||!canEdit()||(current()->kind=="fami"&&!famiAvailable))return;
+        const auto preset=*current(); // A plug-in may pump messages during loading.
+        const auto* p=&preset;
         Track target;p->assign(target);
         const int key=isSampleLibrary(p->kind)?samplePreviewNote(p->kind,p->patch,-1,96):(p->drums?36:60);
         auto result=studio.audio.audition(target,key);
@@ -680,8 +722,13 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
 
     void load(bool addTrack) {
         studio.audio.stopAudition();
-        const auto* p = current();
-        if (!p || !canEdit()) return;
+        if (!current() || !canEdit()) return;
+        const auto preset=*current();
+        const auto* p=&preset;
+        if (p->kind=="fami"&&!setup::famisynthInstalled()) {
+            studio.openSetup({setup::AddOn::famisynth});
+            return;
+        }
         auto* t = studio.track();
         auto& project = studio.project;
         if (addTrack && project.tracks.size() >= limits21::tracks) return;
@@ -811,7 +858,8 @@ bool verifyBrowser10() {
         });
     };
     if (File(setup::monginst().fileOrIdentifier).exists() &&
-        (!match("vst3|Monginst",Role::keys,{"Monginst","piano",ko("릴리즈컷")}) ||
+        (!match("vst3|Monginst",Role::keys,{"Monginst","Hikari Grand",ko("히카리그랜드"),"piano",ko("릴리즈컷")}) ||
+         !match("vst3|Monginst",Role::keys,{"popcutgrand",ko("팝컷그랜드")}) ||
           match("vst3|Monginst",Role::synth,{}))) return false;
     if (chips!=2 || found.count()!=std::size(roles)-1 ||
         !match("gm|0",Role::keys,{ko("건반"),"Piano"}) ||
@@ -825,7 +873,7 @@ bool verifyBrowser10() {
         match("gm|70",Role::bass,{}) || match("gm|drums",Role::keys,{}) ||
         match("vst3|Vial",Role::chips,{})) return false;
     const auto test=[&](const char* name,Role tag) {
-        return classify("vcsl",name,0,false).test((size_t)tag);
+        return classify("vcsl",name,0,false,vcsl).test((size_t)tag);
     };
     return test("Wine Glasses - Slow",Role::bells) && test("TX81Z - FM Piano",Role::synth) &&
            test("Solo Violin - Pizzicato",Role::pluck) && test("Solo Violin - Pizzicato",Role::strings) &&

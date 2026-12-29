@@ -20,8 +20,15 @@ inline juce::String voiceText(const juce::String& kind, const juce::String& patc
 }
 inline juce::String trackText(const Track& t,int index) {
     using namespace juce;
-    String text=String(index+1).paddedLeft('0',2)+" "+t.name+" "+t.folder+" "+instrumentLabel(t)+" ";
+    String text=String(index+1).paddedLeft('0',2)+" "+t.name+" "+t.folder+" "+instrumentLabel(t)+" "+(isMonginst(t)?soundLabel(t)+" ":juce::String());
     text << voiceText(t.instrument,t.samplePatch,t.gmProgram,t.midiChannel==10);
+    if(t.instrument=="drumsampler"){
+        text << String::fromUTF8(" 드럼 샘플러 키트");
+        for(const auto& [pitch,pad]:t.drumPads){
+            text << " " << pad.name << " " << pad.file.fromLastOccurrenceOf("/",false,false).fromLastOccurrenceOf("\\",false,false);
+            if(auto it=t.grid.names.find(pitch);it!=t.grid.names.end())text << " " << it->second;
+        }
+    }
     if(t.instrument=="vst3" && t.pluginXml.isNotEmpty())
         if(auto xml=parseXML(t.pluginXml))text << " " << xml->getStringAttribute("name");
     if(t.mute)text << String::fromUTF8(" Mute 음소거");

@@ -1,11 +1,13 @@
 #pragma once
 #include "Dynamics.h"
+#include "ReverbRest.h"
 
 namespace hw {
 // One processor per group. Wet-only spatial returns can run alongside the
 // direct mix without doubling the dry path. Configure delay storage off the audio thread.
 class BusProcessor {
-    juce::Reverb room;
+    RoomReverb room;
+    ReverbRest rest;
     Dynamics comp;
     Track settings;
     juce::AudioBuffer<float> delay;
@@ -41,9 +43,9 @@ public:
     void process(juce::AudioBuffer<float>& data,int n,int choice,double bpm){
         if(mode!=choice){reset();mode=choice;}
         if(!mode)return;
+        if(mode==1){rest.process(room,data,n,sampleRate);return;}
         juce::AudioBuffer<float> view(data.getArrayOfWritePointers(),2,n);
-        if(mode==1)room.processStereo(view.getWritePointer(0),view.getWritePointer(1),n);
-        else if(mode==2){
+        if(mode==2){
             const int size=delay.getNumSamples();
             jassert(size>1);
             if(size<=1){view.clear();return;}

@@ -7,6 +7,7 @@
 #include "FxAutomation.h"
 #include "BusRouting.h"
 #include "AudioEdits.h"
+#include "AudioSettings28.h"
 #include "Audio.h"
 #include "Sound25.h"
 #include "NotePan.h"
@@ -22,6 +23,7 @@
 #include "BusProcessor.h"
 #include <bit>
 #include "SoundFont.h"
+#include "DrumSampler.h"
 #include "SampleLibrary.h"
 #include "PluginProcessor.h"
 #include "Fami.h"
@@ -161,9 +163,11 @@ struct MediaWindow27 {
 };
 struct AudioEngine::Runtime {
     PluginLoad25 meter25;
-    String id,kind,xml,state,samplePatch;
+    String id,kind,xml,state,samplePatch,defaults;
+    String drumError;
     std::atomic<bool> failed{false};
     int sampleSwitch = -1, gmPreset=-1;
+    int64 missing28=0;
     std::bitset<128> switchKeys;
     std::unique_ptr<AudioProcessor> proc;
     std::unique_ptr<LayerEngine> stack;
@@ -215,7 +219,7 @@ struct AudioEngine::Runtime {
     int voiceDemand=0;bool gatePedal=false;
     Track playbackTrack,heldTrack;
     NoteIndex21 noteIndex;
-    bool inPool=false;
+    bool inPool=false;int stackFaults=0;
     std::vector<AudioClip> mediaClips;
     std::vector<RackEntry> rack;
     FxLaneTable fxLanes;
@@ -227,6 +231,7 @@ struct AudioEngine::Runtime {
     std::array<int,128> active{};
     bool vial=false,rings=false; // rings: tails go on over the loop wrap in this block.
     bool sounded=true; // Vial got a note or made a sound since its last All Sound Off.
+    bool fading=false; // It gets All Sound Off in this block.
     int members22=0,previousZone22=0;
     SmoothedValue<float> volumeRamp,panRamp;
     std::unique_ptr<RenderWorker> worker;bool submitted=false,missed=false;int quietFrames=0;
@@ -471,11 +476,14 @@ void AudioEngine::refreshLatency(bool stereo) noexcept {
     excessiveLatency.store(exceeded,std::memory_order_relaxed);
 }
 AudioEngine::~AudioEngine() { finishRecording(); recordThread.stopThread(3000); devices.removeMidiInputDeviceCallback({},this); devices.removeAudioCallback(this); devices.closeAudioDevice(); runtimes.clear(); }
-String AudioEngine::startDevice() {
-    const auto err=devices.initialiseWithDefaultDevices(0,2); 
+String AudioEngine::startDevice(const File& settings) {
+    const auto err=deviceMemory.start(devices,settings);
     // Also after an error, or a device chosen later in the settings would stay silent.
     devices.addAudioCallback(this);devices.addMidiInputDeviceCallback({},this);
     return err;
+}
+void AudioEngine::saveDevice(const File& settings) {
+    deviceMemory.save(devices,settings,previousDevice?&*previousDevice:nullptr,temporaryDevice?&*temporaryDevice:nullptr);
 }
 void AudioEngine::prepare(double sr,int block) {
     const ScopedLock setup(configurationGuard); const ScopedLock lock(guard); sampleRate=sr; transportBeat22=-1; maximumBlock=jmax(512,block);
@@ -540,6 +548,20 @@ void AudioEngine::prepare(double sr,int block) {
     resolveRoutes();refreshLatency();
     resetPending=chasePending=true;
 }
+// Only the action that creates a piano may replace it on first load. No
+// fallback flag survives in the document, undo history or later edits.
+String AudioEngine::loadNewPiano(Project& p,int index,bool restore){
+    const auto error=setProject(p,restore);
+    if(!isPositiveAndBelow(index,(int)p.tracks.size()))return error;
+    const auto* piano=processor(index);
+    if((!piano||isolate22::failed(piano))&&fallbackNewPiano(p.tracks[(size_t)index])){
+        // Do not lose the initial reason when the replacement succeeds.
+        Logger::writeToLog("Hikari Grand -> GM: "+(error.isNotEmpty()?error:
+            String(piano?"isolated processor disconnected":"no processor")));
+        return setProject(p,false);
+    }
+    return error;
+}
 String AudioEngine::setProject(const Project& p,bool restore) {
     const ScopedLock setup(configurationGuard);
     StringArray errors;
@@ -587,6 +609,8 @@ String AudioEngine::setProject(const Project& p,bool restore) {
         FxLaneTable fxLanes;
         std::unique_ptr<pdc::Delay<pdc::Stereo>> mediaDelay;
         std::unique_ptr<LayerEngine> stack;
+        std::unique_ptr<AudioProcessor> drumBank;
+        String drumError;
         bool replaceStack=false;
         int demand=0;bool changed=false;
     };
@@ -611,7 +635,21 @@ String AudioEngine::setProject(const Project& p,bool restore) {
         }
         return source.data;
     };
+    // Another project does not need the sounds of the previous one.
+    if(restore&&!restoreInPlace)recentStretch28.clear();
     std::erase_if(stretchCache,[](const auto& e){return e.second.expired();});
+    const bool tryAgain=retryFaults22||(restore&&!restoreInPlace);
+    auto reload=[&](Runtime& r,const Track& t){
+        if(!restoreInPlace||!r.proc||r.failed||isolate22::failed(r.proc.get())||(t.pluginState.isEmpty()&&r.defaults.isEmpty())||
+           (t.instrument!="vst3"&&t.instrument!="sana"&&t.instrument!="fami"))return false;
+        MemoryBlock b;
+        if(!b.fromBase64Encoding(t.pluginState.isEmpty()?r.defaults:t.pluginState)||b.isEmpty())return false;
+        try{
+            if(t.instrument=="fami")loadFamiPatch(*r.proc,b);else r.proc->setStateInformation(b.getData(),(int)b.getSize());
+        }catch(...){return false;}
+        r.state=t.pluginState;
+        return true;
+    };
     for(size_t index=0;index<p.tracks.size();++index) {
         const auto& t=prepared.tracks[index];
         auto& update=updates[index];
@@ -624,8 +662,9 @@ String AudioEngine::setProject(const Project& p,bool restore) {
                 && (kind!="gm" || old->gmPreset==t.gmProgram+(t.midiChannel==10?128:0))
                 && old->sampleSwitch == t.sampleSwitch && (!isSampleLibrary(kind) || old->proc)
                 && !(retryFaults22&&(old->failed||isolate22::failed(old->proc.get())||(kind=="fami"&&(!old->proc||!famiRenderHealthy(old->proc.get())))))
-                && (kind!="vst3" || (safePlugins?!old->proc:(bool)old->proc))
-                && (!restore || old->state == t.pluginState))
+                && (kind!="vst3" || (bool)old->proc != blockedPlugin(t.pluginXml)
+                    || (!old->proc && old->missing28 && !tryAgain && old->missing28==sources28()))
+                && (!restore || old->state == t.pluginState || (kind=="vst3" && !old->proc && !tryAgain) || reload(*old,t)))
                 r = old;
         }
         update.mediaClips=t.audioClips;
@@ -646,6 +685,7 @@ String AudioEngine::setProject(const Project& p,bool restore) {
                 auto key=stretchKey22(c,seconds);
                 auto stretched=stretchCache[key].lock();
                 if(!stretched){stretched=stretchAsset(*data,c,seconds);stretchCache[key]=stretched;}
+                keepStretch28(stretched);
                 if(stretched){const double factor=stretched->duration()/c.duration;c.fadeIn*=factor;c.fadeOut*=factor;data=stretched;c.sourceOffset=0;c.duration=stretched->duration();}
                 else{data.reset();errors.add(String::fromUTF8("Time Stretch 범위 밖 · ")+c.name);}
             }
@@ -656,6 +696,15 @@ String AudioEngine::setProject(const Project& p,bool restore) {
         // configurationGuard serialises project swaps. The mixer never
         // mutates clips, so reuse the last prepared project as our comparison.
         auto prior=indexed.find(t.id);
+        // Stage edits without replacing the track, resetting its inserts or
+        // retriggering a held note. No decoder runs under the playback lock.
+        if(r&&r->proc&&kind=="drumsampler"&&(restore||retryFaults22||
+           prior==indexed.end()||prior->second>=project.tracks.size()||
+           t.drumPads!=project.tracks[prior->second].drumPads)){
+            update.drumBank=makeDrumSampler(t,update.drumError);
+            update.drumBank->prepareToPlay(sampleRate,maximumBlock);
+            if(update.drumError.isNotEmpty())errors.add(t.name+" · "+update.drumError);
+        }
         update.changed=!r||t.gatePedal!=r->gatePedal||prior==indexed.end()||
             prior->second>=project.tracks.size()||t.clips!=project.tracks[prior->second].clips;
         if(update.changed){
@@ -683,7 +732,7 @@ String AudioEngine::setProject(const Project& p,bool restore) {
         }
         if(!r) {
             r=std::make_shared<Runtime>(); r->id=t.id; r->kind=kind; r->xml=t.pluginXml; r->samplePatch=t.samplePatch; r->sampleSwitch=t.sampleSwitch; r->gmPreset=t.gmProgram+(t.midiChannel==10?128:0);
-            r->nativePan=kind=="gm"||isSampleLibrary(kind);
+            r->nativePan=kind=="gm"||kind=="drumsampler"||isSampleLibrary(kind);
             if(kind=="frozen"){}else if(t.instrument=="sana") {
                 auto sana=std::make_unique<PluginProcessor>();
                 *sana->chipOscParameters.Attack=.003f; *sana->chipOscParameters.Release=.04f;
@@ -695,6 +744,9 @@ String AudioEngine::setProject(const Project& p,bool restore) {
                     if (isPositiveAndBelow(key, 128)) r->switchKeys.set((size_t)key);
                 if(!r->proc)errors.add(t.name+": "+error);
             } else if(t.instrument=="gm"){String error;r->proc=makeSoundFont(t,error);if(!r->proc)errors.add(error);
+            } else if(t.instrument=="drumsampler"){
+                r->proc=makeDrumSampler(t,r->drumError);
+                if(r->drumError.isNotEmpty())errors.add(t.name+" · "+r->drumError);
             } else if(t.instrument=="fami") {
                 String err;r->proc=createFamiInstrument(sampleRate,maximumBlock,formats,err);if(!r->proc)errors.add(t.name+": "+err);
             } else if(t.instrument=="vst3") {
@@ -712,6 +764,7 @@ String AudioEngine::setProject(const Project& p,bool restore) {
             }catch(...){
                 r->proc.reset();errors.add(t.name+String::fromUTF8(" · 악기 초기화 또는 설정 복원 실패"));
             }
+            if(kind=="vst3"&&!r->proc&&!blockedPlugin(t.pluginXml))r->missing28=sources28();
             r->scratch.setSize(jmax(2,r->proc?r->proc->getTotalNumOutputChannels():2),maximumBlock);
             r->tap.setSize(2,maximumBlock);r->detector23.setSize(2,maximumBlock);r->part23.setSize(2,maximumBlock);
             #if JUCE_MAC
@@ -721,7 +774,8 @@ String AudioEngine::setProject(const Project& p,bool restore) {
             r->dynamics.prepare(sampleRate);
         }
         if(kind!="frozen"&&kind!="audio"){
-            update.replaceStack=r->stack?(!r->stack->matches(t)||(retryFaults22&&r->stack->faulted())):!t.layers.empty();
+            update.replaceStack=r->stack?(!r->stack->matches(t)||(retryFaults22&&r->stack->faulted())||
+                (r->stack->missing28&&(tryAgain||r->stack->missing28!=sources28()))):!t.layers.empty();
             if(update.replaceStack&&!t.layers.empty()){
                 update.stack=std::make_unique<LayerEngine>();
                 update.stack->build(t,*this,sampleRate,maximumBlock,errors);
@@ -757,6 +811,10 @@ String AudioEngine::setProject(const Project& p,bool restore) {
         alignment->master.observe(masterRack);
         for(size_t i=0;i<next.size();++i){
             auto& r=*next[i];auto& u=updates[i];
+            if(u.drumBank){
+                swapDrumSamplerBank(*r.proc,*u.drumBank);
+                r.drumError.swapWith(u.drumError);
+            }
             if(u.replaceStack)r.stack.swap(u.stack);
             r.configure(prepared.tracks[i],sampleRate);
             if(u.changed){
@@ -781,13 +839,14 @@ String AudioEngine::setProject(const Project& p,bool restore) {
             if(r.timing.media&&r.mediaClips.empty())r.timing.media->clear();
             r.timing.instrument.observe(r.proc.get());r.timing.inserts.observe(r.rack);
         }
-        if(restore||project.bpm!=prepared.bpm||project.tempos.size()!=prepared.tempos.size()||
+        if((restore&&!restoreInPlace)||project.bpm!=prepared.bpm||project.tempos.size()!=prepared.tempos.size()||
             !std::equal(project.tempos.begin(),project.tempos.end(),prepared.tempos.begin(),[](auto& a,auto& b){
                 return a.beat==b.beat&&a.bpm==b.bpm;
             }))transportBeat22=-1;
         if(restore&&!playing.load())loopIteration=0;
-        if(restore||project.protectOutput!=prepared.protectOutput)outputProtection.reset();
-        if(restore||project.listenReference!=prepared.listenReference){
+        const bool fresh=restore&&!restoreInPlace;
+        if(fresh||project.protectOutput!=prepared.protectOutput)outputProtection.reset();
+        if(fresh||project.listenReference!=prepared.listenReference){
             masterParametric.reset();
             for(auto& track:next){track->parametric.reset();track->echoes.reset();track->reverb.reset();track->clearEq();}
             for(auto& b:alignment->buses)b.reset();
@@ -1150,6 +1209,8 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         const auto pan=project.busPan[k];
         busGains[k]={gain*jmin(1.f,1.f-pan),gain*jmin(1.f,1.f+pan)};
     }
+    // A track with layers is several synths. Each one is a job of its own.
+    auto renderLayer=[&](size_t job){runtimes[job/4]->stack->renderVoice(job%4,samples);};
     for(size_t i=0;i<runtimes.size();++i) {
         auto& r=*runtimes[i]; const auto& t=project.tracks[i];
         const bool audible=r.timing.running;
@@ -1160,7 +1221,7 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         // releases all its voices, even with the pedal down. Other plug-ins may need the
         // original to end held notes, and the sampler to restore its articulation.
         const bool soft=resetPending&&!cut&&!r.missed&&(audible||!r.wasAudible);
-        r.rings=soft&&(r.vial||(r.stack&&r.stack->hasVial));
+        r.rings=soft&&(r.vial||r.kind=="drumsampler"||(r.stack&&r.stack->hasVial));
         if(resetPending || r.missed || (r.wasAudible && !audible)) {
             r.midi.addEvent(MidiMessage::allNotesOff(1),0);r.midi.addEvent(MidiMessage::allSoundOff(1),0);
             mpe22::reset(r.midi,r.previousZone22,true);
@@ -1288,9 +1349,16 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         }
         if(r.stack&&(!offline||audible)){
             r.stack->keepTails=soft;r.stack->live=!offline;
-            if(r.stack->renderGuarded(r.midi,r.switchKeys,r.nativePan,samples,r.timing.source,(int)i==meterIndex?measured+1:nullptr))pluginFault=true;
+            r.stackFaults=r.stack->faults();
+            r.stack->begin(r.midi,r.switchKeys,r.nativePan);
+            for(size_t k=0;k<r.stack->voices.size();++k)
+                if(!parallel||!r.stack->voices[k].processor||!alignment->samplePool.channel(renderLayer,(int)(i*4+k)))
+                    renderLayer(i*4+k);
         }
-        if(r.vial&&(!offline||audible))LayerEngine::sparing(r.midi,r.released,soft,!offline,r.sounded);
+        r.fading=r.vial&&(!offline||audible)&&LayerEngine::sparing(r.midi,r.released,soft,!offline,r.sounded);
+        // Keep cymbal and other one-shot tails across ordinary loop wraps.
+        // Hard stop, seek and mute continue to deliver All Sound Off.
+        if(soft&&r.kind=="drumsampler")LayerEngine::sparing(r.midi,r.released,true,false,r.sounded);
         // Process a multi-out instrument once, before any strip can consume
         // it. Only channels 1/2 enter the parent strip. Extra channels stay
         // raw even if the user moves a return above the parent in Playlist.
@@ -1322,6 +1390,10 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         const bool audible=r.timing.running;
         if(offline&&!audible){if(i<limits21::tracks)trackPeaks[i]=0;continue;}
         const bool becameAudible=r.startsNow;
+        if(r.stack){
+            r.stack->finish(samples,r.timing.source,(int)i==meterIndex?measured+1:nullptr);
+            if(r.stack->faults()>r.stackFaults)pluginFault=true;
+        }
         AudioBuffer<float> block(r.scratch.getArrayOfWritePointers(),r.routedSource?2:r.scratch.getNumChannels(),samples);
         if(!r.routedSource&&!r.inPool)block.clear();
         if(r.inPool&&r.failed)pluginFault=true;
@@ -1339,7 +1411,7 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
                 r.proc->processBlock(block,r.midi);r.meter25.finish(start,samples);
             }
         }
-        if(r.vial&&!r.sounded)r.sounded=LayerEngine::audible(block,samples);
+        if(r.vial&&!r.sounded&&!r.fading)r.sounded=LayerEngine::audible(block,samples);
         if(r.outputSource>=0){
             const auto& src=runtimes[(size_t)r.outputSource]->scratch;
             for(int ch=0;ch<2;++ch)block.copyFrom(ch,0,src,t.outputPair*2+ch,0,samples);
@@ -1587,6 +1659,30 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
                 int mask=0;
                 if(normal&&!toReference)for(int k=0;k<limits21::buses;++k)
                     if(routing.input[k]&&(output==k+1||t.busSends[k]>0||r.lanes[busSendTarget(k)]))mask|=1<<k;
+                // The same for a track that only feeds its buses, sample for sample as below.
+                if(normal&&!toReference&&!direct&&!latency&&!ccPan&&!r.panRamp.isSmoothing()
+                   &&!r.lanes[automation::pan]&&!r.lanes[automation::level]
+                   &&!(t.send>0||r.lanes[automation::send])){
+                    bool steady=true;
+                    for(int k=0;k<limits21::buses;++k)steady&=!(mask>>k&1)||!r.lanes[(size_t)busSendTarget(k)];
+                    if(steady){
+                        float l=(1-target)*.5f,rr=1-l;
+                        if(project.panLaw==3){l=std::sqrt(l);rr=std::sqrt(rr);}
+                        else if(project.panLaw==0){l=jmin(1.f,2*l);rr=jmin(1.f,2*rr);}
+                        for(int ch=0;ch<2;++ch){
+                            const auto* in=block.getReadPointer(ch,start);
+                            const float side=ch==0?l:rr;
+                            trackPeak=jmax(trackPeak,block.getMagnitude(ch,start,count)*side*t.gain);
+                            for(unsigned active=(unsigned)mask;active;active&=active-1){
+                                const int k=std::countr_zero(active);
+                                const float routeGain=output==k+1?t.gain:t.busSends[k]*(t.sendPre[k]?1.f:t.gain);
+                                auto* sum=busAudio[k].getWritePointer(ch,start);
+                                for(int j=0;j<count;++j){const float x=in[j]*side*routeGain;sum[j]+=x;}
+                            }
+                        }
+                        return;
+                    }
+                }
                 // A direct, stationary path has no time-dependent state.
                 // Evaluate the pan law once and mix the whole span with SIMD.
                 if(direct&&!toReference&&!mask&&!latency&&!ccPan&&!r.panRamp.isSmoothing()
@@ -1674,7 +1770,7 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         busPeaks[k]=normal?jmax(meter,busPeaks[k].load()*.85f):0.f;
     }
     if(normal){
-        sendReverb.processStereo(sendBuffer.getWritePointer(0),sendBuffer.getWritePointer(1),samples);
+        sendRest.process(sendReverb,sendBuffer,samples,sampleRate);
         if(!soloBus&&(stemOutput<0||stemOutput==BusRouting::reverbStem))
             for(int ch=0;ch<jmin(2,out.getNumChannels());++ch)out.addFrom(ch,offset,sendBuffer,ch,0,samples);
     }
@@ -1790,7 +1886,7 @@ void AudioEngine::process(AudioBuffer<float>& out,int offset,int count) {
         const auto limit=Time::getMillisecondCounterHiRes()+jmin(2.,count/240.);
         while(!lock.retryLock()&&Time::getMillisecondCounterHiRes()<limit)Thread::yield();
         if(!lock.isLocked()){
-            ++dropouts;
+            ++dropouts;isolate22::gaps.fetch_add(1,std::memory_order_relaxed);
             if(recordActive&&playing)missedCapture+=count;
             return;
         }
@@ -1825,11 +1921,13 @@ void AudioEngine::process(AudioBuffer<float>& out,int offset,int count) {
             const int live=liveTarget.load();
             if(isPositiveAndBelow(live,(int)runtimes.size()))
                 for(const auto e:liveEvents)runtimes[(size_t)live]->pending.addEvent(e.getMessage(),0);
+            isolate22::gaps.fetch_add(1,std::memory_order_relaxed);
             return;
         }
         waitingForStream=waitingForSamples=false;
     }
     const auto lateNotes=sampleGaps();
+    const auto lateBlocks=isolate22::missedBlocks.load(std::memory_order_relaxed);
     int done=0;
     while(done<count) {
         int n=jmin(maximumBlock,count-done);
@@ -1865,7 +1963,10 @@ void AudioEngine::process(AudioBuffer<float>& out,int offset,int count) {
         done+=n;
     }
     // A note that had to wait for its samples counts like any other missed deadline.
-    if(!offline&&!rendering)dropouts+=sampleGaps()-lateNotes;
+    if(!offline&&!rendering){
+        dropouts+=sampleGaps()-lateNotes;
+        if(isolate22::missedBlocks.load(std::memory_order_relaxed)!=lateBlocks)++dropouts; // Silence from a late plug-in.
+    }
     positionBeat=cursor;
     if(!rendering&&!offline&&analysisTap->source.load(std::memory_order_relaxed)==0){
         AudioBuffer<float> signal(out.getArrayOfWritePointers(),jmin(2,out.getNumChannels()),offset,count);
@@ -1884,6 +1985,37 @@ Result AudioEngine::describePlugin(const File& f,PluginDescription& d) {
         for(auto* type:found) if(type->isInstrument) { d=*type; return Result::ok(); }
     }
     return Result::fail(tr("No compatible VST3 instrument found. On Apple Silicon, the plugin must include an arm64 version."));
+}
+// Reading a state for a save leaves the engine one step ahead of the edit history. Before an
+// undo, take over what the project says, so that only a real difference loads a plug-in again.
+void AudioEngine::adoptStates(const Project& p){
+    const ScopedLock lock(configurationGuard);
+    auto rack=[](auto& entries,const std::vector<EffectSlot>& slots){
+        for(auto& e:entries)for(const auto& slot:slots)
+            if(e.identity23==slot.uid&&e.xml==slot.xml&&e.healthy())e.initialState=slot.state;
+    };
+    rack(masterRack,p.master.inserts);
+    for(auto& r:runtimes)for(const auto& t:p.tracks)if(r->id==t.id){
+        if(r->proc&&!r->failed&&!isolate22::failed(r->proc.get()))r->state=t.pluginState;
+        rack(r->rack,t.inserts);
+    }
+}
+void AudioEngine::keepDefaults(const AudioProcessor* p){
+    const ScopedLock lock(configurationGuard);
+    auto read=[](AudioProcessor& proc,const String& state,String& defaults){
+        if(state.isNotEmpty()||defaults.isNotEmpty())return;
+        MemoryBlock b;
+        try{proc.getStateInformation(b);}catch(...){return;}
+        if(!b.isEmpty())defaults=b.toBase64Encoding();
+    };
+    auto rack=[&](auto& entries){
+        for(auto& e:entries)if(e.plugin.get()==p&&e.healthy())read(*e.plugin,e.initialState,e.defaults);
+    };
+    rack(masterRack);
+    for(auto& r:runtimes){
+        if(r->proc.get()==p&&!r->failed)read(*r->proc,r->state,r->defaults);
+        rack(r->rack);
+    }
 }
 bool AudioEngine::containsEffect23(const AudioPluginInstance* plugin)const{
     const ScopedLock lock(configurationGuard);
@@ -1962,6 +2094,7 @@ String AudioEngine::runtimeError()const{
             return t.name+String::fromUTF8(" · 악기의 추가 출력을 열 수 없음");
         if(r.failed||isolate22::failed(r.proc.get()))return t.name+String::fromUTF8(" · 플러그인 처리 오류");
         if(!r.proc&&r.kind!="audio"&&r.kind!="frozen")return t.name+String::fromUTF8(" · 악기 없음");
+        if(r.drumError.isNotEmpty())return t.name+" · "+r.drumError;
         for(size_t j=0;j<r.audioAssets.size();++j)if(!r.audioAssets[j]&&!r.mediaClips[j].muted)return t.name+String::fromUTF8(" · 오디오 원본 없음");
         for(size_t k=0;k<r.rack.size();++k)if(r.timing.active&&!preFader&&!r.rack[k].healthy()&&!t.fxBypass&&!t.inserts[k].bypass)return t.name+" · FX";
         if(r.kind=="fami"&&r.proc){auto error=famiRuntimeError(r.proc.get());if(error.isNotEmpty())return error;}
@@ -2106,6 +2239,8 @@ Result AudioEngine::exportMix(const File& f,double end,int bits,bool flac,std::a
             };
             if(!subset)for(auto& r:runtimes)if(r->timing.active){
                 protectTail(r->proc.get(),r->kind=="vst3");
+                if(r->kind=="drumsampler"&&r->proc)
+                    quietWindow=jmax(quietWindow,jmin(30.,r->proc->getTailLengthSeconds()));
                 if(r->stack)for(auto& v:r->stack->voices)
                     protectTail(v.processor.get(),v.patch.instrument=="vial"||v.patch.instrument=="monginst");
             }
@@ -2727,7 +2862,7 @@ bool verifyAutomationEngine(){
     if(!reader||!reader->read(&buffer,0,512,0,true,true)||!sample(0,.1f)||!sample(300,.11f))return false;
 
     // Only native sample engines receive the private balance marker.
-    auto noteProject=emptyProject();noteProject.loop=false;noteProject.panLaw=0;noteProject.protectOutput=false;
+    auto noteProject=emptyProject("gm");noteProject.loop=false;noteProject.panLaw=0;noteProject.protectOutput=false;
     auto& noteTrack=noteProject.tracks.front();noteTrack.space=0;noteTrack.gain=1;
     auto& note=noteTrack.clips[0].notes.emplace_back();
     note.pan=1.f;

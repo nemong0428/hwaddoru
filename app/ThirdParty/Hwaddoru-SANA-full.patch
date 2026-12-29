@@ -1,21 +1,233 @@
 diff --git a/Source/DSP/AmpEnvelope.cpp b/Source/DSP/AmpEnvelope.cpp
-index 92c32fadee1eca56c8c0fab6a53aee7e6e1ae1d7..7abe28beea8d8b82efd4ee0b8dd1d6eb52242aa0 100644
+index 92c32fadee1eca56c8c0fab6a53aee7e6e1ae1d7..b9b2ac1b930d6754f62e483bc80938e18a393fa2 100644
 --- a/Source/DSP/AmpEnvelope.cpp
 +++ b/Source/DSP/AmpEnvelope.cpp
-@@ -123,6 +123,8 @@ bool AmpEnvelope::isEchoEnded() {
- void AmpEnvelope::cycle(float sampleRate) {
-   _sampleRate = sampleRate;
-   switch (_ampState) {
+@@ -37,10 +37,6 @@ AmpEnvelope::AmpEnvelope(float attackTime, float decayTime, float sustain,
+ 
+ AmpEnvelope::~AmpEnvelope() {}
+ 
+-AmpEnvelope::AMPENV_STATE AmpEnvelope::getState() { return _ampState; }
+-
+-float AmpEnvelope::getValue() { return _value; }
+-
+ void AmpEnvelope::setParameters(float attackTime, float decayTime,
+                                 float sustain, float releaseTime,
+                                 float echoTime) {
+@@ -111,61 +107,6 @@ bool AmpEnvelope::isReleasing() {
+   return _ampState == AmpEnvelope::AMPENV_STATE::RELEASE;
+ }
+ 
+-bool AmpEnvelope::isReleaseEnded() {
+-  return _ampState == AmpEnvelope::AMPENV_STATE::WAIT;
+-}
+-
+ bool AmpEnvelope::isEchoEnded() {
+   return _ampState == AmpEnvelope::AMPENV_STATE::ECHO;
+ }
+-
+-// エンベロープの計算処理を1サンプル分進める。この計算処理を実行することで変数の値が更新される。
+-void AmpEnvelope::cycle(float sampleRate) {
+-  _sampleRate = sampleRate;
+-  switch (_ampState) {
+-    // Attack状態時の更新処理
+-    case AMPENV_STATE::ATTACK:
+-      _value = _timer * (2.0f - _timer);
+-      _timer += 1.0f / (_sampleRate * _attackTime);
+-      if (_timer >= 1.0f) {
+-        _value = AMP_MAX;
+-        _timer = 0.0f;
+-        _ampState = AMPENV_STATE::DECAY;
+-      }
+-      break;
+-    // Decay状態時の更新処理
+-    case AMPENV_STATE::DECAY:
+-      _value = (1.0f - _sustainValue) * (_timer - 1.0f) * (_timer - 1.0f) +
+-               _sustainValue;
+-      _timer += 1.0f / (_sampleRate * _decayTime);
+-      if (_timer >= 1.0f) {
+-        _value = _sustainValue;
+-        _timer = 0.0f;
+-        _ampState = AMPENV_STATE::SUSTAIN;
+-      }
+-      break;
+-    // Sustain状態時の更新処理
+-    case AMPENV_STATE::SUSTAIN:
+-      _value = _sustainValue;
+-      _timer = 0.0f;
+-      break;
+-    // Release状態時の更新処理
+-    case AMPENV_STATE::RELEASE:
+-      _value = (_valueOnReleaseStart) * (_timer - 1.0f) * (_timer - 1.0f);
+-      _timer += 1.0f / (_sampleRate * (_releaseTime));
+-      if (_timer >= 1.0f) {
+-        _value = AMP_MIN;
+-        _timer = 0.0f;
+-        _ampState = AMPENV_STATE::WAIT;
+-      }
+-      break;
+-    // Wait状態時の更新処理
+-    case AMPENV_STATE::WAIT:
+-      _value = AMP_MIN;
+-      _timer += 1.0f / (_sampleRate * _echoTime);
+-      if (_timer >= 1.0f) {
+-        _ampState = AMPENV_STATE::ECHO;
+-      }
+-      break;
+-  }
+-}
+\ No newline at end of file
+diff --git a/Source/DSP/AmpEnvelope.h b/Source/DSP/AmpEnvelope.h
+index fac5b8acbc9d4878256e48273171c4897cdd26f4..7836068589a1eeea7215dedc8b49aa0944e24da7 100644
+--- a/Source/DSP/AmpEnvelope.h
++++ b/Source/DSP/AmpEnvelope.h
+@@ -47,4 +47,65 @@ class AmpEnvelope {
+   float _attackTime, _decayTime, _sustainValue, _releaseTime, _echoTime;
+   float _value, _valueOnReleaseStart, _timer;
+   float _sampleRate;
+-};
+\ No newline at end of file
++};
++
++// Hwaddoru, 2026-12-29. Called for every oscillator sample, so keep them inline.
++inline AmpEnvelope::AMPENV_STATE AmpEnvelope::getState() { return _ampState; }
++
++inline float AmpEnvelope::getValue() { return _value; }
++
++inline bool AmpEnvelope::isReleaseEnded() {
++  return _ampState == AmpEnvelope::AMPENV_STATE::WAIT;
++}
++
++inline void AmpEnvelope::cycle(float sampleRate) {
++  _sampleRate = sampleRate;
++  switch (_ampState) {
 +    case AMPENV_STATE::ECHO:
 +      break; // stay at the floor until the next gate
-     // Attack状態時の更新処理
-     case AMPENV_STATE::ATTACK:
-       _value = _timer * (2.0f - _timer);
++    // Attack状態時の更新処理
++    case AMPENV_STATE::ATTACK:
++      _value = _timer * (2.0f - _timer);
++      _timer += 1.0f / (_sampleRate * _attackTime);
++      if (_timer >= 1.0f) {
++        _value = 1.0f;
++        _timer = 0.0f;
++        _ampState = AMPENV_STATE::DECAY;
++      }
++      break;
++    // Decay状態時の更新処理
++    case AMPENV_STATE::DECAY:
++      _value = (1.0f - _sustainValue) * (_timer - 1.0f) * (_timer - 1.0f) +
++               _sustainValue;
++      _timer += 1.0f / (_sampleRate * _decayTime);
++      if (_timer >= 1.0f) {
++        _value = _sustainValue;
++        _timer = 0.0f;
++        _ampState = AMPENV_STATE::SUSTAIN;
++      }
++      break;
++    // Sustain状態時の更新処理
++    case AMPENV_STATE::SUSTAIN:
++      _value = _sustainValue;
++      _timer = 0.0f;
++      break;
++    // Release状態時の更新処理
++    case AMPENV_STATE::RELEASE:
++      _value = (_valueOnReleaseStart) * (_timer - 1.0f) * (_timer - 1.0f);
++      _timer += 1.0f / (_sampleRate * (_releaseTime));
++      if (_timer >= 1.0f) {
++        _value = 0.0f;
++        _timer = 0.0f;
++        _ampState = AMPENV_STATE::WAIT;
++      }
++      break;
++    // Wait状態時の更新処理
++    case AMPENV_STATE::WAIT:
++      _value = 0.0f;
++      _timer += 1.0f / (_sampleRate * _echoTime);
++      if (_timer >= 1.0f) {
++        _ampState = AMPENV_STATE::ECHO;
++      }
++      break;
++  }
++}
 diff --git a/Source/DSP/ColorEnvelope.cpp b/Source/DSP/ColorEnvelope.cpp
-index a64956b7faa57ed732c88e52ad70a30b78cee03a..07269541c068b718daff161e8e500a01d594f643 100644
+index a64956b7faa57ed732c88e52ad70a30b78cee03a..46c1b067217849af6409a47467fe28412c6bb6de 100644
 --- a/Source/DSP/ColorEnvelope.cpp
 +++ b/Source/DSP/ColorEnvelope.cpp
-@@ -70,6 +70,7 @@ float ColorEnvelope::getManipulateAngle() {
+@@ -6,27 +6,33 @@ ColorEnvelope::ColorEnvelope(ChipOscillatorParameters* chipOscParam) {
+   _chipOscParam = chipOscParam;
+ }
+ 
+-float ColorEnvelope::getManipulateAngle() {
+-  const auto name = _chipOscParam->ColorType->getCurrentChoiceName();
+-  if (name == "ARP_Octave") {
++void ColorEnvelope::begin() {
++  _envDuration = _chipOscParam->ColorDuration->get();
++  _type = _chipOscParam->ColorType->getIndex();
++  _factor = factorNow();
++}
++
++float ColorEnvelope::factorNow() {
++  // Index into OSC_COLOR_TYPES.
++  if (_type == 1) { // ARP_Octave
+     if (_index % 2 == 0) {
+       return 1;
+     } else {
+       return 0;
+     } 
+-  } else if (name ==  "ARP_4th") {
++  } else if (_type == 2) { // ARP_4th
+     if (_index % 2 == 0) {
+       return degreeFactor(5);
+     } else {
+       return 0;
+     }
+-  } else if (name ==  "ARP_5th") {
++  } else if (_type == 3) { // ARP_5th
+     if (_index % 2 == 0) {
+       return degreeFactor(7);
+     } else {
+       return 0;
+     }
+-  } else if (name ==  "ARP_Major") {
++  } else if (_type == 4) { // ARP_Major
+     if (_index % 3 == 0) {
+       return degreeFactor(4);
+     } else if (_index % 3 == 1) {
+@@ -34,7 +40,7 @@ float ColorEnvelope::getManipulateAngle() {
+     } else {
+       return 0;
+     }  
+-  } else if (name == "ARP_Major7th") {
++  } else if (_type == 5) { // ARP_Major7th
+     if (_index % 4 == 0) {
+       return degreeFactor(4);
+     } else if (_index % 4 == 1) {
+@@ -44,14 +50,14 @@ float ColorEnvelope::getManipulateAngle() {
+     } else {
+       return 0;
+     }
+-  } else if (name == "ORC_HIT") {
++  } else if (_type == 6) { // ORC_HIT
+     _isLoop = false;
+     if (_index == 0) {
+       return degreeFactor(12);
+     } else {
+       return 0;
+     }
+-  } else if (name == "ORC_HIT2") {
++  } else if (_type == 7) { // ORC_HIT2
+     _isLoop = false;
+     if (_index == 0) {
+       return degreeFactor(24);
+@@ -60,7 +66,7 @@ float ColorEnvelope::getManipulateAngle() {
+     } else {
+       return 0;
+     }
+-  } else if (name == "ORC_HIT3") {
++  } else if (_type == 8) { // ORC_HIT3
+     _isLoop = false;
+     if (_index == 0) {
+       return degreeFactor(-2);
+@@ -70,6 +76,7 @@ float ColorEnvelope::getManipulateAngle() {
        return 0;
      }
    }
@@ -23,11 +235,79 @@ index a64956b7faa57ed732c88e52ad70a30b78cee03a..07269541c068b718daff161e8e500a01
  }
  
  void ColorEnvelope::clear() {
+@@ -78,22 +85,19 @@ void ColorEnvelope::clear() {
+   _isLoop = true;
+ }
+ 
+-void ColorEnvelope::cycle(float sampleRate) {
+-  _envDuration = _chipOscParam->ColorDuration->get();
+-  _timer += 1 / sampleRate;
+-  if (_timer >= _envDuration) {
+-    _index = (_index + 1);
+-    _timer = 0.0f;
++void ColorEnvelope::advance() {
++  _index = (_index + 1);
++  _timer = 0.0f;
+ 
+-    // index‚ðƒ‹[ƒv‚³‚¹‚é‚©‚Ç‚¤‚©
+-    if (_isLoop) {
+-      _index = _index  % 12;
+-    } else {
+-      _index = std::min(_index, 12);
+-    }
++  // Wrap a looping arpeggio, and hold the last step of a hit.
++  if (_isLoop) {
++    _index = _index % 12;
++  } else {
++    _index = std::min(_index, 12);
+   }
++  _factor = factorNow();
+ }
+ 
+ float ColorEnvelope::degreeFactor(int degree) {
+   return  (pow(2.0f, (float)degree / 12.f) - 1.0f);
+-}
+\ No newline at end of file
++}
+diff --git a/Source/DSP/ColorEnvelope.h b/Source/DSP/ColorEnvelope.h
+index a86aaf5843748690811d612d12622eb7130e7063..b791666d616e1540d309a7ef27c4d645826d698e 100644
+--- a/Source/DSP/ColorEnvelope.h
++++ b/Source/DSP/ColorEnvelope.h
+@@ -4,15 +4,25 @@ class ChipOscillatorParameters;
+ class ColorEnvelope {
+  public:
+   ColorEnvelope(ChipOscillatorParameters* chipOscParam);
+-  float getManipulateAngle();
++  // Hwaddoru, 2026-12-29. begin() reads the parameters once per block. The
++  // pitch factor is worked out again only when the arpeggio moves on.
++  void begin();
++  float getManipulateAngle() const { return _factor; }
+   void clear();
+-  void cycle(float sampleRate);
++  void cycle(float sampleRate) {
++    _timer += 1 / sampleRate;
++    if (_timer >= _envDuration) advance();
++  }
+  private:
+   float degreeFactor(int degree);
++  float factorNow();
++  void advance();
+ 
+   ChipOscillatorParameters* _chipOscParam = nullptr;
+   float _envDuration = 0.05f;
+   float _timer = 0.0f;
+   int _index = 0;
+   bool _isLoop = true;
+-};
+\ No newline at end of file
++  int _type = 0;
++  float _factor = 0.0f;
++};
 diff --git a/Source/DSP/MIDIEcho.h b/Source/DSP/MIDIEcho.h
-index 3a305c86d827cf2c776aa1f6de414eb522bca6b6..e67594af878877ad1f89be277ac4599a4be02464 100644
+index 3a305c86d827cf2c776aa1f6de414eb522bca6b6..466fa2db5922b623b4f82b0b6d3faf927ac70fe1 100644
 --- a/Source/DSP/MIDIEcho.h
 +++ b/Source/DSP/MIDIEcho.h
-@@ -1,82 +1,41 @@
+@@ -1,82 +1,40 @@
 -#include <vector>
 +#pragma once
 +#include <JuceHeader.h>
@@ -111,7 +391,7 @@ index 3a305c86d827cf2c776aa1f6de414eb522bca6b6..e67594af878877ad1f89be277ac4599a
 +  // The valid count keeps a reset constant-time even with a 15 s delay.
 +  void clear() noexcept { write = valid = 0; }
 +
-+  void process(AudioBuffer<float>& block, int start, int end, float time,
++  void process(float* block, int start, int end, float time,
 +               int repeats, float gain) noexcept {
 +    const int interval = jmax(1, roundToInt(sampleRate * time));
 +    for (int n = start; n < end; ++n) {
@@ -121,11 +401,10 @@ index 3a305c86d827cf2c776aa1f6de414eb522bca6b6..e67594af878877ad1f89be277ac4599a
 +        wet += samples[at < 0 ? at + capacity : at] * level;
 +        level *= gain;
 +      }
-+      samples[write] = block.getSample(0, n);
++      samples[write] = block[n];
 +      if (++write == capacity) write = 0;
 +      if (valid < capacity) ++valid;
-+      for (int c = 0; c < block.getNumChannels(); ++c)
-+        block.addSample(c, n, wet);
++      block[n] += wet;
      }
    }
  
@@ -142,10 +421,25 @@ index 3a305c86d827cf2c776aa1f6de414eb522bca6b6..e67594af878877ad1f89be277ac4599a
 +  int capacity = 0, write = 0, valid = 0;
  };
 diff --git a/Source/DSP/SimpleVoice.cpp b/Source/DSP/SimpleVoice.cpp
-index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0acee1e80293 100644
+index ad339d36b7c704396d50596f8c28f36f26eed882..8bea5df71fb009a537e57e786bd5a6114ad28e6f 100644
 --- a/Source/DSP/SimpleVoice.cpp
 +++ b/Source/DSP/SimpleVoice.cpp
-@@ -12,7 +12,6 @@ SimpleVoice::SimpleVoice(
+@@ -4,6 +4,14 @@ namespace {
+ const float HALF_PI = MathConstants<float>::halfPi;
+ const float ONE_PI = MathConstants<float>::pi;
+ const float TWO_PI = MathConstants<float>::twoPi;
++
++// The same result as fmod(angle, 2 pi). A step is almost always below one cycle,
++// where a subtraction is exact.
++inline float wrapAngle(float angle) {
++  if (std::abs(angle) < TWO_PI) return angle;
++  if (angle > 0.0f && angle < 2.0f * TWO_PI) return angle - TWO_PI;
++  return fmodf(angle, TWO_PI);
++}
+ }  // namespace
+ 
+ SimpleVoice::SimpleVoice(
+@@ -12,7 +20,6 @@ SimpleVoice::SimpleVoice(
    VibratoParameters* vibratoParams,
    VoicingParameters* voicingParams,
    OptionsParameters* optionsParams, 
@@ -153,7 +447,7 @@ index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0ace
    WaveformMemoryParameters* waveformMemoryParams,
    WavePatternParameters* wavePatternParams)
    : _chipOscParamsPtr(chipOscParams),
-@@ -20,18 +19,14 @@ SimpleVoice::SimpleVoice(
+@@ -20,18 +27,14 @@ SimpleVoice::SimpleVoice(
      _vibratoParamsPtr(vibratoParams),
      _voicingParamsPtr(voicingParams),
      _optionsParamsPtr(optionsParams),
@@ -174,7 +468,7 @@ index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0ace
    clear();
  }
  
-@@ -54,9 +49,6 @@ void SimpleVoice::startNote(int midiNoteNumber, float velocity,
+@@ -54,9 +57,6 @@ void SimpleVoice::startNote(int midiNoteNumber, float velocity,
    }
    clear();
  
@@ -184,7 +478,7 @@ index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0ace
    velocity = std::max(0.01f, velocity);
    level = velocity * 0.8f;
  
-@@ -107,6 +99,13 @@ void SimpleVoice::stopNote(float /*velocity*/, bool allowTailOff) {
+@@ -107,6 +107,13 @@ void SimpleVoice::stopNote(float /*velocity*/, bool allowTailOff) {
    clearCurrentNote();
  }
  
@@ -198,21 +492,89 @@ index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0ace
  void SimpleVoice::pitchWheelMoved(int newPitchWheelValue) {
    pitchBend = ((float)newPitchWheelValue - 8192.0f) / 8192.0f;
  }
-@@ -119,8 +118,6 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
-   // 現状のパラメータを取得しておく
-   // NOTE: 適宜取得すると何度も取得関数が走るため重くなる
-   auto currentWaveName = _chipOscParamsPtr->OscWaveType->getCurrentChoiceName();
+@@ -114,82 +121,85 @@ void SimpleVoice::pitchWheelMoved(int newPitchWheelValue) {
+ void SimpleVoice::controllerMoved(int /*controllerNumber*/,
+                                   int /*newControllerValue*/) {}
+ 
++// Hwaddoru, 2026-12-29. The wave is chosen once per block by its index in
++// OSC_WAVE_TYPES. Every sample used to compare the name with the whole list,
++// which took longer than the sound itself.
+ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+                                   int startSample, int numSamples) {
+-  // 現状のパラメータを取得しておく
+-  // NOTE: 適宜取得すると何度も取得関数が走るため重くなる
+-  auto currentWaveName = _chipOscParamsPtr->OscWaveType->getCurrentChoiceName();
 -  auto isEchoEnabled = _midiEchoParamsPtr->IsEchoEnable->get();
 -  auto echoRepeatCount = _midiEchoParamsPtr->EchoRepeat->get();
-   auto isVibratoEnabled = _vibratoParamsPtr->VibratoEnable->get();
-   auto isInVibratoDelay = 
-     (_vibratoParamsPtr->VibratoAttackDeleySwitch->get() == false) &&
-@@ -142,13 +139,8 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
-   }
- 
-   updateEnvParams(ampEnv, vibratoEnv, portaEnv);
--  eb.updateParam(_midiEchoParamsPtr->EchoDuration->get(), _midiEchoParamsPtr->EchoRepeat->get());
+-  auto isVibratoEnabled = _vibratoParamsPtr->VibratoEnable->get();
+-  auto isInVibratoDelay = 
+-    (_vibratoParamsPtr->VibratoAttackDeleySwitch->get() == false) &&
+-     (vibratoEnv.getState() == AmpEnvelope::AMPENV_STATE::ATTACK);
+-  auto vibratoSpeed = _vibratoParamsPtr->VibratoSpeed->get();
+-  auto pitchBendRange = _optionsParamsPtr->PitchBendRange->get();
+-  auto isPortaMode = (_voicingParamsPtr->VoicingSwitch->getCurrentChoiceName() == "PORTAMENTO");
+-  auto isPositiveSweepEnbaled = (_sweepParamsPtr->SweepSwitch->getCurrentChoiceName() == "Positive");
+-  auto isNegativeSweepEnbaled = (_sweepParamsPtr->SweepSwitch->getCurrentChoiceName() == "Negative");
+-  auto sweepTime = (float)_sweepParamsPtr->SweepTime->get();
+-  auto isPatternWaveEnabled = (float)_wavePatternParams->PatternEnabled->get();
+-  auto isPatternLoopEnabled = (float)_wavePatternParams->LoopEnabled->get();
+-  patternStepNum = (float)_wavePatternParams->StepTime->get() * getSampleRate();
 -
+-  SimpleSound* playingSound =  static_cast<SimpleSound*>(getCurrentlyPlayingSound().get());
+-  if (playingSound == nullptr) {
++  if (getCurrentlyPlayingSound() == nullptr) {
+     clear();
+     return;
+   }
++  // The voice is mono, and the caller copies it to both sides.
++  auto* output = outputBuffer.getWritePointer(0, startSample);
++  switch (_chipOscParamsPtr->OscWaveType->getIndex()) {
++    case 0: renderWave(output, numSamples, [this](float a) { return waveForms.nesSquare(a); }); break;
++    case 1: renderWave(output, numSamples, [this](float a) { return waveForms.nesSquare25(a); }); break;
++    case 2: renderWave(output, numSamples, [this](float a) { return waveForms.nesSquare125(a); }); break;
++    case 3: renderWave(output, numSamples, [this](float a) { return waveForms.nesTriangle(a); }); break;
++    case 4: renderWave(output, numSamples, [this](float) { return waveForms.longNoise(angleDelta); }); break;
++    case 5: renderWave(output, numSamples, [this](float) { return waveForms.shortNoise(angleDelta); }); break;
++    case 6: renderWave(output, numSamples, [this](float a) { return waveForms.square(a); }); break;
++    case 7: renderWave(output, numSamples, [this](float a) { return waveForms.square25(a); }); break;
++    case 8: renderWave(output, numSamples, [this](float a) { return waveForms.square125(a); }); break;
++    case 9: renderWave(output, numSamples, [this](float a) { return waveForms.triangle(a); }); break;
++    case 10: renderWave(output, numSamples, [this](float a) { return waveForms.sine(a); }); break;
++    case 11: renderWave(output, numSamples, [this](float a) { return waveForms.saw(a); }); break;
++    case 12: renderWave(output, numSamples, [this](float) { return waveForms.noise(angleDelta); }); break;
++    case 13: renderWave(output, numSamples, [this](float a) { return waveForms.roughSine(a); }); break;
++    case 14: renderWave(output, numSamples, [this](float a) { return waveForms.roughSaw(a); }); break;
++    case 15: renderWave(output, numSamples, [this](float) { return waveForms.lobitNoise(angleDelta); }); break;
++    case 16: renderWave(output, numSamples, [this](float a) { return waveForms.waveformMemory(a, _waveformMemoryParamsPtr); }); break;
++    default: renderWave(output, numSamples, [](float) { return 0.0f; }); break;
++  }
++}
+ 
+-  updateEnvParams(ampEnv, vibratoEnv, portaEnv);
+-  eb.updateParam(_midiEchoParamsPtr->EchoDuration->get(), _midiEchoParamsPtr->EchoRepeat->get());
++template <class Wave>
++void SimpleVoice::renderWave(float* output, int numSamples, Wave&& wave) {
++  // Parameters and everything else that stays the same for the whole block.
++  const float sampleRate = (float)getSampleRate();
++  const bool isVibratoEnabled = _vibratoParamsPtr->VibratoEnable->get();
++  const bool isInVibratoDelay =
++    (_vibratoParamsPtr->VibratoAttackDeleySwitch->get() == false) &&
++     (vibratoEnv.getState() == AmpEnvelope::AMPENV_STATE::ATTACK);
++  const bool isVibratoActive = isVibratoEnabled && !isInVibratoDelay;
++  const float vibratoStep = _vibratoParamsPtr->VibratoSpeed->get() / sampleRate;
++  const float vibratoAmount = _vibratoParamsPtr->VibratoAmount->get();
++  const bool isPortaMode = _voicingParamsPtr->VoicingSwitch->getIndex() == 2;
++  const int sweepSwitch = _sweepParamsPtr->SweepSwitch->getIndex();
++  const float sweepStep = 1 / sampleRate / _sweepParamsPtr->SweepTime->get();
++  const bool isPatternWaveEnabled = _wavePatternParams->PatternEnabled->get();
++  const bool isPatternLoopEnabled = _wavePatternParams->LoopEnabled->get();
++  patternStepNum = (float)_wavePatternParams->StepTime->get() * getSampleRate();
++  const float pitchBendFactor =
++      pow(2.0f, pitchBend / 12.0f * _optionsParamsPtr->PitchBendRange->get());
++  float sweepFactor = pow(2.0f, pitchSweep);
+ 
++  updateEnvParams(ampEnv, vibratoEnv, portaEnv);
++  colorEnv.begin();
    while (--numSamples >= 0) {
 -    // エンベロープにおいて，エフェクトエコーが終わっている or
 -    // リリース状態のとき
@@ -222,10 +584,13 @@ index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0ace
        clearCurrentNote();
        clear();
        break;
-@@ -158,18 +150,6 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
-     auto currentSample = angle2wave(currentAngle, angleDelta, currentWaveName);
-     currentSample *= ampEnv.getValue() * level;
+     }
  
+     // 現在のサンプル値を計算する
+-    auto currentSample = angle2wave(currentAngle, angleDelta, currentWaveName);
++    auto currentSample = wave(currentAngle);
+     currentSample *= ampEnv.getValue() * level;
+-
 -    //エコー処理とエコーレンダリング
 -    if (isEchoEnabled) {
 -      eb.addSample(currentSample, _midiEchoParamsPtr->VolumeOffset->get() / 100.0f);
@@ -238,19 +603,135 @@ index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0ace
 -      }
 -    }
 -
-     // バッファ書き込み
-     for (auto channelNum = outputBuffer.getNumChannels(); --channelNum >= 0;) {
-       outputBuffer.addSample(channelNum, startSample, currentSample);
-@@ -187,7 +167,7 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+-    // バッファ書き込み
+-    for (auto channelNum = outputBuffer.getNumChannels(); --channelNum >= 0;) {
+-      outputBuffer.addSample(channelNum, startSample, currentSample);
+-    }
+-    ++startSample;
++    *output++ += currentSample;
+ 
+     //NOTE: 以降はサイクル更新処理を行う
+ 
+     // Vibratoのモジュレーション影響度計算
+-    float modulationFactor = 0.0f;
+-    if (!(isVibratoEnabled) || isInVibratoDelay) {
+-      modulationFactor = 0.0f;
+-    } else {
+-      modulationFactor = calcModulationFactor(vibratoAngle) *  vibratoEnv.getValue();
++    float pitchModulationFactor = 1.0f;
++    if (isVibratoActive) {
++      const float modulationFactor =
++          (waveForms.sine(vibratoAngle) * vibratoAmount) * vibratoEnv.getValue();
++      pitchModulationFactor = pow(2.0f, modulationFactor / 13.0f);
      }
  
      //ピッチ処理
 -    const auto pitchBendFactor = pow(2.0f, pitchBend / 13.0f * pitchBendRange);
-+    const auto pitchBendFactor = pow(2.0f, pitchBend / 12.0f * pitchBendRange);
-     const auto pitchModulationFactor = pow(2.0f, modulationFactor / 13.0f);
-     const auto sweepFactor = pow(2.0f, pitchSweep);
+-    const auto pitchModulationFactor = pow(2.0f, modulationFactor / 13.0f);
+-    const auto sweepFactor = pow(2.0f, pitchSweep);
      const auto colorFactor = colorEnv.getManipulateAngle() + 1;
-@@ -325,8 +305,7 @@ void SimpleVoice::updateEnvParams(AmpEnvelope& ampEnv, AmpEnvelope& vibratoEnv,
+     currentAngle += angleDelta * pitchBendFactor * pitchModulationFactor * sweepFactor * colorFactor;
+ 
+@@ -201,15 +211,17 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+     }
+ 
+     // ビブラート更新
+-    vibratoAngle += ((vibratoSpeed) / (float)getSampleRate()) * TWO_PI;
++    vibratoAngle += vibratoStep * TWO_PI;
+ 
+     // スイープ更新
+-    if (isPositiveSweepEnbaled) {
+-      pitchSweep += 1 / (float)getSampleRate() / sweepTime;
++    if (sweepSwitch == 1) {
++      pitchSweep += sweepStep;
+       pitchSweep = std::min(10.0f, pitchSweep);
+-    } else if (isNegativeSweepEnbaled) {
+-      pitchSweep -= 1 / (float)getSampleRate() / sweepTime;
++      sweepFactor = pow(2.0f, pitchSweep);
++    } else if (sweepSwitch == 2) {
++      pitchSweep -= sweepStep;
+       pitchSweep = std::max(-10.0f, pitchSweep);
++      sweepFactor = pow(2.0f, pitchSweep);
+     }
+ 
+     // パターンエンベロープ
+@@ -235,14 +247,14 @@ void SimpleVoice::renderNextBlock(AudioBuffer<float>& outputBuffer,
+     }
+ 
+     // 周期切り捨て
+-    currentAngle = fmod(currentAngle, TWO_PI);
+-    vibratoAngle = fmod(vibratoAngle, TWO_PI);
++    currentAngle = wrapAngle(currentAngle);
++    vibratoAngle = wrapAngle(vibratoAngle);
+ 
+     // エンベロープパラメータを更新して時間分進める
+-    ampEnv.cycle((float)getSampleRate());
+-    vibratoEnv.cycle((float)getSampleRate());
+-    portaEnv.cycle((float)getSampleRate());
+-    colorEnv.cycle((float)getSampleRate());
++    ampEnv.cycle(sampleRate);
++    vibratoEnv.cycle(sampleRate);
++    portaEnv.cycle(sampleRate);
++    colorEnv.cycle(sampleRate);
+   }
+ }
+ 
+@@ -264,54 +276,6 @@ void SimpleVoice::patternWaveClear() {
+   patternStepNum = 0.0f;
+ }
+ 
+-float SimpleVoice::calcModulationFactor(float angle) {
+-  float factor = waveForms.sine(angle);
+-
+-  // factorの値が0.5を中心とした0.0～1.0の値となるように調整する。
+-  factor *= _vibratoParamsPtr->VibratoAmount->get();
+-  return factor;
+-}
+-
+-float SimpleVoice::angle2wave(float angle, float angleDelta, const juce::String& waveName) {
+-  auto value = 0.0f;
+-  if (waveName == "NES_Square50%") {
+-    value = waveForms.nesSquare(angle);
+-  } else if (waveName == "NES_Square25%") {
+-    value = waveForms.nesSquare25(angle);
+-  } else if (waveName == "NES_Square12.5%") {
+-    value = waveForms.nesSquare125(angle);
+-  } else if (waveName == "NES_Triangle") {
+-    value = waveForms.nesTriangle(angle);
+-  } else if (waveName == "NES_LongNoise") {
+-    value = waveForms.longNoise(angleDelta);
+-  } else if (waveName == "NES_ShortNoise") {
+-    value = waveForms.shortNoise(angleDelta);
+-  } else if (waveName == "Pure_Sine") {
+-    value = waveForms.sine(angle);
+-  } else if (waveName == "Rough_Sine") {
+-    value = waveForms.roughSine(angle);
+-  } else if (waveName == "Pure_Saw") {
+-    value = waveForms.saw(angle);
+-  } else if (waveName == "Rough_Saw") {
+-    value = waveForms.roughSaw(angle);
+-  } else if (waveName == "Pure_Triangle") {
+-    value = waveForms.triangle(angle);
+-  } else if (waveName == "Pure_Square50%") {
+-    value = waveForms.square(angle);
+-  } else if (waveName == "Pure_Square25%") {
+-    value = waveForms.square25(angle);
+-  } else if (waveName == "Pure_Square12.5%") {
+-    value = waveForms.square125(angle);
+-  } else if (waveName == "Pure_Noise") {
+-    value = waveForms.noise(angleDelta);
+-  } else if (waveName == "Rough_Noise") {
+-    value = waveForms.lobitNoise(angleDelta);
+-  } else if (waveName == "Waveform Memory") {
+-    value = waveForms.waveformMemory(angle, _waveformMemoryParamsPtr);
+-  }
+-  return value;
+-}
+-
+ bool SimpleVoice::canStartNote() {
+   if (ampEnv.isReleasing() || ampEnv.isReleaseEnded() || ampEnv.isEchoEnded()) {
+     return true;
+@@ -325,8 +289,7 @@ void SimpleVoice::updateEnvParams(AmpEnvelope& ampEnv, AmpEnvelope& vibratoEnv,
                        _chipOscParamsPtr->Decay->get(),
                        _chipOscParamsPtr->Sustain->get(),
                        _chipOscParamsPtr->Release->get(),
@@ -259,10 +740,11 @@ index ad339d36b7c704396d50596f8c28f36f26eed882..9a0fa172cd58c08aa1aa377a9fdb0ace
 +                      0.0f);
    vibratoEnv.setParameters(_vibratoParamsPtr->VibratoAttackTime->get(), 0.1f, 1.0f, 0.1f, 0.0f);
    portaEnv.setParameters(_voicingParamsPtr->StepTime->get(), 0.0f, 1.0f, 0.0f, 0.0f);
- }
+-}
 \ No newline at end of file
++}
 diff --git a/Source/DSP/SimpleVoice.h b/Source/DSP/SimpleVoice.h
-index 268e8602b5e77a076e671307c395bcb6546eb8fa..8bd8e05442a9cd69699ef989f9aa507797204c91 100644
+index 268e8602b5e77a076e671307c395bcb6546eb8fa..1b5e9e59fb472af4c94fdf774c593113dee6e36e 100644
 --- a/Source/DSP/SimpleVoice.h
 +++ b/Source/DSP/SimpleVoice.h
 @@ -3,7 +3,6 @@
@@ -281,7 +763,7 @@ index 268e8602b5e77a076e671307c395bcb6546eb8fa..8bd8e05442a9cd69699ef989f9aa5077
                WaveformMemoryParameters* waveformMemoryParams,
                WavePatternParameters* wavePatternParams);
  
-@@ -30,6 +28,8 @@ class SimpleVoice : public SynthesiserVoice {
+@@ -30,20 +28,19 @@ class SimpleVoice : public SynthesiserVoice {
    virtual void renderNextBlock(AudioBuffer<float>& outputBuffer,
                                 int startSample, int numSamples) override;
  
@@ -290,7 +772,13 @@ index 268e8602b5e77a076e671307c395bcb6546eb8fa..8bd8e05442a9cd69699ef989f9aa5077
   private:
    void clear();
    void patternWaveClear();
-@@ -41,9 +41,6 @@ class SimpleVoice : public SynthesiserVoice {
+-  float calcModulationFactor(float angle);
+-  float angle2wave(float angle, float angleDelta, const juce::String& waveName);
++  template <class Wave>
++  void renderWave(float* output, int numSamples, Wave&& wave);
+   bool canStartNote();
+   void updateEnvParams(AmpEnvelope& ampEnv, AmpEnvelope& vibratoEnv, AmpEnvelope& portaEnv);
+ 
    float currentAngle, vibratoAngle, angleDelta, portaAngleDelta = 0.0f;
    float level;
    float pitchBend, pitchSweep;
@@ -300,7 +788,7 @@ index 268e8602b5e77a076e671307c395bcb6546eb8fa..8bd8e05442a9cd69699ef989f9aa5077
  
    // Waveform用のパラメータ
    Waveforms waveForms;
-@@ -58,7 +55,6 @@ class SimpleVoice : public SynthesiserVoice {
+@@ -58,11 +55,10 @@ class SimpleVoice : public SynthesiserVoice {
    VibratoParameters* _vibratoParamsPtr;
    VoicingParameters* _voicingParamsPtr;
    OptionsParameters* _optionsParamsPtr;
@@ -308,6 +796,413 @@ index 268e8602b5e77a076e671307c395bcb6546eb8fa..8bd8e05442a9cd69699ef989f9aa5077
    WaveformMemoryParameters* _waveformMemoryParamsPtr;
    WavePatternParameters* _wavePatternParams;
  
+   int patternCounter = 0;
+   int patternIndex = 0;
+   float patternStepNum = 0.0f; 
+-};
+\ No newline at end of file
++};
+diff --git a/Source/DSP/Waveforms.cpp b/Source/DSP/Waveforms.cpp
+index c50ef92ab557bc80b4d686f36990e3609ae6d681..61cb722157978685ea2d26b986ed55e83e3962db 100644
+--- a/Source/DSP/Waveforms.cpp
++++ b/Source/DSP/Waveforms.cpp
+@@ -1,12 +1,5 @@
+ ﻿#include "Waveforms.h"
+ 
+-namespace {
+-const float HALF_PI = MathConstants<float>::halfPi;
+-const float ONE_PI = MathConstants<float>::pi;
+-const float TWO_PI = MathConstants<float>::twoPi;
+-const float PITCH_SHIFT = (2 << 3);
+-}  // namespace
+-
+ Waveforms::Waveforms() { init(); }
+ 
+ void Waveforms::init() {
+@@ -14,183 +7,3 @@ void Waveforms::init() {
+   _noiseVal = 0.0f;
+   _freqCounter = 0;
+ }
+-
+-float Waveforms::sine(float angle) {
+-  checkAngleRanage(angle);
+-
+-  return sinf(angle);
+-}
+-
+-float Waveforms::roughSine(float angle) {
+-  return quantize(sine(angle), 4);
+-}
+-
+-
+-float Waveforms::saw(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle <= ONE_PI) {
+-    return (angle / ONE_PI);
+-  } else {
+-    return -2.0f + (angle / ONE_PI);
+-  }
+-}
+-
+-float Waveforms::roughSaw(float angle) {
+-  return quantize(saw(angle), 2);
+-}
+-
+-float Waveforms::square(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle > TWO_PI) {
+-    angle = fmodf(angle, TWO_PI);
+-  }
+-
+-  if (angle <= ONE_PI) {
+-    return 1.0f;
+-  } else {
+-    return -1.0f;
+-  }
+-}
+-
+-float Waveforms::square25(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle <= HALF_PI) {
+-    return 1.0f;
+-  } else {
+-    return -1.0f;
+-  }
+-}
+-
+-float Waveforms::square125(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle <= HALF_PI / 2) {
+-    return 1.0f;
+-  } else {
+-    return -1.0f;
+-  }
+-}
+-
+-float Waveforms::triangle(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle <= HALF_PI) {
+-    return (angle / HALF_PI);
+-  } else if (angle > HALF_PI && angle <= (ONE_PI + HALF_PI)) {
+-    return 2.0f - (2.0f * angle / ONE_PI);
+-  } else {
+-    return -4.0f + (angle / HALF_PI);
+-  }
+-}
+-
+-// NESの長周期ノイズの再現
+-float Waveforms::longNoise(const float angleDelta) {
+-  if (++_freqCounter > TWO_PI / angleDelta / PITCH_SHIFT) {
+-    _freqCounter = 0;
+-    std::uint16_t result =
+-        ((_longNoizeReg & (0x0002)) >> 1) ^ ((_longNoizeReg & (0x0004)) >> 2);
+-    result = result << 15;
+-    _longNoizeReg = (_longNoizeReg >> 1) | result;
+-    _noiseVal = (_longNoizeReg & 0x0001) * 2.0f - 1.0f;
+-  }
+-  return _noiseVal;
+-}
+-
+-// NESの短周期ノイズの再現
+-float Waveforms::shortNoise(const float angleDelta) {
+-  if (++_freqCounter > TWO_PI / angleDelta / PITCH_SHIFT) {
+-    _freqCounter = 0;
+-    std::uint16_t result =
+-        ((_shortNoizeReg & (0x0002)) >> 1) ^ ((_shortNoizeReg & (0x00B0)) >> 7);
+-    result = result << 15;
+-    _shortNoizeReg = (_shortNoizeReg >> 1) | result;
+-    _noiseVal = (_shortNoizeReg & 0x0001) * 2.0f - 1.0f;
+-  }
+-  return _noiseVal;
+-}
+-
+-float Waveforms::noise(const float angleDelta) {
+-  if (++_freqCounter > TWO_PI / angleDelta / PITCH_SHIFT) {
+-    _freqCounter = 0;
+-    _noiseVal = _rand.nextFloat() * 2.0f - 1.0f;
+-  }
+-  return _noiseVal;
+-}
+-
+-//乱数を時間軸と振幅軸側でクオンタイズしたもの
+-float Waveforms::lobitNoise(const float angleDelta) {
+-  return quantize(noise(angleDelta), 2);
+-}
+-
+-float Waveforms::nesSquare(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle <= ONE_PI) {
+-    return high_pass(1.0f);
+-  } else {
+-    return high_pass(-1.0f);
+-  }
+-}
+-
+-float Waveforms::nesSquare25(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle <= HALF_PI) {
+-        return high_pass(1.0f);
+-  } else {
+-    return high_pass(-1.0f);
+-  }
+-}
+-
+-float Waveforms::nesSquare125(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle <= HALF_PI / 2) {
+-    return high_pass(1.0f);
+-  } else {
+-    return high_pass(-1.0f);
+-  }
+-}
+-
+-float Waveforms::nesTriangle(float angle) {
+-  checkAngleRanage(angle);
+-
+-  if (angle < ONE_PI) {
+-    std::int32_t value = std::int32_t(angle / ONE_PI * 16) * 2;
+-    return (-1.0f + value / 15.0f);
+-  } else {
+-    std::int32_t value = std::int32_t((angle - ONE_PI) / ONE_PI * 16) * 2;
+-    return (1.0f - value / 15.0f);
+-  }
+-}
+-
+-float Waveforms::waveformMemory(
+-    float angle, WaveformMemoryParameters* _waveformMemoryParamsPtr) {
+-  checkAngleRanage(angle);
+-
+-  // valの範囲を変換 0~15 -> -1.0~1.0
+-  auto index = (std::int32_t)(angle * WAVESAMPLE_LENGTH / TWO_PI);
+-  std::int32_t val = *_waveformMemoryParamsPtr->WaveSamplesArray[index];
+-  return val / 8.0f - 1.0f;
+-}
+-
+-// 4bitクオンタイズ関数 qNum * 2倍の数でクオンタイズする
+-float Waveforms::quantize(float sample, int qNum) {
+-  return round(sample * qNum) / qNum;
+-}
+-
+-// 角度（ラジアン）の値が2πを超えている場合は、変数angleの値が0～2πの範囲内に収まるよう剰余を求める。
+-void Waveforms::checkAngleRanage(float &angle) {
+-  if (angle > TWO_PI) {
+-    angle = fmodf(angle, TWO_PI);
+-  }
+-}
+-
+-float Waveforms::high_pass(float in) {
+-  auto out = in - _capacitor;
+-  _capacitor = in - out * 0.996;
+-  return out;
+-}
+\ No newline at end of file
+diff --git a/Source/DSP/Waveforms.h b/Source/DSP/Waveforms.h
+index cb3ddd8a7ff867b48935fe65a63a7008d9bae827..fb92713f313cd0cd1dd167c3bf0da38713d803e1 100644
+--- a/Source/DSP/Waveforms.h
++++ b/Source/DSP/Waveforms.h
+@@ -33,8 +33,192 @@ class Waveforms {
+   std::uint16_t _longNoizeReg = 0x0002;
+   std::uint16_t _shortNoizeReg = 0x0002;
+ 
++  static constexpr float pitchShift = (2 << 3);
+   float _noiseVal = 1.0f;
+   int _freqCounter = 0;
+   double _capacitor = 0.0;
+   Random _rand;
+-};
+\ No newline at end of file
++};
++
++// Hwaddoru, 2026-12-29. Called for every oscillator sample, so keep them inline.
++inline float Waveforms::sine(float angle) {
++  checkAngleRanage(angle);
++
++  return sinf(angle);
++}
++
++inline float Waveforms::roughSine(float angle) {
++  return quantize(sine(angle), 4);
++}
++
++
++inline float Waveforms::saw(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle <= MathConstants<float>::pi) {
++    return (angle / MathConstants<float>::pi);
++  } else {
++    return -2.0f + (angle / MathConstants<float>::pi);
++  }
++}
++
++inline float Waveforms::roughSaw(float angle) {
++  return quantize(saw(angle), 2);
++}
++
++inline float Waveforms::square(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle > MathConstants<float>::twoPi) {
++    angle = fmodf(angle, MathConstants<float>::twoPi);
++  }
++
++  if (angle <= MathConstants<float>::pi) {
++    return 1.0f;
++  } else {
++    return -1.0f;
++  }
++}
++
++inline float Waveforms::square25(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle <= MathConstants<float>::halfPi) {
++    return 1.0f;
++  } else {
++    return -1.0f;
++  }
++}
++
++inline float Waveforms::square125(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle <= MathConstants<float>::halfPi / 2) {
++    return 1.0f;
++  } else {
++    return -1.0f;
++  }
++}
++
++inline float Waveforms::triangle(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle <= MathConstants<float>::halfPi) {
++    return (angle / MathConstants<float>::halfPi);
++  } else if (angle > MathConstants<float>::halfPi && angle <= (MathConstants<float>::pi + MathConstants<float>::halfPi)) {
++    return 2.0f - (2.0f * angle / MathConstants<float>::pi);
++  } else {
++    return -4.0f + (angle / MathConstants<float>::halfPi);
++  }
++}
++
++// NESの長周期ノイズの再現
++inline float Waveforms::longNoise(const float angleDelta) {
++  if (++_freqCounter > MathConstants<float>::twoPi / angleDelta / pitchShift) {
++    _freqCounter = 0;
++    std::uint16_t result =
++        ((_longNoizeReg & (0x0002)) >> 1) ^ ((_longNoizeReg & (0x0004)) >> 2);
++    result = result << 15;
++    _longNoizeReg = (_longNoizeReg >> 1) | result;
++    _noiseVal = (_longNoizeReg & 0x0001) * 2.0f - 1.0f;
++  }
++  return _noiseVal;
++}
++
++// NESの短周期ノイズの再現
++inline float Waveforms::shortNoise(const float angleDelta) {
++  if (++_freqCounter > MathConstants<float>::twoPi / angleDelta / pitchShift) {
++    _freqCounter = 0;
++    std::uint16_t result =
++        ((_shortNoizeReg & (0x0002)) >> 1) ^ ((_shortNoizeReg & (0x00B0)) >> 7);
++    result = result << 15;
++    _shortNoizeReg = (_shortNoizeReg >> 1) | result;
++    _noiseVal = (_shortNoizeReg & 0x0001) * 2.0f - 1.0f;
++  }
++  return _noiseVal;
++}
++
++inline float Waveforms::noise(const float angleDelta) {
++  if (++_freqCounter > MathConstants<float>::twoPi / angleDelta / pitchShift) {
++    _freqCounter = 0;
++    _noiseVal = _rand.nextFloat() * 2.0f - 1.0f;
++  }
++  return _noiseVal;
++}
++
++//乱数を時間軸と振幅軸側でクオンタイズしたもの
++inline float Waveforms::lobitNoise(const float angleDelta) {
++  return quantize(noise(angleDelta), 2);
++}
++
++inline float Waveforms::nesSquare(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle <= MathConstants<float>::pi) {
++    return high_pass(1.0f);
++  } else {
++    return high_pass(-1.0f);
++  }
++}
++
++inline float Waveforms::nesSquare25(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle <= MathConstants<float>::halfPi) {
++        return high_pass(1.0f);
++  } else {
++    return high_pass(-1.0f);
++  }
++}
++
++inline float Waveforms::nesSquare125(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle <= MathConstants<float>::halfPi / 2) {
++    return high_pass(1.0f);
++  } else {
++    return high_pass(-1.0f);
++  }
++}
++
++inline float Waveforms::nesTriangle(float angle) {
++  checkAngleRanage(angle);
++
++  if (angle < MathConstants<float>::pi) {
++    std::int32_t value = std::int32_t(angle / MathConstants<float>::pi * 16) * 2;
++    return (-1.0f + value / 15.0f);
++  } else {
++    std::int32_t value = std::int32_t((angle - MathConstants<float>::pi) / MathConstants<float>::pi * 16) * 2;
++    return (1.0f - value / 15.0f);
++  }
++}
++
++inline float Waveforms::waveformMemory(
++    float angle, WaveformMemoryParameters* _waveformMemoryParamsPtr) {
++  checkAngleRanage(angle);
++
++  // valの範囲を変換 0~15 -> -1.0~1.0
++  // Rounding can reach 2 pi, and a downward glide can pass below zero.
++  auto index = jlimit(0, WAVESAMPLE_LENGTH - 1,
++      (std::int32_t)(angle * WAVESAMPLE_LENGTH / MathConstants<float>::twoPi));
++  std::int32_t val = *_waveformMemoryParamsPtr->WaveSamplesArray[index];
++  return val / 8.0f - 1.0f;
++}
++
++// 4bitクオンタイズ関数 qNum * 2倍の数でクオンタイズする
++inline float Waveforms::quantize(float sample, int qNum) {
++  return round(sample * qNum) / qNum;
++}
++
++// 角度（ラジアン）の値が2πを超えている場合は、変数angleの値が0～2πの範囲内に収まるよう剰余を求める。
++inline void Waveforms::checkAngleRanage(float &angle) {
++  if (angle > MathConstants<float>::twoPi) {
++    angle = fmodf(angle, MathConstants<float>::twoPi);
++  }
++}
++
++inline float Waveforms::high_pass(float in) {
++  auto out = in - _capacitor;
++  _capacitor = in - out * 0.996;
++  return out;
++}
 diff --git a/Source/EditorGUI.cpp b/Source/EditorGUI.cpp
 index ced614b5316132c17b6c2411ac909e731dbff6bd..4f2644117326d3b577a39354aba86212721b3854 100644
 --- a/Source/EditorGUI.cpp
@@ -1342,7 +2237,7 @@ index 0000000000000000000000000000000000000000..183eccb4bd42016d43fc49690d89dc50
 +};
 +}
 diff --git a/Source/PluginProcessor.cpp b/Source/PluginProcessor.cpp
-index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc520f951c6 100644
+index dd102a5584f0e97d68a75d66903259eab7b80051..61c0a18f6188f0f1afd996bfbe7e1f094799ac13 100644
 --- a/Source/PluginProcessor.cpp
 +++ b/Source/PluginProcessor.cpp
 @@ -178,6 +178,12 @@ const String PluginProcessor::getProgramName(int index) {
@@ -1350,7 +2245,7 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
  
  void PluginProcessor::prepareToPlay(double sampleRate, int32_t samplesPerBlock) {
 +  lastHighcut=lastLowcut=-1;
-+  oversampledStorage.setSize(getTotalNumOutputChannels(), samplesPerBlock * UP_SAMPLING_FACTOR);
++  oversampledStorage.setSize(1, samplesPerBlock * UP_SAMPLING_FACTOR);
 +  // Hwaddoru: reuse storage on the render thread. MIDI timing is precise
 +  // even when a reset and another event fall within the first 32 samples.
 +  eventsToAdd.ensureSize(65536);
@@ -1358,7 +2253,7 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
    synth.clearSounds();
    synth.clearVoices();
    synth.setCurrentPlaybackSampleRate(sampleRate * UP_SAMPLING_FACTOR);
-@@ -202,12 +208,75 @@ void PluginProcessor::prepareToPlay(double sampleRate, int32_t samplesPerBlock)
+@@ -202,56 +208,140 @@ void PluginProcessor::prepareToPlay(double sampleRate, int32_t samplesPerBlock)
    spec.maximumBlockSize = samplesPerBlock;
    initEffecters(spec);
  
@@ -1394,6 +2289,7 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
 +  hicutFilter.reset();
 +  lowcutFilter.reset();
 +  echo.clear();
++  silentFrames = 0;
 +}
 +
 +double PluginProcessor::getTailLengthSeconds() const {
@@ -1403,9 +2299,8 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
 +  return chipOscParameters.Release->get() + repeats;
 +}
 +
-+void PluginProcessor::downsampleAndEcho(AudioBuffer<float>& output,
-+                                        const AudioBuffer<float>& up,
-+                                        const MidiBuffer& events) {
++void PluginProcessor::downsampleAndEcho(float* output, const float* up,
++                                        int numSamples, const MidiBuffer& events) {
 +  const bool enabled = midiEchoParameters.IsEchoEnable->get();
 +  if (!enabled) echo.clear();
 +  const float seconds = midiEchoParameters.EchoDuration->get();
@@ -1420,38 +2315,78 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
 +  };
 +  for (auto event : events) {
 +    if (event.numBytes != 3 || !event.getMessage().isAllSoundOff() ||
-+        !isPositiveAndBelow(event.samplePosition, output.getNumSamples())) continue;
++        !isPositiveAndBelow(event.samplePosition, numSamples)) continue;
 +    renderTo(event.samplePosition);
 +    // A filter tail after CC120 would otherwise feed the freshly cleared delay.
 +    antiAliasFilter.reset();
 +    echo.clear();
 +  }
-+  renderTo(output.getNumSamples());
++  renderTo(numSamples);
++}
++
++// Hwaddoru, 2026-12-29. With no voice and no echo, a run of exact zeros means
++// that every filter has settled, so the following blocks are silent as well.
++bool PluginProcessor::resting() const {
++  if (silentFrames < 64 || midiEchoParameters.IsEchoEnable->get()) return false;
++  for (int i = 0; i < synth.getNumVoices(); ++i)
++    if (synth.getVoice(i)->isVoiceActive()) return false;
++  return true;
  }
  
  void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiMessages) {
-   // 高サンプルのバッファを用意しておく  
+-  // 高サンプルのバッファを用意しておく  
 -  AudioBuffer<float> upSampleBuffer(buffer.getNumChannels(), buffer.getNumSamples() * UP_SAMPLING_FACTOR);
-+  AudioBuffer<float> upSampleBuffer(oversampledStorage.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples() * UP_SAMPLING_FACTOR);
-   clearBuffers(buffer, upSampleBuffer);
+-  clearBuffers(buffer, upSampleBuffer);
++  const int numSamples = buffer.getNumSamples();
++  if (numSamples == 0 || buffer.getNumChannels() == 0) return;
  
    // MIDIキーボードUI情報の更新
-@@ -220,10 +289,10 @@ void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiM
-   procMidiMessages(buffer, midiMessages);
+-  keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(),true);
++  keyboardState.processNextMidiBuffer(midiMessages, 0, numSamples, true);
  
-   // 波形生成
+   if (getNumVoices() != synth.getNumVoices()) {
+     changeVoiceSize();
+   }
+ 
+-  procMidiMessages(buffer, midiMessages);
++  if (midiMessages.isEmpty() && resting()) {
++    echo.clear(); // Echo may have been switched off between two repeats.
++    buffer.clear();
++  } else {
++    // The chip is mono. Everything runs once, and the result goes to both sides.
++    // 高サンプルのバッファを用意しておく
++    AudioBuffer<float> upSampleBuffer(oversampledStorage.getArrayOfWritePointers(), 1, numSamples * UP_SAMPLING_FACTOR);
++    upSampleBuffer.clear();
++    procMidiMessages(buffer, midiMessages);
+ 
+-  // 波形生成
 -  synth.renderNextBlock(upSampleBuffer, midiMessages, 0, upSampleBuffer.getNumSamples());
-+  synth.renderNextBlock(upSampleBuffer, eventsToAdd, 0, upSampleBuffer.getNumSamples());
++    // 波形生成
++    synth.renderNextBlock(upSampleBuffer, eventsToAdd, 0, upSampleBuffer.getNumSamples());
  
-   // アンチエイリアス
+-  // アンチエイリアス
 -  antiAliasFilter.process(buffer, upSampleBuffer, getTotalNumInputChannels(), getTotalNumOutputChannels());
-+  downsampleAndEcho(buffer, upSampleBuffer, midiMessages);
++    // アンチエイリアス
++    auto* output = buffer.getWritePointer(0);
++    downsampleAndEcho(output, upSampleBuffer.getReadPointer(0), numSamples, midiMessages);
  
-   // エフェクトセクション
-   dsp::AudioBlock<float> audioBlock(buffer);
-@@ -236,13 +305,13 @@ void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiM
-   // フィルタ処理
-   {
+-  // エフェクトセクション
+-  dsp::AudioBlock<float> audioBlock(buffer);
+-  dsp::ProcessContextReplacing<float> context(audioBlock);
++    // エフェクトセクション
++    dsp::AudioBlock<float> audioBlock(buffer.getArrayOfWritePointers(), 1, (size_t)numSamples);
++    dsp::ProcessContextReplacing<float> context(audioBlock);
+ 
+-  // ゲインを上げる
+-  drive.setGainDecibels(chipOscParameters.VolumeLevel->get());
+-  drive.process(context);
++    // ゲインを上げる
++    drive.setGainDecibels(chipOscParameters.VolumeLevel->get());
++    drive.process(context);
+ 
+-  // フィルタ処理
+-  {
++    // フィルタ処理
      if (filterParameters.HicutEnable->get()) {
 -      *hicutFilter.state = *dsp::IIR::Coefficients<float>::makeLowPass(
 -          getSampleRate(), filterParameters.HicutFreq->get());
@@ -1466,17 +2401,35 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
 +      if(hz!=lastLowcut){*lowcutFilter.state=dsp::IIR::ArrayCoefficients<float>::makeHighPass(getSampleRate(),hz);lastLowcut=hz;}
        lowcutFilter.process(context);
      }
++
++    // クリッピング処理
++    for (int n = 0; n < numSamples; ++n) output[n] = clippingFunction(output[n]);
++    for (int channel = 1; channel < buffer.getNumChannels(); ++channel)
++      buffer.copyFrom(channel, 0, output, numSamples);
++    silentFrames = buffer.getMagnitude(0, 0, numSamples) == 0.0f
++        ? jmin(1 << 20, silentFrames + numSamples) : 0;
    }
-@@ -250,7 +319,7 @@ void PluginProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiM
-   clipper.process(context);
+-  // クリッピング処理
+-  clipper.process(context);
  
    // ⑧現時点でオーディオバッファで保持しているサンプルデータをScopeDataCollectorクラスのオブジェクトに渡す。
 -  scopeDataCollector.process(buffer.getReadPointer(0),
+-                             (size_t)buffer.getNumSamples());
 +  if(scopeEnabled.load(std::memory_order_relaxed))scopeDataCollector.process(buffer.getReadPointer(0),
-                              (size_t)buffer.getNumSamples());
++                             (size_t)numSamples);
  }
  
-@@ -335,7 +404,7 @@ std::int32_t PluginProcessor::getNumVoices() {
+ AudioProcessorEditor* PluginProcessor::createEditor() {
+@@ -325,7 +415,7 @@ void PluginProcessor::initProgram() {
+ }
+ 
+ std::int32_t PluginProcessor::getNumVoices() {
+-  if (voicingParameters.VoicingSwitch->getCurrentChoiceName() == "POLY") {
++  if (voicingParameters.VoicingSwitch->getIndex() == 0) {
+     return VOICE_MAX;
+   } else {
+     return 1;
+@@ -335,7 +425,7 @@ std::int32_t PluginProcessor::getNumVoices() {
  void PluginProcessor::addVoice() {
    synth.addVoice(new SimpleVoice(&chipOscParameters, &sweepParameters,
                                   &vibratoParameters, &voicingParameters,
@@ -1485,7 +2438,35 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
                                   &waveformMemoryParameters, &wavePatternParameters));
  }
  
-@@ -386,28 +455,13 @@ void PluginProcessor::initEffecters(dsp::ProcessSpec& spec) {
+@@ -351,19 +441,6 @@ void PluginProcessor::changeVoiceSize() {
+   }
+ }
+ 
+-void PluginProcessor::clearBuffers(AudioBuffer<float>& buffer, AudioBuffer<float>& upSampleBuffer) {
+-  const auto totalNumInputChannels = getTotalNumInputChannels();
+-  const auto totalNumOutputChannels = getTotalNumOutputChannels();
+-  const auto totalChannel = totalNumInputChannels + totalNumInputChannels;
+-  for (auto channel = 0; channel < totalChannel; ++channel) {
+-    buffer.clear(channel, 0, buffer.getNumSamples());
+-  }
+-
+-  for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i) {
+-    upSampleBuffer.clear(i, 0, upSampleBuffer.getNumSamples());
+-  }
+-}
+-
+ float PluginProcessor::clippingFunction(float inputValue) {
+   // 双曲線正接...1の時に0.8の値を, -1の時に-0.8の値を取る
+   const float threshold = tanhf(inputValue);
+@@ -378,36 +455,18 @@ float PluginProcessor::clippingFunction(float inputValue) {
+ void PluginProcessor::initEffecters(dsp::ProcessSpec& spec) {
+   drive.prepare(spec);
+ 
+-  clipper.prepare(spec);
+-  clipper.functionToUse = clippingFunction;
+-
+   hicutFilter.prepare(spec);
+   lowcutFilter.prepare(spec);
  }
  
  void PluginProcessor::procMidiMessages(const AudioBuffer<float>& buffer, const MidiBuffer& midiMessages) {
@@ -1525,7 +2506,7 @@ index dd102a5584f0e97d68a75d66903259eab7b80051..7e8c369b6e18d5172ba366dadddb9bc5
 +  }
 +}
 diff --git a/Source/PluginProcessor.h b/Source/PluginProcessor.h
-index 7f5b099bc7959476d08a929d5809dd7ae6e8acbc..500465b13a12b901a785d4fa9972b24b056cc3f2 100644
+index 7f5b099bc7959476d08a929d5809dd7ae6e8acbc..3b361ec45e56c29026cbb03b9b9cbe5260c27fc8 100644
 --- a/Source/PluginProcessor.h
 +++ b/Source/PluginProcessor.h
 @@ -3,6 +3,7 @@
@@ -1551,12 +2532,19 @@ index 7f5b099bc7959476d08a929d5809dd7ae6e8acbc..500465b13a12b901a785d4fa9972b24b
    AudioBufferQueue<float>& getAudioBufferQueue() { return scopeDataQueue; }
  
    const StringArray SWEEP_SWITCH {"OFF", "Positive", "Negative"};
-@@ -52,13 +56,18 @@ class PluginProcessor : public BaseAudioProcessor {
+@@ -47,21 +51,26 @@ class PluginProcessor : public BaseAudioProcessor {
+   std::int32_t getNumVoices();
+   void addVoice();
+   void changeVoiceSize();
+-  void clearBuffers(AudioBuffer<float>& buffer, AudioBuffer<float>& upSampleBuffer);
+   static float clippingFunction(float inputValue);
    void initEffecters(dsp::ProcessSpec& spec);
    void procMidiMessages(const AudioBuffer<float>& buffer, const MidiBuffer& midiMessages);
  
 -  Synthesiser synth;
-+  void downsampleAndEcho(AudioBuffer<float>&, const AudioBuffer<float>&, const MidiBuffer&);
++  void downsampleAndEcho(float*, const float*, int, const MidiBuffer&);
++  bool resting() const;
++  int silentFrames = 0;
 +  EchoBuffer echo;
 +  struct ChipSynth final : Synthesiser {
 +    void handleMidiEvent(const MidiMessage&) override;
@@ -1572,7 +2560,10 @@ index 7f5b099bc7959476d08a929d5809dd7ae6e8acbc..500465b13a12b901a785d4fa9972b24b
 +  AntiAliasFilter antiAliasFilter;
  
    // DSPエフェクト，クリッパー，ドライブ，フィルタ
-   dsp::WaveShaper<float> clipper;
+-  dsp::WaveShaper<float> clipper;
+   dsp::Gain<float> drive;
+   dsp::ProcessorDuplicator<dsp::IIR::Filter<float>,
+                            dsp::IIR::Coefficients<float>>
 @@ -75,10 +84,12 @@ class PluginProcessor : public BaseAudioProcessor {
    MidiKeyboardState keyboardState;
  

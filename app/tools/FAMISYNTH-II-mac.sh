@@ -10,6 +10,19 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset CDPATH
 exec </dev/null
 
+# The app removes its session file on cancel. Let EXIT traps clean up;
+# killing a shell with a mounted installer could leave the image attached.
+session=''
+if [[ ${1:-} == --session ]]; then
+    [[ $# -ge 2 && "$2" == /* ]] || exit 1
+    session=$2
+    shift 2
+fi
+check_session() {
+    [[ -z "$session" || ( -f "$session" && ! -L "$session" ) ]] || exit 1
+}
+check_session
+
 url='https://mu-station.chillout.jp/plugins/FAMISYNTH-II/FAMISYNTH-II_MacAU.zip'
 sha256=c97ebe7775d7c38372301c5c918c8e0ab642f918856c6f192b5f359c37be2341
 
@@ -42,6 +55,7 @@ else
         --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
         --max-filesize 16777216 --output "$archive" "$url" || exit 2
 fi
+check_session
 digest=$(/usr/bin/openssl dgst -sha256 -r "$archive") || exit 3
 [[ "${digest%% *}" == "$sha256" ]] || exit 3
 
@@ -56,6 +70,7 @@ ready="$stage/ready"
 /usr/bin/find "$stage/vendor" -type f -not -path '*/__MACOSX/*' -name '*.pdf' -exec /bin/cp {} "$ready/How to install - mu-station.pdf" \; || exit 7
 [[ -f "$ready/FAMISYNTH-II.component/Contents/MacOS/SeAu" && -n "$(/bin/ls "$ready/Presets")" ]] || exit 4
 /bin/chmod u+x "$ready/FAMISYNTH-II.component/Contents/MacOS/SeAu"
+check_session
 /bin/mv -n "$ready" "$target" || exit 7
 [[ ! -e "$ready" ]] || exit 6
 exit 0

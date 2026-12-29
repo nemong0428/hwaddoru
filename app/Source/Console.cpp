@@ -1,3 +1,5 @@
+#include "PixelIcons.h"
+#include "SetupScan.h"
 #include "Isolated22.h"
 #include "BusRouting.h"
 #include "InstrumentLabel.h"
@@ -64,7 +66,7 @@ struct ConsoleButton : TextButton {
             int x=centre.getX()+2, y=centre.getY();
             g.setColour(accent);
             if(on){g.fillRect(x-4,y-5,3,10);g.fillRect(x+1,y-5,3,10);}
-            else {Path play;play.addTriangle((float)x-4,y-6.f,x+5.f,(float)y,x-4.f,y+6.f);g.fillPath(play);}
+            else pixel::centred(g,pixel::play,(float)x,(float)y);
             area.removeFromRight(4);
         }else if(kind==disclose){
             auto p=area.removeFromLeft(24).getCentre();
@@ -213,7 +215,7 @@ public:
         query.setTextToShowWhenEmpty(ko("트랙 이름 · 악기 · 폴더 · #트랙 번호"),keyWhite);
         query.setInputRestrictions(100);
         query.setFont(FontOptions(16));
-        query.setJustification(Justification::centredLeft);
+        query.setJustification(Justification::centredLeft);query.setIndents(4,0);
         query.navigation=[this](const KeyPress& k){return keyPressed(k);};
         query.onTextChange=[this]{if(isVisible() && filtered!=query.getText().trim())refresh();};
         query.onReturnKey=[this]{accept(list.getSelectedRow());};
@@ -1158,12 +1160,7 @@ public:
                 studio.mixerChanged();
             }
         });
-        scan.onClick = [this] {
-            auto* manager = new PluginListComponent(studio.audio.formats, studio.audio.plugins,
-                                                    studio.studioData("scan.txt"), nullptr);
-            manager->setSize(780, 520);
-            studio.openUtility(ko("플러그인 관리"), manager);
-        };
+        scan.onClick = [this] { studio.openPluginManager(); };
         addFx.onClick = [this] { chooseEffect(); };
         for (int i = 0; i < (int)slots.size(); ++i) {
             auto& slot = slots[(size_t)i];
@@ -1585,8 +1582,8 @@ private:
             bus.solo.setTitle(name + " Solo");
             bus.mute.setTooltip(name + ko(" 음소거"));
             bus.solo.setTooltip(name + ko("만 듣기\n여러 Bus를 함께 선택할 수 있습니다.\n트랙 Solo가 켜져 있으면 그 트랙만 입력됩니다."));
-            bus.mute.setColour(TextButton::textColourOnId, trackColours[5]);
-            bus.solo.setColour(TextButton::textColourOnId, warning);
+            styleMute(bus.mute);
+            styleSolo(bus.solo);
             bus.mute.onClick = [this, i] { toggleBus(i, false); };
             bus.solo.onClick = [this, i] { toggleBus(i, true); };
             setupSlider(bus.send, 0, 1, .01, 0);
@@ -2165,8 +2162,7 @@ private:
         if (auto* t = inspectedTrack()) {
             channelName.setColour(Label::textColourId,displayTrackColour(t->colour).interpolatedWith(ink,.25f));
             channelName.setText(displayText(t->name), dontSendNotification);
-            header.setText(isSampleLibrary(t->instrument) ? samplePatchName(t->instrument, t->samplePatch)
-                                                        : instrumentLabel(*t), dontSendNotification);
+            header.setText(soundLabel(*t), dontSendNotification);
             bypass.setToggleState(t->fxBypass, dontSendNotification);
             if (page == Page::compression || page == Page::inserts) syncSource(*t);
             if (page == Page::routing) {
@@ -2302,8 +2298,7 @@ private:
             return;
         }
         if (auto* existing = plugin->getActiveEditor()) {
-            existing->getTopLevelComponent()->toFront(true);
-            isolate22::showEditor(plugin.get());
+            studio.openUtility(plugin->getName(), existing, plugin);
             return;
         }
         auto* editor = plugin->hasEditor() ? plugin->createEditorAndMakeActive() : nullptr;
@@ -2318,10 +2313,6 @@ private:
         if (!rack || rack->size() >= slots.size()) return;
         auto types = studio.audio.plugins.getTypes();
         types.removeIf([](const PluginDescription& p) { return p.isInstrument; });
-        if (types.isEmpty()) {
-            scan.onClick();
-            return;
-        }
         PopupMenu menu,kh,others;
         for(int i=0;i<types.size();++i) {
             const auto& d=types.getReference(i);
@@ -2333,11 +2324,31 @@ private:
         }
         if(kh.getNumItems())menu.addSubMenu("Kilohearts",kh);
         if(others.getNumItems())menu.addSubMenu(ko("다른 플러그인"),others);
+        const auto available=setup::status(studio.audio.plugins);
+        if(!available.complete()||!available.ott){
+            menu.addSeparator();
+            menu.addSectionHeader(ko("효과 추가 · 선택"));
+            if(!available.supermassive)menu.addItem(types.size()+1,ko("공간감 · ValhallaSupermassive…"));
+            if(!available.ott)menu.addItem(types.size()+2,ko("다이내믹 · Xfer OTT…"));
+            if(!available.missing.isEmpty())menu.addItem(types.size()+3,ko("이펙트 번들 · Kilohearts Essentials…"));
+        }
+        menu.addSeparator();
+        menu.addItem(types.size()+4,ko("플러그인 관리…"));
         const auto trackId = masterSelected ? String{} : selectedId;
         menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&addFx),
             [safe = SafePointer<MixingConsole>(this), types, trackId](int action) {
-                if (!safe || !isPositiveAndBelow(action - 1, types.size()) || !safe->targetMatches(trackId)) return;
+                if (!safe || action<1 || !safe->targetMatches(trackId)) return;
                 auto& owner = safe->studio;
+                // Browsing a recommendation must not insert an effect or alter a track.
+                if(action>types.size()){
+                    switch(action-types.size()){
+                        case 1: owner.openSetup({setup::AddOn::supermassive});break;
+                        case 2: owner.openSetup({setup::AddOn::ott});break;
+                        case 3: owner.openSetup({setup::AddOn::essentials});break;
+                        case 4: safe->scan.onClick();break;
+                    }
+                    return;
+                }
                 auto& rack = *safe->inspectedRack();
                 if (rack.size() >= safe->slots.size()) return;
                 owner.audio.captureStates(owner.project,safe->masterSelected?-1:owner.selectedTrack);

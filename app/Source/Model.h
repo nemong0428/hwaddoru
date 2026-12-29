@@ -4,6 +4,7 @@
 #include "SpaceSettings14.h"
 #include <array>
 #include <set>
+#include <map>
 #include <bitset>
 
 namespace hw {
@@ -154,7 +155,26 @@ struct StereoSettings {
     bool invertLeft=false,invertRight=false,swap=false;
     bool operator==(const StereoSettings&) const=default;
 };
+// A row is a view of a track's MIDI data. No duplicated notes or voices.
+struct StepGridState {
+    int expanded=-1, mode=-1, pitch=-1;
+    std::vector<int> custom;
+    std::map<int,juce::String> names;
+    juce::String source;
+    bool operator==(const StepGridState&) const=default;
+};
+struct DrumPad {
+    juce::String file, name;
+    float gainDb=0, pan=0, tune=0, start=0, end=1;
+    int choke=0;
+    bool operator==(const DrumPad&) const=default;
+};
+using DrumPads = std::map<int,DrumPad>;
+juce::var encodeDrumPads(const DrumPads&);
+bool decodeDrumPads(const juce::var&,DrumPads&);
 struct Track {
+    StepGridState grid;
+    DrumPads drumPads;
     juce::String id = juce::Uuid().toString(), name = tr("Piano"), instrument = "salamander";
     juce::String pluginXml, pluginState, samplePatch;
     int sampleSwitch = -1;
@@ -206,6 +226,7 @@ struct TempoChange { double beat=0,bpm=120,seconds=0; };
 struct MeterChange { double beat=0; int numerator=4,denominator=4,bar=0; };
 struct Marker { double beat=0; juce::String name; int colour=-1; };
 struct Project {
+    int gridDivision=3, gridBars=1;
     juce::String title = tr("Untitled orbit");
     double bpm = 126, loopStart = 0, loopEnd = 32;
     int beatsPerBar=4, denominator=4;
@@ -267,7 +288,9 @@ juce::Result writeVerifiedProject27(const juce::File&, Project, Project& verifie
 juce::Result writeProjectSnapshot(const juce::File&, const Project&);
 Project blankProject();
 Project starterProject();
-Project emptyProject(); // One empty piano part for guide exercises and test fixtures.
+// A single part for guided practice. Fixtures can request a native instrument
+// explicitly so they don't inherit a VST3 descriptor as a SoundFont path.
+Project emptyProject(const juce::String& instrument={});
 struct MidiImportInfo { int noteCount=0; juce::StringArray notices; };
 void applyControlTracks(Project& playbackCopy);
 bool verifyControlTracks19(const juce::File& dir);
@@ -279,12 +302,14 @@ juce::Result importMidi(const juce::File&, Project&, MidiImportInfo* = nullptr);
 juce::Result appendMidi(Project& destination, const Project& imported, double atBeat);
 juce::Result writeMidi(const juce::File&, const Project&);
 juce::String instrumentName(const juce::String&);
+void chooseDefaultPiano(Track&);
+bool fallbackNewPiano(Track&);
 juce::String pitchName(int);
 // Generates MIDI events at sample-accurate offsets in a non-wrapping beat interval.
 // Immutable block summaries on the engine copy only. Prefix/suffix extrema
 // handle unsorted edits, overlapping notes and releases clipped at part ends.
 struct NoteIndex21 {
-    static constexpr size_t width=64;
+    static constexpr size_t width=16;
     struct Part {std::vector<double> lastOff,firstOn;};
     std::vector<Part> parts;
     void build(const Track&);

@@ -1,3 +1,4 @@
+#include "PixelIcons.h"
 #include "InstrumentLabel.h"
 #include "Studio.h"
 #include "PlaylistEdits.h"
@@ -19,10 +20,8 @@ const Colour canvas{0xff262532},header{0xff302e3c},divider{0xff4a465a},
 void headerItem(Graphics& g,Rectangle<int> area,const String& caption,Colour c,bool on){
     g.setColour(on?rowFocus:header.interpolatedWith(toggle,.36f));
     g.fillRoundedRectangle(area.toFloat(),3.f);
-    text(g,caption,area.withTrimmedRight(10),13,c,Justification::centred);
-    const float x=(float)area.getRight()-12,y=(float)area.getCentreY();
-    Path arrow;arrow.startNewSubPath(x-3,y-1);arrow.lineTo(x,y+2);arrow.lineTo(x+3,y-1);
-    g.setColour(c);g.strokePath(arrow,PathStrokeType(1.25f));
+    text(g,caption,area.withTrimmedLeft(4).withTrimmedRight(18),13,c,Justification::centred);
+    g.setColour(c);pixel::centred(g,pixel::down,area.getRight()-12.f,(float)area.getCentreY());
 }
 Colour clipBody(Graphics& g,Rectangle<float> r,Colour tone,bool active,bool quiet,bool over){
     const auto tint=quiet?tone.interpolatedWith(canvas,.55f):tone;
@@ -327,7 +326,7 @@ void Arrangement::paint(Graphics& g) {
         const bool choosing=selecting||!picked.empty();
         headerItem(g,{5,4,70,22},ko("트랙 ")+String((int)p.tracks.size()),secondary,false);
         const auto count=String((int)picked.size())+ko("개");
-        headerItem(g,{78,4,66,22},choosing?count.length()<=3?ko("파트 ")+count:count:ko("파트"),choosing?accent:ink,choosing);
+        headerItem(g,{78,4,66,22},choosing?count:ko("파트"),choosing?accent:ink,choosing);
         const auto beats=String(timeSelection.getLength(),3).trimCharactersAtEnd("0").trimCharactersAtEnd(".");
         headerItem(g,{148,4,66,22},hasRange&&beats.length()<7?beats+" b":ko("구간"),hasRange?studio_ui::warning:ink,hasRange);
     }
@@ -350,10 +349,11 @@ void Arrangement::paint(Graphics& g) {
         if(dirtyArea.getX()>=labelWidth)continue;
         g.setColour(colour); g.fillRect(0,y,3,rowHeight-1);
         const float peak=jlimit(0.f,1.f,studio.audio.trackLevel(ti));
-        if(peak>0){g.setColour(peak>.95f?studio_ui::warning:ink);g.fillRect(0.f,y+rowHeight*(1-peak),3.f,rowHeight*peak);}
+        if(peak>0){g.setColour(peak>.95f?studio_ui::warning:colour.brighter(.5f));g.fillRect(0.f,y+rowHeight*(1-peak),3.f,rowHeight*peak);}
         // Playhead and peak meter updates do not need to resolve instrument
         // names, folder contents or the header controls on every frame.
-        if(!g.clipRegionIntersects({5,y,labelWidth-5,rowHeight}))continue;
+        // While the view follows playback, the last pixels before the timeline are redrawn too.
+        if(!g.clipRegionIntersects({5,y,labelWidth-12,rowHeight}))continue;
         const auto branch=folders21::collapsed(p,t.folder);
         const bool inFolder=t.folder.isNotEmpty(),collapsed=branch.isNotEmpty();
         const auto stats=folders21::summary(p,branch);
@@ -362,10 +362,8 @@ void Arrangement::paint(Graphics& g) {
         const int middle=y+rowHeight/2,right=hasAutomation?140:164;
         if(inFolder){
             const float centre=(float)(middle+(compact?0:9));
-            Path triangle;g.setColour(colour);
-            if(collapsed)triangle.addTriangle(16.f,centre-5.f,16.f,centre+5.f,23.f,centre);
-            else triangle.addTriangle(14.f,centre-3.f,24.f,centre-3.f,19.f,centre+4.f);
-            g.fillPath(triangle);
+            g.setColour(colour);
+            pixel::centred(g,collapsed?pixel::folderClosed:pixel::folderOpen,19.f,centre);
         }
         for(int i=0;i<2;++i){
             const int enabled=i?stats.soloed:stats.muted;
@@ -393,7 +391,7 @@ void Arrangement::paint(Graphics& g) {
                 if(collapsed)sound=displayFolder.containsChar('/')?sound:t.name;
             }else if(t.instrument=="gm")sound=t.midiChannel==10?"GM Drum Kit":MidiMessage::getGMInstrumentName(t.gmProgram);
             else{
-                sound=isSampleLibrary(t.instrument)?samplePatchName(t.instrument,t.samplePatch):instrumentLabel(t);
+                sound=soundLabel(t);
                 if(t.instrument=="salamander")sound=ko("Salamander · ")+sound;
             }
             text(g,sound,{36,middle+1,right-36,18},13,secondary);
@@ -402,9 +400,7 @@ void Arrangement::paint(Graphics& g) {
             g.setColour(focus?header:toggle);
             g.fillRoundedRectangle(142.f,middle-12.f,22.f,24.f,3.f);
             g.setColour(accent);
-            g.drawLine(146.f,middle+4.f,152.f,middle-5.f,1.4f);g.drawLine(152.f,middle-5.f,160.f,middle+1.f,1.4f);
-            for(auto pt:{Point<int>{146,4},Point<int>{152,-5},Point<int>{160,1}})
-                g.fillRect(pt.x-1,pt.y-1+middle,3,3);
+            pixel::centred(g,{"...##...","...##...","..#..#..","..#...#.",".#....##","##....##","##......"},153.f,(float)middle);
         }
     }
     if(gesture==Drag::reorder&&insertionRow>=0&&dragChanged) {
@@ -523,10 +519,10 @@ void Arrangement::paint(Graphics& g) {
     const int px=labelWidth+roundToInt((studio.displayedBeat()-offset)*beatWidth);
     if(px>=labelWidth&&px<getWidth()){
         g.setColour(studio_ui::warning);g.drawVerticalLine(px,0,(float)getHeight());
-        Path flag;flag.addRectangle((float)px-5,0.f,11.f,5.f);flag.addTriangle(px-5.f,5.f,px+6.f,5.f,px+.5f,10.f);
-        g.fillPath(flag);
     }
     g.restoreState();
+    // The marker may reach over the track headers, so that it is whole at the start of the song.
+    if(px>=labelWidth&&px<getWidth()){g.setColour(studio_ui::warning);pixel::marker(g,px,0,4);}
 }
 Rectangle<float> Arrangement::partRect(int ti,int ci)const{const auto&t=studio.project.tracks[(size_t)ti];if(ci>=0)return clipRect(ti,t.clips[(size_t)ci]);const auto&c=t.audioClips[(size_t)(-2-ci)];Clip m;m.start=c.start;m.length=studio.project.audioLength(c);return clipRect(ti,m);}
 void Arrangement::showBeat(double beat){
@@ -562,7 +558,7 @@ void Arrangement::repaintPlayhead(double oldBeat,double newBeat){
             if(limit>timeline.getMaximumRangeLimit())
                 timeline.setRangeLimits(0.,jmin(65536.,limit+visible),dontSendNotification);
             timeline.setCurrentRange(offset,visible,dontSendNotification);
-            repaint(labelWidth,0,getWidth()-labelWidth,getHeight()-14);
+            repaint(labelWidth-6,0,getWidth()-labelWidth+6,getHeight()-14);
             if(lane)lane->repaint(labelWidth,0,lane->getWidth()-labelWidth,lane->getHeight());
             return;
         }
@@ -657,6 +653,16 @@ void Arrangement::resetGesture(){
 void Arrangement::clearSelection(){
     resetGesture();parts.clear();timeSelection={};
     selectedHeaders.clear();headerAnchor.clear();
+}
+// After undo the same parts stay selected, as long as they can still be told apart.
+void Arrangement::keepSelection(const Project& next){
+    resetGesture();
+    const auto& now=studio.project.tracks;
+    const bool same=std::equal(now.begin(),now.end(),next.tracks.begin(),next.tracks.end(),[](const Track& a,const Track& b){
+        return a.id==b.id&&a.clips.size()==b.clips.size()&&a.audioClips.size()==b.audioClips.size();});
+    if(!same||!parts.contains(currentPart()))parts.clear();
+    std::erase_if(selectedHeaders,[&](const String& id){return std::none_of(next.tracks.begin(),next.tracks.end(),[&](auto& t){return t.id==id;});});
+    if(!selectedHeaders.contains(headerAnchor))headerAnchor.clear();
 }
 Arrangement::Part Arrangement::hit(Point<float> pos)const{
     if(pos.y<rulerHeight||pos.y>=rowsBottom())return {-1,-1};
@@ -1005,7 +1011,6 @@ void Arrangement::applyDraft(){
     }
     if(next.count(grabbed)&&grabbed.first==wanted&&!draft->duplicate)focus=grabbed;
     if(draft->resize)parts={focus};else parts=next;
-    if(studio.editorWindow&&studio.editorWindow->getName()=="Audio Editor")studio.editorWindow.reset();
     focusPart(focus);
     if(draft->resize){studio.piano.clearSelection();studio.piano.resetView();}
     studio.changed(true);
@@ -1045,6 +1050,15 @@ void Arrangement::mouseUp(const MouseEvent& e){
     resetGesture();updateHover25(hit(e.position));repaint();
 }
 void Arrangement::mouseDoubleClick(const MouseEvent&e){
+    if(e.x>=10&&e.x<labelWidth-54&&!e.mods.isPopupMenu()&&!e.mods.isAnyModifierKeyDown()&&!onHeightGrip(e.position)){
+        const int row=hit(e.position).first;
+        if(row<0||studio.busy())return;
+        const auto& t=studio.project.tracks[row];
+        const bool onLane=std::abs((e.y-rulerHeight)%rowHeight-rowHeight/2)<15&&e.x>=142&&e.x<164&&!t.automationClips.empty();
+        if((e.x<34&&t.folder.isNotEmpty())||onLane)return;
+        studio.showTrackInspector(true);
+        return;
+    }
     if(e.x<labelWidth||e.y<rulerHeight||e.y>=rowsBottom()||e.mods.isPopupMenu()||e.mods.isShiftDown())return;
     auto [ti,ci]=hit(e.position);
     if(ti<0)return;
@@ -1073,10 +1087,10 @@ void Arrangement::mouseDoubleClick(const MouseEvent&e){
 void Arrangement::deleteParts(){
     refreshSelection();
     if(parts.empty()||!editable(studio))return;
-    studio.checkpoint();studio.editorWindow.reset();
+    studio.checkpoint();
     PlaylistBatch::remove(studio.project,parts);
     for(auto& t:studio.project.tracks)patterns::validateLinks(t);
-    clearSelection();studio.selectedClip=-1;studio.selectedAudio=-1;studio.piano.clearSelection();studio.changed(true);
+    clearSelection();studio.selectedClip=-1;studio.selectedAudio=-1;studio.piano.clearSelection();studio.changed(true);studio.followEditor();
 }
 void Arrangement::duplicateParts(bool link,bool aligned){
     auto& p=studio.project;
@@ -1103,7 +1117,7 @@ void Arrangement::duplicateParts(bool link,bool aligned){
 void Arrangement::copyParts(bool cut){
     refreshSelection();if(parts.empty()||studio.busy()||(cut&&!editable(studio)))return;
     songClipboard.reset();clipboard=std::make_shared<PlaylistBatch>(studio.project,parts);
-    if(studio.track())clipboard->clipboardTrack=studio.track()->id;
+    if(studio.track()){clipboard->clipboardTrack=studio.track()->id;clipboard->clipboardRow=studio.selectedTrack;}
     if(cut)deleteParts();
     studio.showStatus(ko("파트 ")+String((int)clipboard->items.size())+ko(cut?"개 잘라냄":"개 복사됨"));
 }
@@ -1114,7 +1128,8 @@ void Arrangement::pasteParts(double at,bool overlap){
     at=jlimit(0.,65532.,at);
     draft=std::make_shared<PlaylistBatch>(*clipboard);
     draft->prepare(p,{},true);
-    const int rowDelta=studio.track()->id==clipboard->clipboardTrack?0:studio.selectedTrack-clipboard->top;
+    // The track may have moved since the copy.
+    const int rowDelta=studio.selectedTrack-(studio.track()->id==clipboard->clipboardTrack?clipboard->clipboardRow:clipboard->top);
     if(draft->place(p,at-draft->lo,rowDelta,overlap)){
         applyDraft();showBeat(at);
     }else studio.showStatus(explain(draft->problem));
@@ -1189,6 +1204,9 @@ bool Arrangement::playlistShortcut(const KeyPress& k){
         }
     }
     if(mods.isAltDown()&&k.getKeyCode()=='M'&&!mods.isCommandDown()&&!mods.isShiftDown()){togglePartMute();return true;}
+    if(!mods.isAnyModifierKeyDown()&&(code==KeyPress::deleteKey||code==KeyPress::backspaceKey)&&(!parts.empty()||studio.clip()||studio.audioClip())){
+        refreshSelection();deleteParts();return true;
+    }
     if(!mods.isCommandDown()||mods.isAltDown())return false;
     switch(k.getKeyCode()){
         case 'G':{
@@ -1218,10 +1236,7 @@ bool Arrangement::playlistShortcut(const KeyPress& k){
     return false;
 }
 bool Arrangement::keyPressed(const KeyPress& k){
-    if(playlistShortcut(k))return true;
-    if(studio.keyPressed(k))return true;
-    if(k.getKeyCode()==KeyPress::deleteKey||k.getKeyCode()==KeyPress::backspaceKey){deleteParts();return true;}
-    return false;
+    return playlistShortcut(k)||studio.keyPressed(k);
 }
 void Arrangement::mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& w){
     if(gesture!=Drag::none||(w.deltaX==0&&w.deltaY==0))return;

@@ -2,6 +2,7 @@
 // chunk from a worker as a side effect of editing notes.
 void Studio::watch25(const std::shared_ptr<AudioProcessor>& owner){
     if(!owner)return;
+    audio.keepDefaults(owner.get());
     auto& w=watches25[owner.get()];
     if(!isolate22::remote23(owner.get()))w.input=std::make_shared<PluginInput25>(owner);
     const int row=audio.ownerIndex25(owner.get());
@@ -12,6 +13,13 @@ void Studio::watch25(const std::shared_ptr<AudioProcessor>& owner){
             if(audio.effect(row,i)==owner.get()){w.slotId=t.inserts[(size_t)i].uid;break;}
     }
     w.fingerprint=w.input?w.input->serial.load():isolate22::editSerial25(owner.get());
+}
+void Studio::settleWatches(){
+    const auto now=Time::getMillisecondCounterHiRes();
+    for(auto& [proc,w]:watches25){
+        w.fingerprint=w.input?w.input->serial.load():isolate22::editSerial25(proc);
+        w.pending=false;w.ticket=w.change27=0;w.lastEdit=0;w.quietUntil=now+400.;
+    }
 }
 void Studio::pollEdits25(bool refreshCache){
     if(watches25.empty()||exporting)return;
@@ -30,6 +38,8 @@ void Studio::pollEdits25(bool refreshCache){
                                        :isolate22::editSerial25(proc);
             if(hash!=watch.fingerprint){
                 watch.fingerprint=hash;
+                // The echo of a state that undo has just loaded is not an edit.
+                if(now<watch.quietUntil){++it;continue;}
                 if(!pushed&&(watch.lastEdit==0||now-watch.lastEdit>550.||!dirty)){
                     recordUndo();pushed=true;
                 }else ++editGeneration;
@@ -115,9 +125,29 @@ void Studio::continueSave25(){
             showError(String::fromUTF8("플러그인 응답이 중단되어 저장을 취소했습니다. 기존 파일은 유지됩니다."));return;
         }
         // Once all tracks describe the same revision, update the live cache.
-        auto copy=[](Track& t,const Track& from){
+        // The history knows the same sounds under the text they had before. Update it too, or
+        // the next undo would look like a change of sound and load every plug-in again.
+        auto inHistory=[this](const Track& t,auto&& visit){
+            const bool master=&t==&project.master;
+            for(auto* list:{&history,&future})for(auto& e:*list){
+                auto put=[&](String& text,const String& before,const String& now){
+                    if(text!=before)return;
+                    e.bytes=e.bytes-jmin(e.bytes,before.getNumBytesAsUTF8())+now.getNumBytesAsUTF8();text=now;
+                };
+                if(master)visit(e.data.master,put);
+                else for(auto& old:e.data.tracks)if(old.id==t.id)visit(old,put);
+            }
+        };
+        auto copy=[&](Track& t,const Track& from){
+            if(t.pluginState!=from.pluginState)inHistory(t,[&](Track& old,auto& put){
+                if(old.instrument==t.instrument&&old.pluginXml==t.pluginXml)put(old.pluginState,t.pluginState,from.pluginState);});
             t.pluginState=from.pluginState;
-            for(size_t i=0;i<t.inserts.size()&&i<from.inserts.size();++i)t.inserts[i].state=from.inserts[i].state;
+            for(size_t i=0;i<t.inserts.size()&&i<from.inserts.size();++i){
+                auto& fx=t.inserts[i];const auto& now=from.inserts[i].state;
+                if(fx.state!=now)inHistory(t,[&](Track& old,auto& put){
+                    for(auto& a:old.inserts)if(a.uid==fx.uid&&a.xml==fx.xml)put(a.state,fx.state,now);});
+                fx.state=now;
+            }
         };
         copy(project.master,task.data.master);
         for(size_t i=0;i<project.tracks.size();++i)copy(project.tracks[i],task.data.tracks[i]);

@@ -26,10 +26,14 @@ class NativePool22 final {
             guardedProcess(*proc,signal,*midi,*error,meter);
         }
     };
+public:
+    // An instrument and up to three layers on every track.
+    static constexpr int capacity=limits21::tracks*4;
+private:
     // The callback and workers compete for individual ready strips. A delayed
     // worker cannot strand a queue of unstarted channels behind a busy one.
     struct Batch {
-        std::array<Job,limits21::tracks> jobs{};
+        std::array<Job,(size_t)capacity> jobs{};
         alignas(64) std::atomic<int> cursor{0};
         int count=0;
         void drain() noexcept {
@@ -119,7 +123,7 @@ public:
         return enqueue(job);
     }
     bool enqueue(Job job)noexcept{
-        if(!threads()||batch.count>=limits21::tracks)return false;
+        if(!threads()||batch.count>=capacity)return false;
         batch.jobs[(size_t)batch.count++]=job;
         return true;
     }

@@ -35,13 +35,14 @@ Result Studio::restoreVersion22(const File& base,const File& folder){
     recordUndo();
     piano.clearSelection();
     selectedTrack=changes.index;selectedClip=0;selectedAudio=-1;
-    applyProject(std::move(stored),true,true);
+    const auto trouble=applyProject(std::move(stored),true,true);
     if(track())select(selectedTrack,selectedClip,true);
     dirty=true;
     auto info=(item.whole()?ko("편곡 복원됨 · "):changes.appended?ko("삭제한 트랙 복원됨 · "):ko("트랙 복원됨 · "))+item.name;
     if(changes.lost)info+=ko("   ·   입력 ")+String(changes.lost)+ko("개 해제");
     if(changes.unfrozen)info+=ko("   ·   Freeze 해제");
     showStatus(info);
+    if(trouble.isNotEmpty())showError(info+"\n"+trouble);
     return Result::ok();
 }
 

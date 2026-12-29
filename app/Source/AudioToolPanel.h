@@ -1,4 +1,5 @@
 #pragma once
+#include "PixelIcons.h"
 #include "AudioTools12.h"
 #include "Editors.h"
 
@@ -116,7 +117,7 @@ private:
     bool activeDrag=false;
     History before;
     Range<double> visible{0.,1.};
-    TextButton play{ko("미리 듣기")},reset{ko("초기화")},undo{ko("되돌리기")},apply;
+    TextButton play{ko("미리 듣기")},reset{ko("초기화")},undo{ko("실행 취소")},apply;
     TextButton prev{"<"},next{">"},slice{"Slice"},toPins{ko("마커로")};
     TextButton up{ko("위로")},down{ko("아래로")},minus{"-"},plus{"+"},fit{ko("전체")};
     ToggleButton snap{"Snap"},mute{ko("원본 트랙 음소거")};
@@ -472,6 +473,9 @@ public:
         for(auto* b:{&play,&reset,&undo,&apply,&prev,&next,&slice,&toPins,&minus,&plus,&fit,&up,&down}){
             addAndMakeVisible(b);b->setWantsKeyboardFocus(false);
         }
+        for(auto* b:{&minus,&plus,&fit,&prev,&next,&up,&down})editor21::style(*b);
+        for(auto* b:{&play,&reset,&undo,&slice,&toPins})editor21::style(*b,"field");
+        editor21::style(sensitivity);editor21::style(blend);
         for(auto* t:{&snap,&mute}){addAndMakeVisible(t);t->setWantsKeyboardFocus(false);}
         for(auto* v:{&sensitivity,&blend}){
             addAndMakeVisible(v);v->setSliderStyle(Slider::LinearHorizontal);
@@ -596,7 +600,7 @@ public:
                 for(const auto& pin:pins){
                     auto x=xAt(pin.target);
                     g.drawVerticalLine(roundToInt(x),r.getY(),r.getBottom());
-                    Path p;p.addTriangle(x-7,r.getY()+2,x+7,r.getY()+2,x,r.getY()+14);g.fillPath(p);
+                    hw::pixel::marker(g,roundToInt(x),(int)r.getY()+2,4);
                 }
             }else{
                 for(int i=scroll;i<jmin((int)lanes.size(),scroll+rowCount());++i){
@@ -701,7 +705,13 @@ public:
     }
     void mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& w)override{
         if(mode==takes&&!e.mods.isCommandDown()){if(w.deltaY!=0)movePage(w.deltaY<0?1:-1);}
-        else zoom(std::exp(-1.7*w.deltaY),at(e.position.x));
+        else if(e.mods.isCommandDown()){
+            if(w.deltaY!=0&&!w.isInertial)zoom(std::exp(-1.7*w.deltaY),at(e.position.x));
+        }else{
+            const double len=visible.getLength(),amount=std::abs(w.deltaX)>std::abs(w.deltaY)?w.deltaX:w.deltaY;
+            const double start=jlimit(0.,1.-len,visible.getStart()-amount*len*.5);
+            visible={start,start+len};repaint();
+        }
     }
     bool keyPressed(const KeyPress& k)override{
         if(k.getKeyCode()==KeyPress::spaceKey){listen();return true;}

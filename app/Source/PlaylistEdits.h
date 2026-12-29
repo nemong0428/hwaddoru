@@ -30,8 +30,9 @@ struct PlaylistBatch {
     double lo=65536,hi=0;
     int top=INT_MAX;
     juce::String clipboardTrack;
+    int clipboardRow=0;
     Parts placeholders;
-    size_t notes=0, controls=0;
+    size_t notes=0, controls=0, points=0;
     bool duplicate=false, resize=false;
     double edgeDelta=0;
     Problem problem=Problem::none;
@@ -56,7 +57,7 @@ struct PlaylistBatch {
         countMidi.assign(p.tracks.size(),0);
         countAudio.assign(p.tracks.size(),0);
         occupied.clear();occupied.resize(p.tracks.size());
-        notes=controls=0;
+        notes=controls=points=0;
         for(const auto& lane:p.controlTracks)controls+=lane.controls.size();
         for(int ti=0;ti<(int)p.tracks.size();++ti){
             const auto& t=p.tracks[ti];
@@ -64,7 +65,7 @@ struct PlaylistBatch {
             for(int i=0;i<(int)t.clips.size();++i){
                 if(!duplicate&&originals.count({ti,i}))continue;
                 const auto& c=t.clips[i];
-                ++countMidi[ti];notes+=c.notes.size();controls+=c.controls.size();
+                ++countMidi[ti];notes+=c.notes.size();controls+=c.controls.size();points+=patterns::mpePoints(c);
                 intervals.emplace_back(c.start,c.start+c.length);
             }
             for(int i=0;i<(int)t.audioClips.size();++i){
@@ -84,7 +85,7 @@ struct PlaylistBatch {
             intervals.resize(write);
         }
         for(auto& item:items)if(!item.sound()){
-            notes+=item.midi.notes.size();controls+=item.midi.controls.size();
+            notes+=item.midi.notes.size();controls+=item.midi.controls.size();points+=patterns::mpePoints(item.midi);
         }
     }
     double conflict(const Item& item) const {
@@ -105,7 +106,7 @@ struct PlaylistBatch {
         problem=Problem::none;placeholders.clear();
         auto midi=countMidi,audio=countAudio;
         if(items.empty()||!std::isfinite(delta))problem=Problem::outside;
-        if(notes>limits21::events||controls>limits21::events)problem=Problem::capacity;
+        if(notes>limits21::events||controls>limits21::events||points>limits21::events)problem=Problem::capacity;
         std::vector<int> rowForTrack(p.tracks.size(),-1);
         if(visible)for(int i=0;i<(int)visible->size();++i)rowForTrack[(*visible)[i]]=i;
         for(auto& item:items){

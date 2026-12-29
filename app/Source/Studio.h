@@ -13,6 +13,7 @@
 #include <map>
 namespace hw {
 class Studio;
+namespace setup { enum class AddOn; }
 struct PlaylistBatch;
 enum class PartPick;
 class Arrangement : public juce::Component, private juce::ScrollBar::Listener {
@@ -35,6 +36,7 @@ public:
     bool playlistShortcut(const juce::KeyPress&);
     void repaintPlayhead(double oldBeat,double newBeat);
     void clearSelection();
+    void keepSelection(const Project& next);
     void clearClipboard(){clipboard.reset();songClipboard.reset();}
     juce::Range<double> selectionBeats()const{return timeSelection;}
 private:
@@ -336,6 +338,70 @@ private:
     void previewKey(int pitch,float velocity,int track=-1);
     void seekAt(float x,const juce::ModifierKeys&);
 };
+// The tool panels (EQ, Layer, Presets and so on). Each name has one window, and
+// several can be open together. The arrow gives the one that was opened last.
+// Choosing the shown entry again opens its sounds, which a plain ComboBox ignores.
+class InstrumentBox final : public juce::ComboBox {
+public:
+    std::function<void(int)> onReselect;
+    void showPopup() override {
+        if(!isEnabled())return;
+        auto menu=*getRootMenu();
+        const int shown=getSelectedId();
+        for(juce::PopupMenu::MenuItemIterator it(menu,true);it.next();)
+            if(it.getItem().itemID!=0)it.getItem().isTicked=it.getItem().itemID==shown;
+        auto& look=getLookAndFeel();
+        menu.setLookAndFeel(&look);
+        juce::Label* text=nullptr;
+        for(auto* child:getChildren())if(!text)text=dynamic_cast<juce::Label*>(child);
+        if(!text)return;
+        menu.showMenuAsync(look.getOptionsForComboBoxPopupMenu(*this,*text),
+            [safe=juce::Component::SafePointer<InstrumentBox>(this),shown](int id){
+                if(!safe)return;
+                safe->hidePopup();
+                if(!id)return;
+                if(id!=shown)safe->setSelectedId(id);
+                else if(safe->onReselect)safe->onReselect(id);
+            });
+    }
+};
+class ToolPanels {
+    std::vector<std::unique_ptr<juce::DocumentWindow>> windows;
+public:
+    juce::DocumentWindow* get()const{return windows.empty()?nullptr:windows.back().get();}
+    juce::DocumentWindow* operator->()const{return get();}
+    explicit operator bool()const{return !windows.empty();}
+    juce::DocumentWindow* find(const juce::String& name)const{
+        for(auto& w:windows)if(w->getName()==name)return w.get();
+        return nullptr;
+    }
+    juce::DocumentWindow* holding(const juce::Component* content)const{
+        for(auto& w:windows)if(content&&w->getContentComponent()==content)return w.get();
+        return nullptr;
+    }
+    void add(std::unique_ptr<juce::DocumentWindow> w){windows.push_back(std::move(w));}
+    void use(juce::DocumentWindow* window){
+        auto it=std::find_if(windows.begin(),windows.end(),[&](auto& w){return w.get()==window;});
+        if(it!=windows.end())std::rotate(it,it+1,windows.end());
+    }
+    void close(juce::DocumentWindow* window){
+        auto it=std::find_if(windows.begin(),windows.end(),[&](auto& w){return w.get()==window;});
+        if(it==windows.end())return;
+        // Take it out first. Its content may look at the list while it goes away.
+        auto old=std::move(*it);windows.erase(it);
+    }
+    void close(const juce::String& name){close(find(name));}
+    void clear(){while(!windows.empty())close(get());}
+    void clearExcept(const juce::String& name){
+        for(;;){
+            auto it=std::find_if(windows.begin(),windows.end(),[&](auto& w){return w->getName()!=name;});
+            if(it==windows.end())return;
+            close(it->get());
+        }
+    }
+    auto begin()const{return windows.begin();}
+    auto end()const{return windows.end();}
+};
 class Studio : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget, private juce::Timer {
 public:
     Studio(); ~Studio() override;
@@ -345,15 +411,18 @@ public:
     int selectedTrack=-1,selectedClip=-1,selectedAudio=-1; double snap=.25;
     Arrangement arrangement; PianoRoll piano;
     Clip* clip(); Track* track(); const Clip* clip() const;
-    void select(int track,int clip,bool keepAudioEditor=false); void checkpoint(); void changed(bool refresh=false); void refreshInspector();
+    void select(int track,int clip,bool keepAudioEditor=false); void checkpoint(); void changed(bool refresh=false,int newPiano=-1); void refreshInspector();
     RecordingOptions recordingOptions;
     void toggleTrackMute();void toggleTrackSolo();void clearTrackFlags(bool solo);
     void undo(); void redo(); void duplicateClip(); void deleteClip(); void addTrack(); void deleteTrack();
     void showStatus(const juce::String& s); void showError(const juce::String& s);Notices errors28;
     void togglePlayback(); void newProject(bool fromTemplate); void openProject(); void saveProject(bool saveAs=false);
-    void openStart25(bool startup=false); void openCleanup25();
-    void loadFile(const juce::File&); void openFromOutside(const juce::File&); void loadPlugin(); void openInstrument(); void exportAudio(); void audioSettings();
+    static constexpr int projectItem=1000; juce::PopupMenu projectItems(); void runProjectItem(int);
+    bool canUndo()const{return !history.empty();} bool canRedo()const{return !future.empty();}
+    bool openStart25(bool startup=false); void openCleanup25();
+    void loadFile(const juce::File&); void openFromOutside(const juce::File&); void loadPlugin(); void openInstrument(); void openMonginst(); void exportAudio(); void audioSettings();
     bool setSamplePatch(const juce::String& trackId, const juce::String& library, const juce::String& patch);
+    bool setInstrumentPlugin(const juce::PluginDescription&,const juce::String& trackId={});
     void requestClose(std::function<void()>);
     bool applyMainChip(const juce::String& state);
     // The windows to open again after a render. The project does not change while
@@ -374,13 +443,24 @@ public:
         // A bounce selects its new audio part. Do not show an editor of another kind.
         if(views.editor==(audioClip()?"Audio Editor":"Piano Roll"))openEditor();
     }
-    void closeFloatingEditors(){closeEditors();editorWindow.reset();mixerWindow.reset();rackWindow.reset();browserWindow.reset();settingsWindow.reset();}
-    int thumbnailRefresh=0; bool waitingForThumbnails=false; int shownStreamMisses=0;
+    void closeFloatingEditors(){closeProjectWindows();settingsWindow.clear();}
+    // The setup window holds nothing of the project, and its downloads go on.
+    void closeProjectWindows(){
+        closeEditors();editorWindow.reset();mixerWindow.reset();rackWindow.reset();browserWindow.reset();
+        settingsWindow.clearExcept(juce::String::fromUTF8("추천 설정"));
+    }
+    // Takes over what the setup window has installed, after a running export or save.
+    void applySetup28(bool retry);
+    int pluginRevision28=0;
+    bool raiseUtility(const juce::String& name);
+    juce::String renderedFile; int thumbnailRefresh=0; bool waitingForThumbnails=false; int shownStreamMisses=0;
     uint64_t revision() const {return editGeneration;}
     void setPatternMode(bool);
     bool inPatternMode() const {return patternMode;}
     void editAutomationTrack(int trackIndex);
     void openChannelRack();
+    void openDrumSampler(bool createNew=false);
+    void gridViewChanged(){++editGeneration;dirty=true;}
     void openBrowser();
     void openSampleBrowser();
     void openReference();
@@ -395,11 +475,15 @@ public:
     bool addInstrumentLayer(const Track&);
     bool isInterestedInDragSource(const juce::DragAndDropTarget::SourceDetails&) override;
     void itemDropped(const juce::DragAndDropTarget::SourceDetails&) override;
-    void openSetup();
+    void openSetup(std::set<setup::AddOn> focus={});
+    void openPluginManager();
+    void retryProjectPlugins();
+    void reportProjectErrors(const juce::String&);
+    std::unique_ptr<juce::Component> missingPlugins;
     void openAudioDiagnostics();
     void openMaintenance();
     void showCredits();
-    void openUpdates();juce::String updateLabel()const;bool offerSamples();void beginUpdates();
+    void openUpdates();juce::String updateLabel()const;void beginUpdates();
     void openPluginDiagnostics();
     void openTransferCheck();
     void openProjectSearch();
@@ -423,6 +507,10 @@ public:
     bool dispatchEditorShortcut(const juce::String&,juce::Component&,const juce::KeyPress&);
     std::unique_ptr<juce::KeyListener> editorShortcuts21;
     void showTrackInspector(bool);
+    void raiseMain();
+    bool mediaMissing();
+    void followEditor();
+    int externalViews()const;
     void toggleTrackInspector(){showTrackInspector(!inspectorView.isVisible());}
     void favoriteMenu();
     void openMidiLearn23();void pollMidiLearn23();
@@ -490,14 +578,15 @@ private:
     void openAutomation();
     void showPatterns();
     void markerMenu(double);
-    juce::TextButton songButton{"Song"},patternButton{"Pattern"},rackButton{"Channel Rack"},browserButton{"Browser"};
+    juce::TextButton songButton{"Song"},patternButton{"Pattern"},rackButton{"Step Grid"},browserButton{"Browser"};
     juce::TextButton pianoButton{"Piano Roll"},patternList{juce::String::fromUTF8("패턴 선택")};
     juce::TextButton newPattern{"+"},linkButton{juce::String::fromUTF8("연결 반복")},followButton{"Follow"};
     juce::TextButton automationButton{"Automation"};
     void openUtility(juce::String,juce::Component*,std::shared_ptr<juce::AudioPluginInstance> owner={});
     void inputValue(juce::String,juce::String,juce::String,std::function<void(juce::String)>);
     void chooseAsset(juce::String,juce::String,bool,std::function<void(juce::File)>);
-    void setInstrumentPlugin(const juce::PluginDescription&);
+
+    void loadChosenPlugin(const juce::PluginDescription&);
     void toggleMidiTake();
     void beginRender(juce::String mode, juce::Range<double> range={});
     void renderTo(juce::File,juce::String mode,juce::Range<double> range={});
@@ -527,10 +616,11 @@ private:
         std::shared_ptr<PluginInput25> input;
         juce::uint64 fingerprint=0,ticket=0,change27=0;
         juce::String trackId,slotId;
-        double lastEdit=0;
+        double lastEdit=0,quietUntil=0;
         bool pending=false;
     };
     std::map<juce::AudioProcessor*,Watch25> watches25;
+    void settleWatches();
     void watch25(const std::shared_ptr<juce::AudioProcessor>&);
     void pollEdits25(bool refreshCache=false);
     void continueSave25();
@@ -588,7 +678,8 @@ private:
     juce::Label tempoLabel,meterLabel,positionLabel,titleLabel,editorLabel,snapLabel,statusLabel,trackLabel,instrumentLabel,gainLabel,panLabel,spaceLabel,partLabel;
     juce::Slider tempo,gain,pan,space;
     juce::Viewport inspectorView; juce::Component inspectorContent;
-    juce::ComboBox meter,snapBox,instrument;
+    juce::ComboBox meter,snapBox;
+    InstrumentBox instrument;
     juce::TextEditor partLength;
     juce::TextEditor trackName;
     juce::TextButton layerButton{"Layer"},pluginButton{tr("Load VST3...")},editSound{tr("Edit instrument")},mute{tr("M")},solo{tr("S")},duplicatePart{tr("Duplicate part")};
@@ -611,11 +702,20 @@ private:
     EditState currentEdit(const std::vector<EditState>&);
     std::vector<EditState> history,future;
     bool tempoGesture=false,tempoCheckpoint=false;
+    // Stretched audio follows the tempo, and rendering it again takes time.
+    // So the engine gets the new tempo once the value has settled.
+    juce::uint32 tempoDue28=0;bool setupDue28=false,setupRetry28=false;
+    void tempoChanged28();
+    void settleTempo28();
+    void modelChanged28();
     juce::File currentFile;
     bool dirty=false,updating=false,exporting=false;
     // The transport labels run at 20 Hz. All timeline views share a single
     // position sample per frame, including the separate piano editor window.
     double lastPlayhead=-1,frameBeat=-1;
+    juce::String shownMeters;
+    int shownLevel=-1;
+    juce::String meterText();
     double displayedBeat() const {
         if(exporting)return returnPosition;
         return frameBeat>=0&&audio.isPlaying()?frameBeat:audio.position();
@@ -643,16 +743,18 @@ private:
     void pruneInstrumentViews();
     struct SampleView23 {juce::String kind;std::unique_ptr<juce::DocumentWindow> window;};
     std::map<juce::String,SampleView23> sampleViews23;
+    void showSampleView(const Track&,const juce::String& kind,const juce::String& title);
     std::map<juce::AudioPluginInstance*,std::unique_ptr<juce::DocumentWindow>> fxViews23;
     void closeTrackEditor23(const juce::String& id){instrumentViews.erase(id);sampleViews23.erase(id);}
-    std::unique_ptr<juce::DocumentWindow> settingsWindow,editorWindow,mixerWindow,rackWindow,browserWindow,helpWindow;
+    ToolPanels settingsWindow;
+    std::unique_ptr<juce::DocumentWindow> editorWindow,mixerWindow,rackWindow,browserWindow,helpWindow;
     juce::File recordingFile;
     juce::TextButton recordOptions{juce::String::fromUTF8("▾")};
 
     
     std::thread exportThread; std::atomic<bool> exportDone{false}; std::atomic<float> exportProgress{0}; juce::String exportError;
     void timerCallback() override;
-    void projectMenu(); void applyProject(Project,bool restore=true,bool keepEditor=false); void closeEditors();
+    void projectMenu(); juce::StringArray menuRecents; juce::Array<juce::File> menuBackups; juce::String applyProject(Project,bool restore=true,bool keepEditor=false,int newPiano=-1); void closeEditors();
     void saveTo(const juce::File&,std::function<void()> after={});
     void confirmDiscard(std::function<void()>); void discardReady28(std::function<void()> next);
     friend class PianoRoll;

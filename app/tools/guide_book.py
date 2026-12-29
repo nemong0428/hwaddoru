@@ -56,7 +56,11 @@ def practice(lab, output=OUT):
         if name.endswith('.hwaddoru'):
             p = json.loads(path.read_text(encoding='utf-8'))
             assert p['bpm']==lab['bpm'] and p['beatsPerBar']==2 and p['denominator']==4
-            clip = p['tracks'][0]['clips'][0]
+            # Downloadable projects use the portable built-in GM piano. The
+            # app creates its own Hikari Grand track for the interactive lab.
+            track = p['tracks'][0]
+            assert track['instrument']=='gm' and track['gmProgram']==0 and not track['pluginXml']
+            clip = track['clips'][0]
             assert clip['length']==sum(lab['lengths']) and len(p['tracks'])==1
             notes = clip['notes']
             if name.startswith('Example'):
@@ -70,11 +74,11 @@ def practice(lab, output=OUT):
         shutil.copyfile(path, directory/name)
         downloads.append(dict(label=title,filename=name,href=uri(path, 'application/octet-stream')))
     shutil.copyfile(SOURCE/'practice/Mozart-K265.mp3',directory/'Mozart-K265.mp3')
-    (directory/'읽어보기.txt').write_text('화또루  ·  작은별 여덟 마디\n\nPractice.hwaddoru를 열고 Cmd/Ctrl+Shift+S로 다른 이름으로 저장하세요. 소리가 나지 않으면 도움말 → 업데이트…에서 소리 라이브러리를 받으세요. Piano 01을 더블클릭한 뒤 ‘기본’ 도구와 Snap을 켜고 1/4을 고르세요. 한 칸보다 길게 입력되면 격자를 1/8로 바꿨다가 1/4로 돌리세요.\n작업 화면에서 F1 → 작곡 입문 → 실습 바로가기를 눌러 2단계부터 이어서 실습하세요.\nExample.hwaddoru는 비교용입니다. Mozart-K265.mid에는 음표와 박자 정보가 담겨 있습니다.\n\n'+lab['sections'][-1]['body']+'\n'+lab['source']+'\n\nMozart-K265.mp3는 화또루에서 완성 예시를 재생해 만든 미리듣기입니다.\n'+CREDIT+'\n',encoding='utf-8')
+    (directory/'읽어보기.txt').write_text('화또루  ·  작은별 여덟 마디\n\nPractice.hwaddoru를 열고 Cmd/Ctrl+Shift+S로 다른 이름으로 저장하세요. 두 실습 파일은 내장 GM 피아노를 사용합니다. Piano 01을 더블클릭한 뒤 ‘기본’ 도구와 Snap을 켜고 1/4을 고르세요. 한 칸보다 길게 입력되면 격자를 1/8로 바꿨다가 1/4로 돌리세요.\n작업 화면에서 F1 → 작곡 입문 → 실습 바로가기를 눌러 2단계부터 이어서 실습하세요.\nExample.hwaddoru는 비교용입니다. Mozart-K265.mid에는 음표와 박자 정보가 담겨 있습니다.\n\n'+lab['sections'][-1]['body']+'\n'+lab['source']+'\n\nMozart-K265.mp3는 같은 연주를 Salamander Grand Piano로 녹음한 미리듣기입니다. 앱에서 여는 실습은 Monginst의 Hikari Grand를 사용합니다.\n'+CREDIT+'\n',encoding='utf-8')
     return downloads
 
 def plain(chapters, output=OUT, *, update_source=True):
-    lines = ['화또루  ·  HWADDORU  '+VERSION+'     created by nemong','',
+    lines = ['화또루  ·  HWADDORU  '+VERSION,'',
              '메인 창에서 F1을 누르면 도움말 그림을 확대하거나 실습 프로젝트를 열 수 있습니다.',
              '처음 작곡한다면 작곡 입문 1~4장을 읽고 ‘실습 · 작은별 여덟 마디’로 이동해 보세요.',
              '메뉴 이름은 화면에 표시되는 표기를 따릅니다. Cmd/Ctrl은 Mac에서 Command, Windows에서 Ctrl입니다.',

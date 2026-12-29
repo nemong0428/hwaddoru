@@ -223,7 +223,7 @@ class Panel final : public Component {
     bool primary=false,sliding=false;
     int slot=0;
     Draft drafts[2];
-    TextButton bankA{"A"},bankB{"B"},copy{"A > B"},undo{"Undo"},redo{"Redo"},memory{"Memory"};
+    TextButton bankA{"A"},bankB{"B"},copy{"A > B"},undo{label("실행 취소")},redo{label("다시 실행")},memory{"Memory"};
     std::array<TextButton,6> tools;
     TextButton library{label("파형 보관함")};
     File waveRoot;
@@ -404,7 +404,7 @@ public:
         pattern.setVisible(initial->getBoolAttribute("PATTERN_ENABLE"));
         add(bankA,"chipA",208,6,34,28);add(bankB,"chipB",247,6,34,28);
         add(copy,"chipCopy",286,6,60,28);
-        add(undo,"chipUndo",358,6,55,28);add(redo,"chipRedo",418,6,55,28);
+        add(undo,"chipUndo",358,6,66,28);add(redo,"chipRedo",430,6,66,28);
         for(auto* bank:{&bankA,&bankB})bank->setTooltip(label("창 안에서 A와 B를 비교합니다.\n적용할 때 선택한 쪽만 저장됩니다."));
         bankA.onClick=[this]{select(0);};bankB.onClick=[this]{select(1);};
         copy.setTooltip(label("반대쪽에 현재 음색을 복사합니다.\n복사한 쪽에서 Undo로 되돌릴 수 있습니다."));

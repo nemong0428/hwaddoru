@@ -13,7 +13,7 @@ namespace {
 using namespace studio_ui;
 String ko(const char* s){return String::fromUTF8(s);}
 String valueLabel(int target,float v){
-    if(target==automation::level)return v<=.0001f?"-inf dB":String(Decibels::gainToDecibels(v),1)+" dB";
+    if(target==automation::level)return v<=.0001f?String::fromUTF8("−∞ dB"):String(Decibels::gainToDecibels(v),1)+" dB";
     if(target==automation::pan)return std::abs(v)<.005?"C":String(v<0?"L ":"R ")+String(roundToInt(std::abs(v)*100));
     if(target==automation::highPass||target==automation::cutoff)return String(roundToInt(v))+" Hz";
     if(target==automation::resonance)return String(v,2)+" Q";
@@ -672,6 +672,7 @@ public:
             if(nearby>0&&nearby+1<(int)preview.points.size()){
                 preview.points.erase(preview.points.begin()+nearby);point=nearby-1;commit(preview);
             }else if(e.y<top+rail)mute();
+            else if(nearby>=0)s.showStatus(ko("Automation 클립의 처음과 끝 점은 삭제할 수 없습니다."));
             else updateButtons();
             return;
         }
@@ -737,7 +738,13 @@ public:
         if(k.getKeyCode()==KeyPress::escapeKey){if(!finish(true))cancel();return true;}
         if(writing)return false;
         if(drag!=Drag::idle)return true;
-        if(k.getKeyCode()==KeyPress::deleteKey||k.getKeyCode()==KeyPress::backspaceKey){erase();return true;}
+        if(k.getKeyCode()==KeyPress::deleteKey||k.getKeyCode()==KeyPress::backspaceKey){
+            // A selected point goes first. The clip itself needs its two end points.
+            if(active()&&point>0&&point+1<(int)active()->points.size()){
+                auto next=*active();next.points.erase(next.points.begin()+point);point-=1;commit(next);
+            }else erase();
+            return true;
+        }
         if(k.getKeyCode()=='D'&&k.getModifiers().isCommandDown()){copyClip();return true;}
         if(k.getKeyCode()=='M'&&k.getModifiers().isAltDown()){mute();return true;}
         return false;

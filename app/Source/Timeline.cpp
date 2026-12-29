@@ -125,7 +125,7 @@ public:
         for(int t:{tempo,meter,marker})type.addItem(typeText(t),t);
         type.onChange=[this]{if(inserting)setDefaults();};
         for(auto* field:{&position,&value}){
-            field->setFont(FontOptions(16));field->setSelectAllWhenFocused(true);
+            field->setFont(FontOptions(16));field->setJustification(Justification::centredLeft);field->setIndents(4,0);field->setSelectAllWhenFocused(true);
             field->onReturnKey=[this]{edit(false);};
         }
         position.setInputRestrictions(14,"0123456789.");value.setInputRestrictions(120);
@@ -191,6 +191,7 @@ Component* makeTimeline(Studio& s){return new TimelineView(s);}
 void Studio::seekFromTimeline(double beat){audio.seek(beat);arrangement.showBeat(beat);}
 void Studio::openTimeline(){
     if(exporting||audio.midiRecording()||audio.isRecording())return;
+    if(raiseUtility(String::fromUTF8("타임라인 편집기")))return;
     openUtility(String::fromUTF8("타임라인 편집기"),makeTimeline(*this));
     settingsWindow->setResizeLimits(690,390,1600,1200);
 }

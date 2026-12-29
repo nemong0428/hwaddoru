@@ -39,6 +39,7 @@ class ColourFx {
     int switching=0, switchLength=1;
     juce::AudioBuffer<float> delay;
     int write=0, valid=0;
+    int zeros=0; // Silent frames in a row at the newest end of the delay line.
     double phase=0;
 
     static float finite(float sample) noexcept {
@@ -125,7 +126,22 @@ class ColourFx {
         delay.setSample(0,write,l);delay.setSample(1,write,r);
         if(++write==delay.getNumSamples())write=0;
         if(valid<delay.getNumSamples())++valid;
+        zeros=l==0&&r==0?juce::jmin(zeros+1,delay.getNumSamples()):0; // As written, before the mix.
         l=mix(l,a,blend);r=mix(r,b,blend);
+    }
+    // Silence in and nothing left inside. Only the chorus clock and the write position
+    // move on, one step per frame, so that the next sound meets the same modulation.
+    bool rest(const ColourSettings& t,int samples) noexcept {
+        for(const auto* v:{&low,&high,&damping,&amount,&crush,&wet,&speed,&depth})if(v->isSmoothing())return false;
+        if(tuning.isSmoothing()||crush.getCurrentValue()>0)return false;
+        const bool chorus=wet.getCurrentValue()>0;
+        if(chorus&&zeros<delay.getNumSamples())return false;
+        switching=0;current={t.bits,t.hold};
+        if(!chorus){if(valid){phase=0;write=valid=zeros=0;}return true;}
+        const double step=speed.getCurrentValue()/sampleRate;
+        for(int i=0;i<samples;++i){phase+=step;if(phase>=1.)phase-=1.;}
+        write=(write+samples)%delay.getNumSamples();
+        return true;
     }
     bool live() const noexcept {
         return low.getCurrentValue()>0 || high.getCurrentValue()>0 ||
@@ -145,7 +161,7 @@ public:
     }
     void reset() noexcept {
         fresh=true;state={};filterG=filterK=coefficient=0;
-        phase=0;write=valid=0;switching=0;
+        phase=0;write=valid=zeros=0;switching=0;
         current={};previous={};
     }
     void process(juce::AudioBuffer<float>& stereo,const ColourSettings& settings) noexcept {
@@ -162,9 +178,13 @@ public:
             current.bits=t.bits;current.count=t.hold;
             return;
         }
+        const int samples=stereo.getNumSamples();
+        const bool quiet=stereo.getMagnitude(0,0,samples)==0&&stereo.getMagnitude(1,0,samples)==0;
+        const bool still=quiet&&state[0].band==0&&state[0].low==0&&state[1].band==0&&state[1].low==0;
+        if(still&&rest(t,samples))return;
         auto* l=stereo.getWritePointer(0);
         auto* r=stereo.getWritePointer(1);
-        for(int i=0;i<stereo.getNumSamples();++i){
+        for(int i=0;i<samples;++i){
             float a=finite(l[i]),b=finite(r[i]);
             const float lp=low.getNextValue(),hp=high.getNextValue();
             const double g=tuning.getNextValue(),k=damping.getNextValue();
@@ -187,8 +207,14 @@ public:
             else {switching=0;current={t.bits,t.hold};}
             const float w=wet.getNextValue(),hz=speed.getNextValue(),ms=depth.getNextValue();
             if(w>0)chorusFrame(a,b,w,hz,ms);
-            else if(valid){phase=0;write=valid=0;}
+            else if(valid){phase=0;write=valid=zeros=0;}
             l[i]=finite(a);r[i]=finite(b);
+        }
+        // Drop the rest of a filter tail that is far below any audio.
+        if(quiet&&!still){
+            bool faint=true;
+            for(const auto& s:state)faint&=std::abs(s.band)<1.e-30&&std::abs(s.low)<1.e-30;
+            if(faint)state={};
         }
     }
 };

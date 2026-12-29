@@ -8,12 +8,13 @@ thread_local const File* testRoot=nullptr;
 Result invalid(){return Result::fail(String::fromUTF8("프로젝트에 포함된 미디어를 확인하세요."));}
 String suffix(const String& name){
     const auto ext=name.fromLastOccurrenceOf(".",false,false).toLowerCase();
-    for(auto x:{"wav","flac","aif","aiff","mp3","m4a","sf2"})if(ext==x)return "."+ext;
+    for(auto x:{"wav","flac","aif","aiff","mp3","m4a","ogg","sf2"})if(ext==x)return "."+ext;
     return {};
 }
 template<typename F> Result paths(Project& p,F visit){
     for(auto& t:p.tracks){
         for(auto& c:t.audioClips)if(auto r=visit(c.file);r.failed())return r;
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)if(auto r=visit(pad.file);r.failed())return r;
         if(t.frozenFile.isNotEmpty())if(auto r=visit(t.frozenFile);r.failed())return r;
         if(t.instrument=="gm"&&t.pluginXml.isNotEmpty())if(auto r=visit(t.pluginXml);r.failed())return r;
     }

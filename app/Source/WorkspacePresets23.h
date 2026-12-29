@@ -13,7 +13,7 @@ struct Toolbar23 {
     std::array<bool,count> visible{true,true,true,true,true,true};
     bool operator==(const Toolbar23&)const=default;
     static juce::String name(int k){
-        static const char* const names[count]={"Playlist","Piano Roll · Audio Editor","Mixer","Channel Rack","Browser","Automation"};
+        static const char* const names[count]={"Playlist","Piano Roll · Audio Editor","Mixer","Step Grid","Browser","Automation"};
         return juce::String::fromUTF8(names[k]);
     }
     juce::var encode()const{

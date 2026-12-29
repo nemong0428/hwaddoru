@@ -1,4 +1,5 @@
 #include "Appearance.h"
+#include "PixelIcons.h"
 #include <HwaddoruFonts.h>
 namespace hw {
 namespace {
@@ -11,7 +12,15 @@ juce::Typeface::Ptr boldTypeface() {
     return face;
 }
 }
+juce::Font galmuri(float height,bool bold){
+    auto face=bold?boldTypeface():regularTypeface();
+    if(face)return juce::Font(juce::FontOptions(face).withHeight(height));
+    return juce::Font(juce::FontOptions(height,bold?juce::Font::bold:juce::Font::plain));
+}
 Theme::Theme():studio_ui::LookAndFeel(regularTypeface(),boldTypeface()){}
+juce::Font Theme::getTextButtonFont(juce::TextButton&,int height){
+    return galmuri(juce::jlimit(1.f,16.f,height*.6f));
+}
 }
 
 namespace hw {
@@ -41,6 +50,43 @@ void Theme::drawButtonBackground(Graphics& g,Button& b,const Colour& c,bool over
     g.fillRoundedRectangle(r,3);
     g.setColour(b.hasKeyboardFocus(false)?studio_ui::accent:(b.getToggleState()||over)?studio_ui::accent.withAlpha(.65f):studio_ui::line.withAlpha(.62f));
     g.drawRoundedRectangle(r,3,1);
+}
+void Theme::drawComboBox(Graphics& g,int w,int h,bool,int,int,int,int,ComboBox& b){
+    const auto r=Rectangle<float>(.5f,.5f,w-1.f,h-1.f);
+    g.setColour(b.findColour(ComboBox::backgroundColourId));g.fillRoundedRectangle(r,3);
+    g.setColour(b.hasKeyboardFocus(true)?studio_ui::accent:b.findColour(ComboBox::outlineColourId));g.drawRoundedRectangle(r,3,1);
+    g.setColour(studio_ui::muted.withMultipliedAlpha(b.isEnabled()?1.f:.4f));
+    pixel::centred(g,pixel::down,w-14.f,h*.5f);
+}
+// This text names what the menu is for, so it must not look switched off.
+void Theme::drawComboBoxTextWhenNothingSelected(Graphics& g,ComboBox& box,Label& label){
+    g.setColour(box.findColour(ComboBox::textColourId).withMultipliedAlpha(box.isEnabled()?1.f:.5f));
+    g.setFont(getLabelFont(label));
+    g.drawFittedText(box.getTextWhenNothingSelected(),getLabelBorderSize(label).subtractedFrom(label.getLocalBounds()),
+                     label.getJustificationType(),1,label.getMinimumHorizontalScale());
+}
+static void lit(TextButton& b,Colour colour){
+    b.setColour(TextButton::buttonOnColourId,colour);b.setColour(TextButton::textColourOnId,studio_ui::bg);
+}
+void styleMute(TextButton& b){lit(b,studio_ui::warning);}
+void styleSolo(TextButton& b){lit(b,studio_ui::trackColour(4));}
+void Theme::drawToggleButton(Graphics& g,ToggleButton& b,bool over,bool){
+    const auto opacity=b.isEnabled()?1.f:.4f;
+    const Rectangle<int> box(2,b.getHeight()/2-7,14,14);
+    g.setColour((b.getToggleState()?studio_ui::accent:studio_ui::control).withAlpha(opacity));g.fillRect(box);
+    g.setColour((over||b.hasKeyboardFocus(false)?studio_ui::accent:studio_ui::line).withAlpha(opacity));g.drawRect(box);
+    if(b.getToggleState()){g.setColour(studio_ui::bg);pixel::draw(g,pixel::tick,3.f,(float)box.getY()+2);}
+    g.setColour(studio_ui::ink.withAlpha(opacity));g.setFont(galmuri(14.f));
+    g.drawFittedText(b.getButtonText(),b.getLocalBounds().withTrimmedLeft(24),Justification::centredLeft,1,.86f);
+}
+void Theme::drawPopupMenuItem(Graphics& g,const Rectangle<int>& area,bool separator,bool active,bool highlighted,bool ticked,
+                              bool subMenu,const String& text,const String& keys,const Drawable* icon,const Colour* colour){
+    studio_ui::LookAndFeel::drawPopupMenuItem(g,area,separator,active,highlighted,false,false,text,keys,icon,colour);
+    if(separator||(!ticked&&!subMenu))return;
+    const auto normal=colour?*colour:findColour(PopupMenu::textColourId);
+    g.setColour(highlighted&&active?findColour(PopupMenu::highlightedTextColourId):normal.withMultipliedAlpha(active?1.f:.5f));
+    if(ticked&&!icon)pixel::centred(g,pixel::tick,area.getX()+13.f,(float)area.getCentreY());
+    if(subMenu)pixel::centred(g,pixel::right,area.getRight()-11.f,(float)area.getCentreY());
 }
 // The input level in the audio settings. JUCE paints unlit blocks at half strength,
 // so a silent input looks like a full one.
@@ -78,15 +124,11 @@ void Theme::drawAlertBox(Graphics& g,AlertWindow& alert,const Rectangle<int>& ar
     const Rectangle<float> icon(22.f,26.f,40.f,40.f);
     const bool warning=type==MessageBoxIconType::WarningIcon;
     const auto tint=warning?studio_ui::warning:studio_ui::accent;
-    Path shape;
-    if(warning){
-        shape.addTriangle(icon.getCentreX(),icon.getY(),icon.getRight(),icon.getBottom()-3,icon.getX(),icon.getBottom()-3);
-        shape=shape.createPathWithRoundedCorners(4.f);
-    }else shape.addEllipse(icon);
-    g.setColour(tint.withAlpha(.22f));g.fillPath(shape);
-    g.setColour(tint);g.strokePath(shape,PathStrokeType(1.5f));
-    g.setFont(FontOptions(22.f,Font::bold));
-    g.drawText(warning?"!":type==MessageBoxIconType::InfoIcon?"i":"?",icon.translated(0.f,warning?4.f:0.f),Justification::centred,false);
+    g.setColour(tint);
+    if(warning)pixel::centred(g,{"....##....","....##....","...####...","...#..#...","..##..##..","..##..##..",".########.",".###..###.","##########","##########"},icon.getCentreX(),icon.getCentreY(),4);
+    else if(type==MessageBoxIconType::InfoIcon)
+        pixel::centred(g,{"..######..",".########.","####..####","##########","####..####","####..####","####..####","####..####",".########.","..######.."},icon.getCentreX(),icon.getCentreY(),4);
+    else pixel::centred(g,{"..######..",".##....##.","###.##.###","######.###","#####.####","####.#####","##########","####.#####",".########.","..######.."},icon.getCentreX(),icon.getCentreY(),4);
     g.setColour(alert.findColour(AlertWindow::textColourId));
     text.draw(g,{(float)bounds.getX()+80.f,30.f,(float)bounds.getWidth(),(float)(bounds.getHeight()-getAlertWindowButtonHeight()-20)});
 }
@@ -101,56 +143,35 @@ void Theme::drawButtonText(Graphics& g,TextButton& b,bool over,bool down){
     auto r=b.getLocalBounds();
     g.setColour(fg);
     auto label=[&](Rectangle<int> area) {
-        g.setFont(FontOptions(14.f));
-        g.drawText(b.getButtonText(),area.reduced(2,0),Justification::centred,true);
+        g.setFont(galmuri(14.f));
+        g.drawFittedText(b.getButtonText(),area.reduced(2,0),Justification::centred,1,.86f);
     };
     if(key=="text"||key=="nav"||key=="field"){label(r);return;}
     bool withLabel=key=="inspect"||key=="playlist"||key=="loop";
     if(withLabel)label(r.withTrimmedLeft(22));
     const float x=withLabel?14.f:r.getWidth()*.5f,y=r.getHeight()*.5f;
     g.addTransform(AffineTransform::translation(std::floor(x),std::floor(y)));
-    auto dots=[&](std::array<unsigned,8> icon){
-        for(int row=0;row<8;++row)for(int col=0;col<8;++col)
-            if(icon[(size_t)row]&(128u>>col))g.fillRect(col*2-8,row*2-8,2,2);
-    };
-    Path p;
-    auto stroke=[&]{g.strokePath(p,PathStrokeType(1.55f,PathStrokeType::curved,PathStrokeType::rounded));};
+    auto dots=[&](pixel::Rows icon){pixel::centred(g,icon,0.f,0.f);};
     if(key=="play"){
-        if(on)dots({0,102,102,102,102,102,102,0});
-        else dots({64,112,124,127,127,124,112,64});
-    }else if(key=="home")dots({0,130,142,190,190,142,130,0});
-    else if(key=="stop")dots({0,126,126,126,126,126,126,0});
-    else if(key=="record"){
-        if(on)dots({0,126,126,126,126,126,126,0});
-        else dots({60,126,255,255,255,255,126,60});
-    }else if(key=="loop"){
-        p.startNewSubPath(-7,0);p.lineTo(-7,-2);p.quadraticTo(-7,-4, -4,-4);p.lineTo(5,-4);
-        p.startNewSubPath(2,-7);p.lineTo(5,-4);p.lineTo(2,-1);
-        p.startNewSubPath(7,0);p.lineTo(7,2);p.quadraticTo(7,4,4,4);p.lineTo(-5,4);
-        p.startNewSubPath(-2,1);p.lineTo(-5,4);p.lineTo(-2,7);stroke();
-    }else if(key=="undo"||key=="redo"){
-        if(key=="redo")g.addTransform(AffineTransform::scale(-1.f,1.f));
-        dots({16,48,127,255,115,49,17,0});
-    }else if(key=="search"){
-        dots({60,66,66,66,66,60,6,3});
-    }else if(key=="save"){
-        dots({254,210,211,129,189,165,165,255});
-    }else if(key=="star"){
-        p.addStar({0,0},5,3.6f,8.f);stroke();
-    }else if(key=="inspect"){
-        g.drawRoundedRectangle(-7,-6,14,12,1.5,1.5f);g.drawLine(2,-6,2,6,1.6f);
-    }else if(key=="playlist"){
-        for(int i=0;i<3;++i){g.fillRect(-7,-6+5*i,2,2);g.fillRect(-3+3*(i%2),-6+5*i,10-3*(i%2),2);}
-    }else if(key=="settings"){
-        for(int i=0;i<3;++i){
-            auto u=(float)(i*5-5),v=i==1?3.f:-2.f;
-            g.drawLine(-7,u,7,u,1.25f);g.fillEllipse(v-2,u-2,4,4);
-        }
-    }else if(key=="more"){
-        p.startNewSubPath(-3,-2);p.lineTo(0,1);p.lineTo(3,-2);stroke();
-    }else if(key=="click"){
-        p.startNewSubPath(-6,6);p.lineTo(-2,-6);p.lineTo(1,-6);p.lineTo(5,6);p.closeSubPath();
-        p.startNewSubPath(-1,3);p.lineTo(6,-5);stroke();g.fillEllipse(3,-5,3,3);
+        if(on)dots({"........",".##..##.",".##..##.",".##..##.",".##..##.",".##..##.",".##..##.","........"});
+        else dots({".#......",".###....",".#####..",".#######",".#######",".#####..",".###....",".#......"});
+    }else if(key=="home")dots({"........","#.....#.","#...###.","#.#####.","#.#####.","#...###.","#.....#.","........"});
+    else if(key=="stop"||(key=="record"&&on))dots({"........",".######.",".######.",".######.",".######.",".######.",".######.","........"});
+    else if(key=="record")dots({"..####..",".######.","########","########","########","########",".######.","..####.."});
+    else if(key=="loop")dots({".....#..",".######.","#....#..","#.......",".......#","..#....#",".######.","..#....."});
+    else if(key=="undo")dots({"...#....","..##....",".#######","########",".###..##","..##...#","...#...#","........"});
+    else if(key=="redo")dots({"....#...","....##..","#######.","########","##..###.","#...##..","#...#...","........"});
+    else if(key=="search")dots({"..####..",".#....#.",".#....#.",".#....#.",".#....#.","..####..",".....##.","......##"});
+    else if(key=="save")dots({"#######.","##.#..#.","##.#..##","#......#","#.####.#","#.#..#.#","#.#..#.#","########"});
+    else if(key=="star")dots(pixel::starOutline);
+    else if(key=="inspect")dots({"........","########","#....###","#....###","#....###","#....###","########","........"});
+    else if(key=="playlist")dots({"........","#.####..","........","#...####","........","#.#####.","........","........"});
+    else if(key=="settings")dots({"....##..","###.##.#","....##..","........","..##....","#.##.###","..##....","........"});
+    else if(key=="more")dots(pixel::down);
+    else if(key=="click")dots({"..###..#","..#.#.#.",".#...#..",".#..#.#.",".#.#..#.","#######.","#######.","........"});
+    if(key=="save")if(const int state=b.getProperties()["state25"];state>0){
+        g.setColour(Colour(0xff302e3c));g.fillRect(3,-11,8,8);
+        g.setColour(state==2?studio_ui::accent:Colour(0xfff5b890));g.fillRect(5,-9,4,4);
     }
 }
 }

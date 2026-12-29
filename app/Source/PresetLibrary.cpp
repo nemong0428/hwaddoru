@@ -65,7 +65,8 @@ bool probeable(const Track& t){
         auto xml=parseXML(t.pluginXml);
         return xml&&desc.loadFromXml(*xml)&&(setup::bundledVial(desc)||setup::bundledMonginst(desc));
     }
-    return t.instrument=="sana"||t.instrument=="fami"||t.instrument=="gm"||isSampleLibrary(t.instrument);
+    return t.instrument=="sana"||t.instrument=="fami"||t.instrument=="gm"||isSampleLibrary(t.instrument)||
+        (t.instrument=="drumsampler"&&!t.drumPads.empty());
 }
 String describe(const Track& t, int kind) {
     StringArray labels;
@@ -133,6 +134,8 @@ void setVoice(Track& dest, const Track& src) {
     if (src.instrument=="gm" && src.midiChannel==10) dest.midiChannel=10;
     else if (dest.midiChannel==10 && (dest.instrument=="gm" || src.instrument=="gm")) dest.midiChannel=0;
     dest.instrument=src.instrument;
+    dest.drumPads=src.drumPads;
+    dest.grid=src.grid;
     dest.pluginXml=src.pluginXml;
     dest.pluginState=src.pluginState;
     dest.samplePatch=src.samplePatch;
@@ -527,7 +530,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         const auto& t=selected?*preview:*studio.track();
         const auto key=isSampleLibrary(t.instrument)?
             samplePreviewNote(t.instrument,t.samplePatch,t.sampleSwitch,sound25::velocity(96,t.velocityCurve25)):
-            t.instrument=="gm"&&t.midiChannel==10?36:60;
+            t.instrument=="drumsampler"||(t.instrument=="gm"&&t.midiChannel==10)?36:60;
         const auto result=studio.audio.audition(t,key);
         if(result.failed())tell(result.getErrorMessage(),true);
         else tell((selected?ko("선택 프리셋"):ko("현재 악기"))+ko("  ·  ")+preset::voiceName(t)+ko("  ·  기본 악기만 듣는 중"));
@@ -811,7 +814,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         const bool layers=slot<0;
         if (previous!=targetKey || !(layers?layersOnly:recallAB[slot]).isEnabled()) return;
         studio.finishAutomation();
-        studio.closeEditors();
+        studio.pollEdits25();
         studio.audio.captureStates(studio.project);
         auto candidate=studio.project;
         auto result=layers ? preset::replaceLayers(candidate,trackNumber(),*preview,current()->kind)
@@ -820,7 +823,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         const auto& before=*studio.track();
         const auto& after=candidate.tracks[(size_t)trackNumber()];
         if (before.layers==after.layers && (layers || (before.instrument==after.instrument &&
-            before.pluginXml==after.pluginXml && before.pluginState==after.pluginState && before.gmProgram==after.gmProgram &&
+            before.drumPads==after.drumPads && before.pluginXml==after.pluginXml && before.pluginState==after.pluginState && before.gmProgram==after.gmProgram &&
             before.sampleSwitch==after.sampleSwitch && before.samplePatch==after.samplePatch && before.tone==after.tone &&
             before.velocityCurve25==after.velocityCurve25 &&
             mix18::StripFx::read(before)==mix18::StripFx::read(after)))) {
@@ -839,7 +842,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         auto stored=*preview;
         if (auto r=preset::localise(stored,studio.audio.plugins);r.failed()) {tell(r.getErrorMessage(),true);return;}
         studio.finishAutomation();
-        studio.closeEditors();
+        studio.pollEdits25();
         studio.audio.captureStates(studio.project);
         auto candidate=studio.project;
         const auto kind=current()->kind;
@@ -860,6 +863,8 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         studio.checkpoint();
         studio.project=std::move(candidate);
         studio.changed(true);
+        // Only the windows of plug-ins that were replaced have to go.
+        studio.settleWatches();studio.pruneInstrumentViews();
         updateTarget(true);
         tell(ko("적용됨  ·  ")+title+ko("     Cmd/Ctrl+Z로 실행 취소"));
         studio.showStatus(notice);
@@ -917,7 +922,7 @@ public:
             &curve,&listenTrack,&listenPreset,&sameInstrument,&search,&name,&group,&summary,&save,&apply,&refresh,&change,&archive,&importTrack,&archived,&list}) addAndMakeVisible(c);
         for (auto* box : {&target,&saveKind,&sourceSlot,&filter,&category,&destinationSlot}) box->setScrollWheelEnabled(false);
         for (auto* entry : {&search,&name,&group,&summary}) {
-            entry->setFont(FontOptions(15.f));entry->setJustification(Justification::centredLeft);
+            entry->setFont(FontOptions(15.f));entry->setJustification(Justification::centredLeft);entry->setIndents(4,0);
         }
         target.addItem(ko("선택 트랙"),1);
         target.addItem("Master",2);
@@ -1010,7 +1015,7 @@ public:
         apply.onClick=[this]{load();};
         apply.setColour(TextButton::buttonColourId,accent);apply.setColour(TextButton::textColourOffId,bg);
         save.setButtonText(ko("저장"));save.onClick=[this]{saveCurrent();};
-        save.setTooltip(ko("새 프리셋으로 저장  ·  Cmd/Ctrl+S\n이름이 같아도 기존 설정을 유지합니다."));
+        save.setTooltip(ko("새 프리셋으로 저장\n이름이 같아도 기존 설정을 유지합니다."));
         list.setModel(this);
         list.setMultipleSelectionEnabled(false);
         list.setClickingTogglesRowSelection(false);
@@ -1037,7 +1042,6 @@ public:
         if(!key.getModifiers().isCommandDown()) return false;
         const int k=key.getKeyCode();
         if(k=='F'){search.grabKeyboardFocus();search.selectAll();return true;}
-        if(k=='S'){saveCurrent();return true;}
         if(k=='Z' && !dynamic_cast<TextEditor*>(Component::getCurrentlyFocusedComponent()) && idle()){
             if(key.getModifiers().isShiftDown()) studio.redo();else studio.undo();
             updateTarget(true);tell({});return true;
@@ -1100,7 +1104,7 @@ public:
         label(ko("설정 미리보기"),split+13,190,w-split-220,accent,14.f,true);
         if (current()) label(current()->title,split+13,217,w-split-27,ink,16.f,true);
         if (visible.empty()) {
-            label(library.items.empty()?ko("현재 설정을 위에서 저장하세요."):ko("조건에 맞는 프리셋이 없습니다."),24,248,split-42,keyWhite);
+            label(library.items.empty()?ko("저장된 프리셋 없음"):ko("조건에 맞는 프리셋이 없습니다."),24,248,split-42,keyWhite);
         }
         String lineText=notice;
         if(lineText.isEmpty()){
@@ -1111,7 +1115,6 @@ public:
             else if(current() && preset::usesInstrument(current()->kind) && master())lineText=ko("Master에는 Insert FX, FX Chain, EQ를 적용할 수 있습니다.");
             else if (current() && preview && current()->kind==preset::channel &&
                      (preview->instrument=="audio")!=(studio.track()->instrument=="audio")) lineText=ko("같은 종류의 트랙에만 적용할 수 있습니다.");
-            else lineText=ko("위에서 현재 설정을 저장하세요. 아래에서 고른 프리셋은 적용 후 실행 취소할 수 있습니다.");
         }
         label(lineText,14,h-35,w-28,failed?warning:keyWhite,14.f);
     }
@@ -1125,7 +1128,7 @@ bool verifyPresetLibrary09() {
     if (root.exists() || root.createDirectory().failed()) return false;
     struct Remove {File dir; ~Remove(){dir.deleteRecursively();}} cleanup{root};
     Library library(root);
-    Project p=emptyProject();
+    Project p=emptyProject("sana");
     auto& source=p.tracks.front();
     source.name="Source";source.instrument="sana";source.gain=.43f;source.folder="Source folder";source.bus=2;
     source.parametricEq.bands[1].gain=3.f;
@@ -1173,7 +1176,7 @@ bool verifyPresetLibrary09() {
     }
     {
         Track fx,restored;
-        Project test=emptyProject();
+        Project test=emptyProject("audio");
         auto& destination=test.tracks.front();destination.instrument="audio";destination.gain=.52f;
         destination.delayMix=.6f;destination.inserts={a};destination.automationClips=source.automationClips;
         File f;

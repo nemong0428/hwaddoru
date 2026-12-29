@@ -11,10 +11,13 @@
 #include "Workspace20.h"
 #include "ColourFx14.h"
 #include "Space14.h"
+#include "ReverbRest.h"
+#include "PlaylistEdits.h"
 #include "Sound25.h"
 #include "TempoDelay.h"
 #include "Recording.h"
 #include "Layers.h"
+#include "LayerEngine.h"
 #include "ChipPanel13.h"
 #include "Browser.h"
 #include "SampleBrowser.h"
@@ -23,12 +26,16 @@
 #include "FxAutomation.h"
 #include "ParametricEq.h"
 #include "SetupScan.h"
+#include "FirstRun.h"
+#include "InstrumentLabel.h"
 #include "GuidePractice.h"
 #include "Update.h"
 #include "AudioEdits.h"
 #include "Browser.h"
 #include "Patterns.h"
 #include "ChannelRack.h"
+#include "DrumSampler.h"
+#include "DrumSamplerEditor.h"
 #include "Dynamics.h"
 #include "Audio.h"
 #include "NativePool22.h"
@@ -47,9 +54,11 @@
 #include "AudioThread.h"
 #include "Resample.h"
 #include "Fami.h"
+#include "AudioSettings28.h"
 #include <iostream>
 namespace hw {
 using namespace juce;
+#include "DeviceTests28.inc"
 namespace projectsearch { bool verify(); }
 bool verifySampleReading(const juce::File&);
 bool verifyLateSamples();
@@ -69,15 +78,39 @@ bool verifyPlaylistUpgrade();
 bool verifyTimelineEdits();
 bool verifyPianoLanes();
 bool verifySessionFiles(const File&);
+#include "GridKitTests.inc"
 #include "UpgradeTests21.inc"
 #include "EngineLimits21.inc"
 bool runSelfTests(const File& dir){
     dir.createDirectory();StringArray report;int failed=0;
     auto check=[&](bool ok,const String& name){report.add((ok?"PASS  ":"FAIL  ")+name);if(!ok)++failed;};
+    if(dir.getChildFile("isolated-libraries").existsAsFile()){
+        const auto data=dir.getChildFile("data");
+        if(data.isSymbolicLink())return false;
+        setSampleTestRoot21(data);
+        // Exercise the production installer against local media only. Never
+        // contact a release server or change the current user's registration.
+        const auto plan=dir.getChildFile("install-test.txt");
+        if(plan.existsAsFile()){
+            StringArray lines;plan.readLines(lines);
+            if(lines.size()<2||!File::isAbsolutePath(lines[0]))return false;
+            update::Service local;
+            for(int i=1;i<lines.size();++i){
+                const auto id=lines[i].trim();
+                if(id.isEmpty())continue;
+                const auto result=local.installLibrary(id,File(lines[0]),false);
+                std::cout<<id<<" "<<(result.wasOk()?local.state().sampleLine:result.getErrorMessage())<<"  "
+                         <<sampleInfo21(id).patches<<" patches"<<std::endl;
+                if(result.failed())return false;
+            }
+            return true;
+        }
+    }
     // Most checks play faster than real time, and even faster than the disk.
     const std::vector<std::shared_ptr<const void>> samplesRead{assumeSamplesRead("salamander"),
         assumeSamplesRead("salamander","SalamanderGrandPianoV3Retuned.sfz"),assumeSamplesRead("vsco2","ViolinEns-KS.sfz"),
         assumeSamplesRead("vsco2","ViolinEnsSusVib.sfz")};
+    check(verifyLibraryFolders21(dir),"Independent sample roots, relinking, combined pack migration and partial damage");
     verifyUpgrade21(dir,check);
 #if __has_include("AudioTests27.inc")
 #include "AudioTests27.inc"
@@ -89,6 +122,45 @@ bool runSelfTests(const File& dir){
 #include "FilesTests27.inc"
 #endif
 #include "DataTests28.inc"
+#include "ReviewTests28.inc"
+    testAudioSettings28(dir,check);
+    {
+        Theme theme;
+        auto* oldTheme=&LookAndFeel::getDefaultLookAndFeel();
+        LookAndFeel::setDefaultLookAndFeel(&theme);
+        const ScopeGuard resetTheme{[oldTheme]{LookAndFeel::setDefaultLookAndFeel(oldTheme);}};
+        const auto profile=dir.getChildFile("start-"+Uuid().toString());
+        profile.createDirectory();
+        int action=0;
+        std::unique_ptr<Component> view(project25::makeStart(profile,[&](int n,File){action=n;}));
+        view->setLookAndFeel(&theme);
+        auto shot=[&](const String& name){
+            auto image=view->createComponentSnapshot(view->getLocalBounds());
+            FileOutputStream out(dir.getChildFile(name+".png"));
+            return out.openedOk()&&out.setPosition(0)&&out.truncate().wasOk()&&PNGImageFormat().writeImageToStream(image,out);
+        };
+        auto* list=view->findChildWithID("projectList25");
+        bool good=list&&!list->isVisible()&&shot("Start");
+        view->setSize(630,370);
+        int i=0;
+        for(auto name:{"startEmpty","startTracks","startFile","startLibrary","startPlugins","startGuide"}){
+            auto* b=dynamic_cast<Button*>(view->findChildWithID(name));
+            if(!b||!b->isVisible()||!view->getLocalBounds().contains(b->getBounds())){good=false;break;}
+            b->onClick();++i;good&=action==(i>3?i+1:i);
+        }
+        check(good&&shot("StartSmall"),"Fresh start hides empty history and exposes six working actions at minimum size");
+        const auto recent=profile.getChildFile("recent.hwaddoru");
+        const auto pins=profile.getChildFile("favorite-projects25.txt");
+        const bool prepared=writeProjectSnapshot(recent,blankProject()).wasOk()&&pins.replaceWithText(recent.getFullPathName());
+        view.reset(project25::makeStart(profile,[&](int n,File){action=n;}));
+        view->setLookAndFeel(&theme);
+        auto* history=dynamic_cast<ListBox*>(view->findChildWithID("projectList25"));
+        auto* search=dynamic_cast<TextEditor*>(view->findChildWithID("projectSearch25"));
+        for(int k=0;history&&history->getListBoxModel()->getNumRows()==0&&k<40;++k)MessageManager::getInstance()->runDispatchLoopUntil(25);
+        bool found=prepared&&history&&history->isVisible()&&history->getListBoxModel()->getNumRows()==1&&search&&search->isVisible();
+        if(found){search->setText("no-match-test",false);search->onTextChange();found=history->getListBoxModel()->getNumRows()==0;}
+        check(found,"Returning start reads pinned projects and retains working search and preview list");
+    }
 #if __has_include("CoreTests27.inc")
 #include "CoreTests27.inc"
 #endif
@@ -157,19 +229,9 @@ bool runSelfTests(const File& dir){
               "Saving and reopening a blank project keeps it empty");
     }
     auto p=starterProject(); Project restored;
-    check(p.tracks.size()==4&&p.tracks[0].instrument=="salamander"&&p.tracks[3].midiChannel==10&&
+    check(p.tracks.size()==4&&p.tracks[3].midiChannel==10&&
           std::all_of(p.tracks.begin(),p.tracks.end(),[](auto& t){return t.clips.size()==1&&t.clips.front().notes.empty();}),"The optional four-track template contains no prewritten performance");
-    {
-        const auto originalPiano=[](const Track& track){
-            return track.instrument=="salamander" && track.pluginXml.isEmpty();
-        };
-        check(p.tracks.size()==4 && originalPiano(p.tracks[0]) && p.tracks[1].instrument=="sana" &&
-              p.tracks[2].instrument=="vsco2" && p.tracks[3].instrument=="gm" && p.tracks[3].midiChannel==10,
-              "The optional template keeps the original four instruments");
-        check(originalPiano(Track{}) && originalPiano(emptyProject().tracks.front()) &&
-              originalPiano(guide::exercise(false).tracks.front()) && originalPiano(guide::exercise(true).tracks.front()),
-              "Added piano tracks and guide exercises use Salamander Grand");
-    }
+#include "DefaultPianoTests.inc"
     check(diagnostics::verify(),"Isolated VST3 checks reject failed, missing and malformed responses and distinguish silent blocks");
     check(verifyPluginReport(),"Plug-in check reports save exact bytes and never replace an existing file");
     check(verifyTextRepair(dir),"Emoji halves are joined on input and repaired in saved text");
@@ -207,7 +269,8 @@ bool runSelfTests(const File& dir){
     check(verifyLateSamples(),"Live notes wait, fade and continue instead of playing samples that have not been read");
     check(verifyAudioDiagnostics(),"Audio diagnostics reset and peak, driver limits, counters and report privacy");
     check(update::verify(),"Update versions, trusted sources, archive paths, unpacking and rollback");
-    check(setup::verifySetupScan(),"Required setup, vendor identity, incomplete sets and optional effects");
+    check(verifySetupPanel(),"Optional setup controls, consent cancellation and project-only suggestions");
+    check(setup::verifySetupScan(),"Optional setup, empty and partial caches, vendor identity and add-ons");
     {
         PluginDescription d;
         d.name="Vial";d.pluginFormatName="VST3";d.manufacturerName="Vial Audio";
@@ -229,6 +292,7 @@ bool runSelfTests(const File& dir){
     }
     #include "SoundTests14.inc"
     check(verifyMasterTools14(),"Master sample limiter, monitor matrices, bypass and offline isolation");
+    check(verifyRoomReverb(),"Track, bus and send reverbs give the same samples as juce::Reverb");
     check(verifySpace14(),"Track reverb defaults, pre-delay, width, low cut, reset and automation");
     check(verifyColour14(),"Filter, drive, crusher, stereo chorus, deterministic render and bypass");
     check(verifyChipPanel13(),"SANA Layer state, envelope, waveform blend and slot undo");
@@ -319,7 +383,10 @@ bool runSelfTests(const File& dir){
     check(verifySampleStart28(),"Playback waits briefly for samples that are still being read, also in layers");
     check(verifyDynamics(),"Linked compressor and high-pass at 44.1 and 96 kHz");
     check(verifyBrowserCatalog(),"GM and sample browser search and track assignment");
-    check(verifyRackEditing(),"Channel Rack range paste, linked clips, protected cells, meter and dense delete");
+    check(verifyGridKitProject(dir),"Step Grid and sampler state, kit migration, invalid pads and portable media");
+    check(verifyDrumSampler(),"Drum Sampler voices, trims, choke, preview, live edits and WAV export");
+    check(verifyDrumSamplerEditor(),"Drum Sampler pad assignment and kit preset round trip");
+    check(verifyRackEditing(),"Step Grid range paste, linked clips, protected cells, meter and dense delete");
     {
         Clip sample; sample.notes={{0,2,60,.7f},{1,1,67,.5f}}; edit::Selection keys{0};
         check(edit::splitNotes(sample,keys,.75)&&keys==edit::Selection{0,2}&&sample.notes[0].length==.75&&sample.notes[2].length==1.25,"Split retains both selected halves");
@@ -346,8 +413,6 @@ bool runSelfTests(const File& dir){
         int i=0; for(auto name:{"piano","bell","pad","drums"})(*old["tracks"].getArray())[i++].getDynamicObject()->setProperty("instrument",name);
         check(decode(old,back).wasOk()&&back.tracks[0].instrument=="salamander"&&back.tracks[1].gmProgram==10&&back.tracks[2].gmProgram==89&&back.tracks[3].midiChannel==10,"v4 instruments migrate to sampler and GM");
     }
-    if(samplePatches("salamander").isEmpty())p.tracks[0].instrument="gm";
-    if(samplePatches("vsco2").isEmpty())p.tracks[2].instrument="gm";
     p.tracks[1].clips[0].notes={{0,2,60,.8f}};
     check(decode(encode(p),restored).wasOk()&&JSON::toString(encode(p))==JSON::toString(encode(restored)),"Project JSON round-trip retains notes, tracks, loop and mixer");
     auto invalid=encode(p);invalid.getDynamicObject()->setProperty("version",99);const auto before=JSON::toString(encode(restored));
@@ -492,7 +557,7 @@ bool runSelfTests(const File& dir){
     engine.setPlaying(false);engine.process(block,0,256);const double stopped=engine.position();engine.process(block,0,256);
     check(engine.position()==stopped,"Stopped transport does not advance");
     {
-        auto patternsOnly=emptyProject();patternsOnly.tracks[0].instrument="gm";patternsOnly.loop=false;
+        auto patternsOnly=emptyProject("gm");patternsOnly.loop=false;
         engine.setProject(patternsOnly,true); engine.setPatternRange({2,3});engine.offline=true;
         engine.seek(0);engine.setPlaying(true);engine.process(block,0,256);
         check(engine.position()>0&&engine.position()<.1,"Offline render ignores the pattern audition range");
@@ -500,11 +565,12 @@ bool runSelfTests(const File& dir){
         auto gm=patternsOnly;gm.tracks[0].gmProgram=38;gm.tracks[0].clips.front().notes.push_back({0,.5,60,.7f});
         Project importedPatch;auto patchFile=dir.getChildFile("program.mid");
         check(writeMidi(patchFile,gm).wasOk()&&importMidi(patchFile,importedPatch).wasOk()&&
-              !importedPatch.tracks.empty()&&!importedPatch.tracks.front().clips.empty()&&
+              !importedPatch.tracks.empty()&&importedPatch.tracks.front().instrument=="gm"&&
+              importedPatch.tracks.front().pluginXml.isEmpty()&&!importedPatch.tracks.front().clips.empty()&&
               std::any_of(importedPatch.tracks.front().clips.front().controls.begin(),importedPatch.tracks.front().clips.front().controls.end(),
                           [](auto e){return e.controller==130&&e.value==38;}),"Browser GM patch travels via MIDI Program Change");
     }
-    auto previewProject=emptyProject();previewProject.tracks[0].instrument="sana";previewProject.tracks[0].space=0;
+    auto previewProject=emptyProject("sana");previewProject.tracks[0].space=0;
     engine.setProject(previewProject,true);engine.preview(0,72,.8f);float previewPeak=0;
     for(int i=0;i<400;++i){engine.process(block,0,256);if(i<30)previewPeak=jmax(previewPeak,block.getMagnitude(0,256));}
     check(previewPeak>.001f&&block.getMagnitude(0,256)<.0001f,"Stopped-transport SANA note preview sounds and then releases without a stuck note");
@@ -600,9 +666,9 @@ bool runSelfTests(const File& dir){
         check(verifyLargeAsset(),"Stereo PCM over 128 MiB streams first and last pages and releases its reader on project switch");
     }
    #if JUCE_WINDOWS
-    if(dir.getChildFile("require-samples").existsAsFile()){
+    const auto encoder=File::getSpecialLocation(File::currentExecutableFile).getSiblingFile("Encoders/lame.exe");
+    if(encoder.existsAsFile()||dir.getChildFile("require-samples").existsAsFile()){
         auto testEncoder=[&]{
-            const auto encoder=File::getSpecialLocation(File::currentExecutableFile).getSiblingFile("Encoders/lame.exe");
             const auto input=dir.getChildFile(String::fromUTF8("한글 경로 🌠.wav"));
             const auto output=input.withFileExtension(".mp3");
             if(!encoder.existsAsFile()||!fixture.copyFileTo(input))return false;
@@ -639,7 +705,7 @@ bool runSelfTests(const File& dir){
         check(test.setProject(silent).isEmpty()&&test.runtimeError().isEmpty(),"An offline muted audio part does not block export");
         c.muted=false;
         check(test.setProject(silent).isNotEmpty()&&test.runtimeError().isNotEmpty(),"Unmuting missing audio reports the offline source");
-        auto files=emptyProject();files.tracks[0].instrument="gm";files.tracks[0].clips[0].muted=true;
+        auto files=emptyProject("gm");files.tracks[0].clips[0].muted=true;
         files.tracks[0].clips[0].notes={{0,1,60,.8f}};
         auto linked=patterns::repeat(files,{{0,0}},8,true);
         files.tracks[0].clips[1].muted=false;
@@ -908,11 +974,15 @@ bool runSelfTests(const File& dir){
         };
         const auto hasBanks = !samplePatches("salamander").isEmpty() || !samplePatches("vcsl").isEmpty()
                              || !samplePatches("vsco2").isEmpty();
-        if (hasBanks || dir.getChildFile("require-samples").existsAsFile()) {
+        const bool allBanks=dir.getChildFile("require-samples").existsAsFile();
+        bool requested=allBanks;
+        for(const auto& id:libraries)requested|=dir.getChildFile("require-"+id).existsAsFile()||sampleInfo21(id).damaged;
+        if (hasBanks || requested) {
             int variants = 0;
             for (int i = 0; i < libraries.size(); ++i) {
                 const auto& id = libraries[i];
                 auto patches = samplePatches(id);
+                if(patches.isEmpty()&&!allBanks&&!dir.getChildFile("require-"+id).existsAsFile()&&!sampleInfo21(id).damaged)continue;
                 check(patches.size() == counts[i], id + " has its complete factory patch list");
                 for (const auto& patch : patches) {
                     Track t;
@@ -941,13 +1011,14 @@ bool runSelfTests(const File& dir){
                 }
             }
             std::cout << "Probed " << variants << " patch/articulation combinations.\n";
-            auto sampled = emptyProject();
+            auto sampled = emptyProject("salamander");
             auto& t = sampled.tracks.front();
             t.instrument = "salamander";
             t.samplePatch = "SalamanderGrandPianoV3.sfz";
             t.space = 0;
             AudioEngine samples;
             samples.prepare(44100, 512);
+            if(!samplePatches("salamander").isEmpty()){
             const bool loaded = samples.setProject(sampled).isEmpty();
             auto* piano = samples.processor(0);
             bool dynamics = loaded && piano;
@@ -978,6 +1049,8 @@ bool runSelfTests(const File& dir){
             t.samplePatch = "SalamanderGrandPianoV3Retuned.sfz";
             check(samples.setProject(sampled).isEmpty() && samples.processor(0) != piano &&
                   freezeSignature(sampled, t) != stamp, "Changing a factory patch replaces the processor and invalidates Freeze");
+            }
+            if(!samplePatches("vsco2").isEmpty()){
             t.instrument = "vsco2";
             t.samplePatch = "ViolinEns-KS.sfz";
             t.sampleSwitch = 39;
@@ -1008,6 +1081,8 @@ bool runSelfTests(const File& dir){
             schedule(articulationTrack, 2, 128, 1. / 48000, true, scheduled, switchKeys);
             check(switchFirst && scheduled.getNumEvents() == 3 && (*scheduled.begin()).getMessage().getNoteNumber() == 39,
                   "Keyswitches precede simultaneous notes and follow seeks past the switch");
+            }
+            for(const auto& id:libraries)if(!samplePatches(id).isEmpty()){t.instrument=id;break;}
             t.samplePatch = "../unknown.sfz";
             check(samples.setProject(sampled).isNotEmpty() && !samples.processor(0)
                   && samples.runtimeError().isNotEmpty(), "An unavailable factory patch is reported without substituting another sound");

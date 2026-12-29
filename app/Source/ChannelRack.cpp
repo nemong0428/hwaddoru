@@ -77,14 +77,17 @@ struct Hit {
     float strength = 0;
     bool offGrid = false, muted = false;
     int probability = 100;
+    bool other = false, otherOffGrid = false;
 };
 
-// Only an exact note onset belongs to a step. Nearby performance timing and
-// notes of other pitches are never quantized or erased implicitly.
-std::vector<Hit> mapSteps(const Track& track, const Bar& bar, int pitch, int preferred) {
-    std::vector<Hit> cells((size_t)bar.count);
-    // Visit only each clip's visible range instead of looking through all
-    // clips separately for each step in a large multi-bar grid.
+using Cells = std::vector<Hit>;
+using LaneBatch = std::array<Cells*, 128>;
+
+// Share the part lookup and one walk of visible clips across all on-screen
+// lanes of a track. The overview never provides indices for other pitches.
+void mapLanes(const Track& track, const Bar& bar, int preferred, const LaneBatch& lanes,
+              Cells* overview = nullptr, int focus = -1) {
+    Cells layout((size_t)bar.count);
     for (int i = 0; i < (int)track.clips.size(); ++i) {
         const auto& c=track.clips[(size_t)i];
         if(c.start>=bar.end||c.start+c.length<=bar.start)continue;
@@ -93,34 +96,56 @@ std::vector<Hit> mapSteps(const Track& track, const Bar& bar, int pitch, int pre
             const double beat=bar.beat(step);
             if(beat+tolerance>=c.start+c.length)break;
             if(beat+tolerance<c.start)continue;
-            auto& cell=cells[(size_t)step];
+            auto& cell=layout[(size_t)step];
             if(cell.part<0||i==preferred)cell.part=i;
         }
     }
+    for (auto* lane : lanes) if (lane) *lane = layout;
+    if (overview) *overview = layout;
     for (int i = 0; i < (int)track.clips.size(); ++i) {
         const auto& c = track.clips[(size_t)i];
-        if (c.start >= bar.end || c.start + c.length <= bar.start)
-            continue;
+        if (c.start >= bar.end || c.start + c.length <= bar.start) continue;
         for (int n = 0; n < (int)c.notes.size(); ++n) {
             const auto& note = c.notes[(size_t)n];
-            if (note.pitch != pitch)
-                continue;
+            if (!isPositiveAndBelow(note.pitch, 128)) continue;
+            auto* lane = lanes[(size_t)note.pitch];
+            if (!lane && !overview) continue;
             const double beat = c.start + note.start;
-            if (beat < bar.start - tolerance || beat >= bar.end - tolerance)
-                continue;
-            const int index = bar.cellAt(beat);
-            auto& cell = cells[(size_t)index];
-            if (cell.part != i || std::abs(beat - bar.beat(index)) > tolerance) {
-                cell.offGrid = true;
-                continue;
+            if (beat < bar.start - tolerance || beat >= bar.end - tolerance) continue;
+            const auto index = (size_t)bar.cellAt(beat);
+            const bool offset = std::abs(beat - bar.beat((int)index)) > tolerance;
+            auto record = [&](Hit& cell) {
+                if (cell.part != i || offset) {
+                    cell.offGrid = true;
+                    return;
+                }
+                if (cell.note >= 0) cell.offGrid = true;
+                cell.note = n;
+                cell.strength = note.velocity;
+                cell.probability = note.probability;
+                cell.muted = note.muted;
+            };
+            if (lane) record((*lane)[index]);
+            if (overview) {
+                auto& cell = (*overview)[index];
+                if (note.pitch == focus) record(cell);
+                else {
+                    cell.other = true;
+                    cell.otherOffGrid |= offset;
+                }
             }
-            if (cell.note >= 0) cell.offGrid = true;
-            cell.note = n;
-            cell.strength = note.velocity;
-            cell.probability = note.probability;
-            cell.muted = note.muted;
         }
     }
+}
+
+// Only an exact note onset belongs to a step. Nearby performance timing and
+// notes of other pitches are never quantized or erased implicitly.
+Cells mapSteps(const Track& track, const Bar& bar, int pitch, int preferred) {
+    if (!isPositiveAndBelow(pitch, 128)) return Cells((size_t)bar.count);
+    Cells cells;
+    LaneBatch lanes{};
+    lanes[(size_t)pitch] = &cells;
+    mapLanes(track, bar, preferred, lanes);
     return cells;
 }
 
@@ -146,7 +171,7 @@ int createPartInGap(Track& track, const Bar& bar, double beat) {
     return (int)track.clips.size() - 1;
 }
 
-enum class Action { none, paint, erase, accent, velocity, select };
+enum class Action { none, paint, erase, accent, velocity, select, reorder };
 
 bool writeStep(Clip& part, const Hit& hit, double beat, double step, int pitch, Action action, float velocity) {
     if (hit.note >= 0) {
@@ -185,11 +210,113 @@ String drumName(int pitch) {
     return isPositiveAndBelow(pitch - 35, (int)std::size(names)) ? String(names[pitch - 35]) : pitchName(pitch);
 }
 
+enum class Lane { collapsed, header, key };
 struct Row {
     String trackId;
     int pitch = 60;
+    Lane lane = Lane::collapsed;
+    bool editable() const { return lane != Lane::header; }
     bool operator==(const Row&) const = default;
 };
+
+bool sampler(const Track& t) { return t.instrument == "drumsampler"; }
+bool percussion(const Track& t) {
+    return drumKit(t) || (t.instrument == "vsco2" && t.samplePatch == "GM-StylePerc.sfz");
+}
+
+String gridSource(const Track& t) {
+    String id = t.instrument;
+    if (isSampleLibrary(id)) return id + ":" + t.samplePatch;
+    if (id == "vst3") return id + ":" + String::toHexString(t.pluginXml.hashCode64());
+    if (id == "gm") return id + ":" + (drumKit(t) ? String("kit") : String(t.gmProgram));
+    return id;
+}
+
+using PitchSet = std::bitset<128>;
+PitchSet playedKeys(const Track& track) {
+    PitchSet used;
+    for (const auto& clip : track.clips)
+        for (const auto& n : clip.notes)
+            if (isPositiveAndBelow(n.pitch,128)) used.set((size_t)n.pitch);
+    return used;
+}
+PitchSet playableKeys(const Track& track) {
+    PitchSet keys;
+    if (sampler(track)) {
+        for (const auto& [n,pad] : track.drumPads)
+            if (isPositiveAndBelow(n,128) && pad.file.isNotEmpty()) keys.set((size_t)n);
+        return keys;
+    }
+    if (drumKit(track)) {
+        for (int n=35; n<=81; ++n) keys.set((size_t)n);
+        return keys;
+    }
+    if (isSampleLibrary(track.instrument)) {
+        keys = sampleMappedKeys(track.instrument, track.samplePatch);
+        if (keys.any()) return keys;
+    }
+    return keys.set();
+}
+
+int firstKey(const PitchSet& keys, int fallback=60) {
+    for (int n=0; n<128; ++n) if (keys[(size_t)n]) return n;
+    return fallback;
+}
+int inputPitch(const Track& t, const PitchSet& keys) {
+    if (isPositiveAndBelow(t.grid.pitch,128)) return t.grid.pitch;
+    if (percussion(t) && keys[36]) return 36;
+    for (const auto& c:t.clips) if (!c.notes.empty()) {
+        const int n=c.notes.front().pitch;
+        if (isPositiveAndBelow(n,128) && keys[(size_t)n]) return n;
+    }
+    if (sampler(t)) return firstKey(keys,36);
+    const int preferred = isSampleLibrary(t.instrument)
+        ? samplePreviewNote(t.instrument,t.samplePatch,t.sampleSwitch) : 60;
+    return isPositiveAndBelow(preferred,128) && keys[(size_t)preferred] ? preferred : firstKey(keys);
+}
+bool expanded(const Track& t) {
+    return t.grid.expanded < 0 ? percussion(t) || sampler(t) : t.grid.expanded != 0;
+}
+// 0 all, 1 used, 2 custom. Auto GM layout keeps its familiar eight pads.
+int laneMode(const Track& t, const PitchSet& keys) {
+    if (t.grid.mode >= 0) return t.grid.mode;
+    if (percussion(t)) return 3;
+    return sampler(t) || keys.count() <= 16 ? 0 : 1;
+}
+std::vector<int> visiblePitches(const Track& t, const PitchSet& keys, int input) {
+    const int mode=laneMode(t,keys);
+    if (mode==2) return t.grid.custom;
+    std::vector<int> result;
+    PitchSet visible=mode==0 ? keys : playedKeys(t);
+    if (mode==3) {
+        for (int n:{36,38,39,42,46,45,49,51})
+            if (keys[(size_t)n]) {
+                result.push_back(n);
+                visible.reset((size_t)n);
+            }
+    }
+    // Keep the input lane available even on a blank track or immediately
+    // after erasing its last step. Never create a dummy MIDI note for it.
+    if (mode!=0 && std::find(result.begin(),result.end(),input)==result.end())
+        visible.set((size_t)input);
+    for (int n=0;n<128;++n) if (visible[(size_t)n]) result.push_back(n);
+    return result;
+}
+
+String keyLabel(const Track& t, int n, const std::map<int,String>* pluginNames=nullptr) {
+    if (auto it=t.grid.names.find(n); it!=t.grid.names.end()) return it->second;
+    if (sampler(t)) {
+        if (auto it=t.drumPads.find(n); it!=t.drumPads.end()) {
+            if (it->second.name.isNotEmpty()) return it->second.name;
+            return it->second.file.fromLastOccurrenceOf("/",false,false)
+                                  .fromLastOccurrenceOf("\\",false,false).upToLastOccurrenceOf(".",false,false);
+        }
+    }
+    if (percussion(t)) return drumName(n);
+    if (pluginNames)
+        if (auto it=pluginNames->find(n); it!=pluginNames->end()) return it->second;
+    return pitchName(n);
+}
 
 struct StepCopy {
     int width = 0;
@@ -413,31 +540,31 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             editor21::style(*button);
         editor21::style(selectButton,"nav");
         editor21::style(loop,"loop");
-        for(auto* button:{&kit,&editor,&setVel,&setProb,&muteSteps})editor21::style(*button,"field");
-        for(auto* box:{&bars,&division,&note})editor21::style(*box);
+        for(auto* button:{&kit,&newSampler,&rowSettings,&editor,&setVel,&setProb,&muteSteps})editor21::style(*button,"field");
+        for(auto* box:{&bars,&division,&note,&mode})editor21::style(*box);
         for(auto* field:{&number,&bulkVelocity,&bulkProbability})editor21::style(*field);
         editor21::style(velocity);
         for (auto* control : std::initializer_list<Component*>{&play, &previous, &number, &next, &loop,
-                &follow, &division, &bars, &kit, &editor, &note, &velocity, &vertical, &horizontal,
+                &follow, &division, &bars, &kit, &newSampler, &mode, &rowSettings, &editor, &note, &velocity, &vertical, &horizontal,
                 &selectButton, &copyButton, &pasteButton, &deleteButton})
             addAndMakeVisible(control);
-        for (auto* b : {&play, &previous, &next, &loop, &follow, &kit, &editor,
+        for (auto* b : {&play, &previous, &next, &loop, &follow, &kit, &newSampler, &rowSettings, &editor,
                         &selectButton, &copyButton, &pasteButton, &deleteButton})
             b->setWantsKeyboardFocus(false);
         bars.setComponentID("rackBars");
         bars.setTitle(ko("표시할 마디 수"));
         bars.setTooltip(ko("여러 마디를 이어서 선택하고 편집"));
         for(int n:{1,2,4,8})bars.addItem(String(n)+ko("마디"),n);
-        bars.setSelectedId(1,dontSendNotification);
+        bars.setSelectedId(studio.project.gridBars,dontSendNotification);
         bars.setScrollWheelEnabled(false);
-        bars.onChange=[this]{firstStep=0;refreshGrid();grabKeyboardFocus();};
+        bars.onChange=[this]{changeGrid();};
         for(auto* b:{&setVel,&setProb,&muteSteps,&closeSelection}){
             addChildComponent(b);
             b->setWantsKeyboardFocus(false);
         }
         for(auto* field:{&bulkVelocity,&bulkProbability}){
             addChildComponent(field);
-            field->setJustification(Justification::centred);
+            field->setJustification(Justification::centred);field->setIndents(4,0);
             field->setFont(FontOptions(14));
             field->setInputRestrictions(3,"0123456789");
             field->setSelectAllWhenFocused(true);
@@ -502,7 +629,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         previous.onClick = [this] { goToBar(barNumber - 1); };
         next.onClick = [this] { goToBar(barNumber + 1); };
         number.setInputRestrictions(7, "0123456789");
-        number.setJustification(Justification::centred);
+        number.setJustification(Justification::centred);number.setIndents(4,0);
         number.setFont(FontOptions(16));
         number.setSelectAllWhenFocused(true);
         number.onReturnKey = [this] { commitBar(); grabKeyboardFocus(); };
@@ -529,9 +656,28 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         previous.setTooltip(ko("이전 마디"));
         next.setTooltip(ko("다음 마디"));
         division.addItemList({"1/8", "1/8 T", "1/16", "1/16 T", "1/32"}, 1);
-        division.setSelectedId(3, dontSendNotification);
-        division.onChange = [this] { firstStep = 0; refreshGrid(); grabKeyboardFocus(); };
+        division.setSelectedId(studio.project.gridDivision, dontSendNotification);
+        division.setScrollWheelEnabled(false);
+        division.onChange = [this] { changeGrid(); };
         kit.onClick = [this] { addKit(); };
+        kit.setTooltip(ko("General MIDI 드럼 키트 트랙 추가"));
+        newSampler.setComponentID("gridNewSampler");
+        newSampler.setTooltip(ko("새 트랙에 Drum Sampler 추가 · 기존 키트 편집은 트랙 선택 후 F4"));
+        newSampler.onClick = [this] {
+            if (canEdit()) studio.openDrumSampler(true);
+        };
+        mode.setComponentID("gridKeyMode");
+        mode.setScrollWheelEnabled(false);
+        mode.setTooltip(ko("이 트랙에서 펼쳐 볼 건반을 고릅니다."));
+        mode.onChange=[this] {
+            if (mode.getSelectedId()>0) setMode(mode.getSelectedId()-1);
+        };
+        rowSettings.setComponentID("gridKeyOptions");
+        rowSettings.setTooltip(ko("건반 이름, 표시 목록 및 정렬 · 행 이름을 우클릭해도 열립니다."));
+        rowSettings.onClick=[this] { rowMenu(active,rowSettings.getScreenBounds()); };
+        note.setComponentID("gridInputKey");
+        note.setScrollWheelEnabled(false);
+        note.setTooltip(ko("입력 건반 선택 · 사용자 지정 목록에 없는 건반은 자동으로 추가합니다."));
         editor.onClick = [this] { openPiano(); };
         note.onChange = [this] { choosePitch(); };
         velocity.setRange(1, 127, 1);
@@ -559,29 +705,38 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     }
 
     void resized() override {
-        Rectangle<int> toolbar(12, 11, getWidth() - 24, 30);
-        auto place = [&](Component& c, int width) { c.setBounds(toolbar.removeFromLeft(width)); toolbar.removeFromLeft(5); };
-        const bool compact=getWidth()<860;
+        const bool narrow=getWidth()<810,compact=getWidth()<930;
+        const int side=narrow?6:12;
+        Rectangle<int> toolbar(side,11,getWidth()-2*side,30);
+        auto place = [&](Component& c, int width) {
+            c.setBounds(toolbar.removeFromLeft(width));
+            toolbar.removeFromLeft(narrow?3:5);
+        };
         place(play, 33);
-        toolbar.removeFromLeft(43);
-        place(previous, 25);
-        place(number, compact?54:64);
-        place(next, 25);
-        place(bars, compact?73:80);
-        place(loop, compact?104:112);
-        place(follow, compact?67:76);
-        place(division, compact?79:88);
+        if (!compact) toolbar.removeFromLeft(43);
+        place(previous,narrow?22:25);
+        place(number,narrow?42:compact?46:64);
+        place(next,narrow?22:25);
+        place(bars, compact?69:80);
+        place(loop, compact?103:112);
+        place(follow, compact?55:76);
+        place(division, compact?81:88);
         editor.setBounds(toolbar.removeFromRight(compact?81:98));
         toolbar.removeFromRight(6);
-        kit.setBounds(toolbar.removeFromRight(compact?93:102));
+        newSampler.setBounds(toolbar.removeFromRight(compact?132:148));
+        toolbar.removeFromRight(6);
+        kit.setBounds(toolbar.removeFromRight(compact?64:88));
+        kit.setButtonText(compact ? "+ GM" : "+ GM Kit");
         selectButton.setBounds(10, 50, 46, 23);
         copyButton.setBounds(61, 50, 46, 23);
         pasteButton.setBounds(112, 50, 77, 23);
         deleteButton.setBounds(194, 50, 45, 23);
         feedback.setBounds(getWidth() - 385, 49, 370, 25);
         updateScrollBars();
-        note.setBounds(12, getHeight() - 87, left - 26, 27);
-        velocity.setBounds(80, getHeight() - 47, left - 94, 26);
+        mode.setBounds(12, getHeight() - 97, left - 128, 26);
+        rowSettings.setBounds(left - 110, getHeight() - 97, 96, 26);
+        note.setBounds(12, getHeight() - 65, left - 26, 26);
+        velocity.setBounds(80, getHeight() - 33, left - 94, 26);
         const int base=getHeight()-footer;
         bulkVelocity.setBounds(89,base+7,64,26);
         bulkProbability.setBounds(89,base+39,64,26);
@@ -593,17 +748,28 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
 
     String getTooltip() override {
         const auto p=getMouseXYRelative();
-        if(p.x<75||p.x>=left||p.y<top||p.y>=top+gridHeight())return {};
+        if(p.x<0||p.y<top||p.y>=top+gridHeight())return {};
         const int i=firstRow+(p.y-top)/rowHeight;
         if(!isPositiveAndBelow(i,(int)rows.size()))return {};
         const auto& row=rows[(size_t)i];
         const int ti=indexFor(row.trackId);
         if(ti<0)return {};
         const auto& track=studio.project.tracks[(size_t)ti];
-        auto title=displayText(track.name);
-        const auto detail=drumKit(track)?drumName(row.pitch):isSampleLibrary(track.instrument)
-            ?samplePatchName(track.instrument,track.samplePatch):instrumentLabel(track);
-        return title+"    "+pitchName(row.pitch)+"\n"+detail;
+        if (p.x>=left) {
+            if (row.lane==Lane::header) return ko("모든 건반의 요약 · 아래 건반 행에서 편집하세요.");
+            if (row.lane==Lane::collapsed)
+                return pitchCaption(track,row.pitch)+ko(" 입력 · 흐린 칸은 다른 건반의 음표입니다.");
+            return {};
+        }
+        if (row.lane!=Lane::key) {
+            if (p.x<34) return expanded(track)?ko("건반 접기"):ko("건반 펼치기");
+            if (p.x<64) return ko("트랙 전체 음소거");
+            if (p.x<94) return ko("트랙 전체 솔로");
+            if (sampler(track) && p.x>=left-53) return ko("Drum Sampler 열기   F4");
+        } else if (p.x<65) return ko("끌어서 순서 변경 · 사용자 지정 목록으로 전환됩니다.");
+        return displayText(track.name)+"    "+pitchName(row.pitch)+"\n"+labelFor(track,row.pitch)
+             + ko("\n우클릭 · 건반 설정");
+
     }
 
     void paint(Graphics& g) override {
@@ -612,9 +778,9 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         g.fillRect(0, 0, getWidth(), top);
         g.fillRect(0, top, left - 4, gridHeight());
         g.fillRect(0, getHeight() - footer, getWidth(), footer);
-        draw(g, ko("마디"), {previous.getX()-35, 11, 32, 30},editor21::secondary);
+        if (getWidth()>=930) draw(g, ko("마디"), {previous.getX()-35, 11, 32, 30},editor21::secondary);
         if(selectedSteps.isEmpty())
-            draw(g, "Velocity", {13, getHeight() - 48, 68, 27});
+            draw(g, "Velocity", {13, getHeight() - 34, 68, 27});
         else {
             draw(g, "Velocity", {12,getHeight()-footer+7,74,26});
             draw(g, ko("확률 %"), {12,getHeight()-footer+39,74,26});
@@ -651,14 +817,15 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
                 draw(g,name,cell,col==playingStep ? bg : barLine ? accent : downbeat ? ink : keyWhite,Justification::centred);
             }
         }
+        preparePaintCache();
         for (int i = firstRow; i < jmin(firstRow + visibleRows(), (int)rows.size()); ++i)
             paintRow(g, i, playingStep);
         if (rows.empty()) {
-            draw(g, ko("드럼 키트를 추가하거나 MIDI 트랙을 선택하세요."),
+            draw(g, ko("Drum Sampler, GM 키트 또는 MIDI 트랙을 추가하세요."),
                  {left, top, gridWidth(), gridHeight()}, muted, Justification::centred);
         }
-        if (activeIndex() >= 0)
-            paintVelocity(g, rows[(size_t)activeIndex()], playingStep);
+        if (activeIndex() >= 0 && active.editable())
+            paintVelocity(g, active, playingStep);
     }
 
     void mouseDown(const MouseEvent& e) override {
@@ -681,12 +848,42 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         if (ti < 0) return;
         const auto& track = studio.project.tracks[(size_t)ti];
         const int ci = partForRow(ti, step);
-        selectRow(target, ti, ci);
-        if (e.x < left) {
-            if (e.x < 37) studio.toggleTrackMute();
-            else if (e.x < 68) studio.toggleTrackSolo();
-            else if (e.getNumberOfClicks() == 1) studio.audio.preview(ti, target.pitch, (float)velocity.getValue() / 127.f);
+        if (e.x<left && !graph && e.mods.isPopupMenu()) {
+            selectRow(target,ti,ci);
+            rowMenu(target,{e.getScreenX(),e.getScreenY(),1,1});
+            return;
+        }
+        if (e.x<left && !graph && target.lane!=Lane::key) {
+            if (e.x<34) { toggleLanes(ti,row); return; }
+            selectRow(target,ti,ci);
+            if (e.x<64) { studio.toggleTrackMute(); return; }
+            if (e.x<94) { studio.toggleTrackSolo(); return; }
+            if (sampler(track) && e.x>=left-53) { studio.openDrumSampler(false); return; }
+        } else {
+            selectRow(target,ti,ci);
+        }
+        if (e.x<left) {
+            if (target.lane==Lane::key && e.x<65) {
+                action=Action::reorder;
+                dragRevision=studio.revision();
+                anchorRow=row;
+                dropRow=-1;
+                follow.setToggleState(false,dontSendNotification);
+            } else if (e.getNumberOfClicks() == 1) {
+                studio.audio.preview(ti,target.pitch,(float)velocity.getValue()/127.f);
+            }
             repaint();
+            return;
+        }
+        if (sampler(track) && track.drumPads.empty() && track.clips.size()<=1
+            && (track.clips.empty() || track.clips.front().notes.empty())) {
+            studio.openDrumSampler(false);
+            return;
+        }
+        if (!target.editable()) {
+            report(track.grid.mode==2 && track.grid.custom.empty()
+                ?ko("건반 설정에서 표시할 건반을 추가하세요.")
+                :ko("요약 행입니다. 아래 건반 행에서 스텝을 편집하세요."));
             return;
         }
         if (step < 0) return;
@@ -716,11 +913,25 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     }
 
     void mouseDoubleClick(const MouseEvent& e) override {
-        if (e.x >= 68 && e.x < left && rowAt(e.y) >= 0) openPiano();
+        const int row=rowAt(e.y);
+        if (row<0 || e.x<94 || e.x>=left || e.mods.isPopupMenu()) return;
+        auto* track=studio.track();
+        if (track && sampler(*track) && rows[(size_t)row].lane!=Lane::key) {
+            if (e.x<left-53) studio.openDrumSampler(false);
+        } else openPiano();
     }
     void mouseDrag(const MouseEvent& e) override {
         if (action == Action::none || !canEdit() || studio.revision() != dragRevision) {
             resetDrag();
+            return;
+        }
+        if (action == Action::reorder) {
+            if (e.getDistanceFromDragStart()<4) return;
+            scrollSelection({left,e.y});
+            int dest=rowAt(jlimit(top,top+visibleRows()*rowHeight-1,e.y));
+            dropRow=dest>=0 && rows[(size_t)dest].lane==Lane::key
+                && rows[(size_t)dest].trackId==active.trackId ? dest : -1;
+            repaint();
             return;
         }
         if (action == Action::select) {
@@ -737,8 +948,11 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     }
     void mouseUp(const MouseEvent&) override {
         const bool select=action==Action::select;
+        const int dest=action==Action::reorder && dragRevision==studio.revision() && canEdit() ? dropRow : -1;
         resetDrag();
+        if(dest>=0 && dest!=anchorRow) moveKey(anchorRow,dest);
         if(select)showValues();
+        if (pruneUsed && selectedRows.isEmpty()) rebuild();
     }
 
     void mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& wheel) override {
@@ -755,6 +969,11 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         repaint();
     }
     bool keyPressed(const KeyPress& key) override {
+        if (key.getKeyCode()==KeyPress::F4Key && !key.getModifiers().isAnyModifierKeyDown()
+            && studio.track() && sampler(*studio.track())) {
+            studio.openInstrument();
+            return true;
+        }
         if (number.hasKeyboardFocus(true) || velocity.hasKeyboardFocus(true) ||
             dynamic_cast<TextEditor*>(Component::getCurrentlyFocusedComponent())) return false;
         const auto mods = key.getModifiers().getRawFlags();
@@ -762,7 +981,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         if (code=='A' && (mods==ModifierKeys::commandModifier ||
                           mods==(ModifierKeys::commandModifier|ModifierKeys::shiftModifier))) {
             sync();
-            if (canEdit() && action == Action::none && activeIndex() >= 0) {
+            if (canEdit() && action == Action::none && activeIndex() >= 0 && active.editable()) {
                 follow.setToggleState(false, dontSendNotification);
                 const auto all=Range<int>(0,(int)rows.size());
                 selectSteps({0,grid.count},key.getModifiers().isShiftDown()?all:Range<int>(activeIndex(),activeIndex()+1));
@@ -780,6 +999,8 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             }
             if (!mods && code=='M') { changeSelection(Bulk::mute); return true; }
         }
+        // As in the Piano Roll, without a selection the key does not silence the whole track.
+        if (!mods && code=='M') { studio.showStatus(ko("Mute할 스텝을 먼저 선택하세요.")); return true; }
         if (!mods && (code==KeyPress::deleteKey||code==KeyPress::backspaceKey)) {
             changeSelection(Bulk::erase);
             return true;
@@ -807,27 +1028,29 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     }
 
   private:
-    static constexpr int top = 76, left = 246, footer = 104, rowHeight = 36;
+    static constexpr int top = 76, left = 274, footer = 104, rowHeight = 36;
     Studio& studio;
-    TextButton play{ko("재생")}, previous{"<"}, next{">"}, loop{ko("한 마디 루프")}, follow{ko("따라가기")};
-    TextButton kit{ko("+ 드럼 키트")}, editor{ko("피아노롤")};
+    TextButton play{ko("재생")}, previous{"<"}, next{">"}, loop{ko("한 마디 루프")}, follow{"Follow"};
+    TextButton kit{"+ GM Kit"}, newSampler{"+ Drum Sampler"}, editor{"Piano Roll"}, rowSettings{ko("건반 설정")};
     TextButton selectButton{ko("선택")}, copyButton{ko("복사")}, pasteButton{ko("붙여넣기")}, deleteButton{ko("삭제")};
     Range<int> selectedSteps,selectedRows;
     StepMask pastedSteps;
     StepBlock clipboard;
     TextButton setVel{ko("적용")},setProb{ko("적용")},muteSteps{"Mute"},closeSelection{ko("선택 해제")};
     TextEditor bulkVelocity,bulkProbability;
-    int anchorRow=-1;
+    int anchorRow=-1, dropRow=-1;
+    bool pruneUsed=false;
     double lastScroll=0;
     Label feedback;
     double dismissAt = 0;
     TextEditor number;
-    ComboBox division, bars, note;
+    ComboBox division, bars, note, mode;
     Slider velocity;
     ScrollBar vertical{true}, horizontal{false};
     TrackScroll xScroll, yScroll;
     std::vector<Row> rows;
-    std::map<String, int> pitches;
+    std::map<String,int> headers;
+    std::map<String,std::map<int,String>> pluginLabels;
     std::vector<bool> visited;
     Row active, dragRow;
     int barNumber = 1, firstRow = 0, firstStep = 0, previousCursor = -1;
@@ -858,7 +1081,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         updateScrollBars();
     }
     bool inSelection(int row,int col) const {
-        if(!selectedRows.contains(row)||!selectedSteps.contains(col))return false;
+        if(!selectedRows.contains(row)||!selectedSteps.contains(col)||!rows[(size_t)row].editable())return false;
         if(pastedSteps.empty())return true;
         const auto it=pastedSteps.find(row);
         return it!=pastedSteps.end()&&it->second.contains(col);
@@ -868,7 +1091,17 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         selectButton.setToggleState(false,dontSendNotification);
         selectSteps({});
     }
-    int anchorIndex()const{return selectedRows.isEmpty()?activeIndex():selectedRows.getStart();}
+    int anchorIndex()const {
+        int i=selectedRows.isEmpty()?activeIndex():selectedRows.getStart();
+        while (i>=0 && i<(int)rows.size() && !rows[(size_t)i].editable()) ++i;
+        return i;
+    }
+    int roomForPaste(int first) const {
+        int room=0;
+        if(first>=0) for (int i=first;i<(int)rows.size() && room<(int)clipboard.rows.size();++i)
+            room+=rows[(size_t)i].editable();
+        return room;
+    }
     void selectSteps(Range<int> steps,Range<int> lanes={},StepMask inserted={}) {
         selectedSteps=steps;
         selectedRows=lanes;
@@ -877,17 +1110,18 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         for(auto* c:std::initializer_list<Component*>{&bulkVelocity,&bulkProbability,&setVel,&setProb,&muteSteps,&closeSelection})
             c->setVisible(chosen);
         note.setVisible(!chosen);velocity.setVisible(!chosen);
+        mode.setVisible(!chosen);rowSettings.setVisible(!chosen);
         updateStepButtons();
         if(action!=Action::select)showValues();
         repaint();
     }
     void updateStepButtons(){
         const int ti=indexFor(active.trackId);
-        const bool valid=ti>=0&&canEdit();
+        const bool valid=ti>=0 && canEdit() && active.editable();
         const bool selected=valid&&!selectedSteps.isEmpty();
         selectButton.setEnabled(valid);
         copyButton.setEnabled(selected);
-        pasteButton.setEnabled(valid&&clipboard.fits(grid,selectedSteps.getStart(),(int)rows.size()-anchorIndex()));
+        pasteButton.setEnabled(valid&&clipboard.fits(grid,selectedSteps.getStart(),roomForPaste(anchorIndex())));
         deleteButton.setEnabled(selected);
         for(auto* c:std::initializer_list<Component*>{&bulkVelocity,&bulkProbability,&setVel,&setProb,&muteSteps})
             c->setEnabled(selected);
@@ -901,6 +1135,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         for(int i=selectedRows.getStart();i<selectedRows.getEnd();++i){
             if(!pastedSteps.empty()&&!pastedSteps.contains(i))continue;
             const auto& row=rows[(size_t)i];
+            if (!row.editable()) continue;
             const int ti=indexFor(row.trackId);
             if(ti<0)continue;
             const auto& track=studio.project.tracks[(size_t)ti];
@@ -942,6 +1177,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         StepBlock next;
         for(int i=selectedRows.getStart();i<selectedRows.getEnd();++i){
             const auto& row=rows[(size_t)i];
+            if (!row.editable()) continue;
             const int ti=indexFor(row.trackId);
             if(ti<0)return;
             const auto it=pastedSteps.find(i);
@@ -966,11 +1202,11 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         if(stale||visibleBar!=barNumber)return;
         const bool paste=op==Bulk::paste;
         const int firstRowIndex=anchorIndex();
-        if(firstRowIndex<0||(!paste&&selectedRows.isEmpty()))return;
+        if(firstRowIndex<0 || !active.editable() || (!paste&&selectedRows.isEmpty()))return;
         const int first=selectedSteps.getStart();
         if(paste){
             if(!clipboard.count){report(ko("먼저 스텝을 복사하세요."));return;}
-            const int available=(int)rows.size()-firstRowIndex;
+            const int available=roomForPaste(firstRowIndex);
             if(!clipboard.fits(grid,first,available)){
                 if((int)clipboard.rows.size()>available)report(ko("붙여넣을 행이 부족합니다."));
                 else if(clipboard.rows.front().grid!=grid.step)report(ko("복사할 때와 격자를 맞추세요."));
@@ -980,16 +1216,24 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         }
         if(op==Bulk::mute)value=summary.count&&summary.allMuted?0:1;
         const auto span=paste?Range<int>(first,first+clipboard.rows.front().width):selectedSteps;
-        const auto lanes=paste?Range<int>(firstRowIndex,firstRowIndex+(int)clipboard.rows.size()):selectedRows;
+        auto lanes=selectedRows;
+        if (paste) {
+            int end=firstRowIndex;
+            for (int remaining=(int)clipboard.rows.size(); remaining>0; ++end)
+                if (rows[(size_t)end].editable()) --remaining;
+            lanes={firstRowIndex,end};
+        }
         // One draft per track, shared by all its drum rows. Validate every
         // row (including linked replicas) before committing any edits.
         std::map<int,Track> drafts;
         int budget=remainingNotes(),changed=0,focus=preferred(studio.selectedTrack);
         StepMask inserted;
         bool frozen=false;
+        size_t clipRow=0;
         for(int i=lanes.getStart();i<lanes.getEnd();++i){
             const auto& row=rows[(size_t)i];
-            const auto* source=paste?&clipboard.rows[(size_t)(i-firstRowIndex)]:nullptr;
+            if (!row.editable()) continue;
+            const auto* source=paste?&clipboard.rows[clipRow++]:nullptr;
             if(paste&&source->notes.empty())continue;
             const auto mask=pastedSteps.find(i);
             if(!paste&&!pastedSteps.empty()&&mask==pastedSteps.end())continue;
@@ -1019,7 +1263,6 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         for(auto& [ti,draft]:drafts)studio.project.tracks[(size_t)ti].clips=std::move(draft.clips);
         const int ti=indexFor(active.trackId);
         if(ti>=0&&ti==studio.selectedTrack){
-            if(drumKit(studio.project.tracks[(size_t)ti]))pitches[active.trackId]=active.pitch;
             selectRow(active,ti,focus);
         }
         studio.piano.clearSelection();
@@ -1031,7 +1274,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             report(String(changed)+ko("개 붙여넣음")+(changed<clipboard.count?
                    ko("   ·   건너뜀 ")+String(clipboard.count-changed)+ko("개"):String()));
         }else if(op==Bulk::erase){
-            selectSteps({});
+            rebuild();
             report(String(changed)+ko("개 삭제됨")+(frozen?ko("   ·   Freeze 제외"):String()));
         }else{
             showValues();
@@ -1083,8 +1326,11 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         return -1;
     }
     int activeIndex() const {
-        const auto it = std::find(rows.begin(), rows.end(), active);
-        return it != rows.end() ? (int)(it - rows.begin()) : -1;
+        const auto head=headers.find(active.trackId);
+        if (head==headers.end()) return -1;
+        for (int i=head->second; i<(int)rows.size() && rows[(size_t)i].trackId==active.trackId; ++i)
+            if (rows[(size_t)i]==active) return i;
+        return -1;
     }
     int preferred(int ti) const { return ti == studio.selectedTrack ? studio.selectedClip : -1; }
     int partForRow(int ti, int step = -1) const {
@@ -1098,12 +1344,33 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         return -1;
     }
 
-    std::map<std::pair<String, int>, std::vector<Hit>> hitCache;
-    const std::vector<Hit>& stepsFor(const Row& row, int ti) {
-        auto [it, inserted] = hitCache.try_emplace({row.trackId, row.pitch});
-        if (inserted)
-            it->second = mapSteps(studio.project.tracks[(size_t)ti], grid, row.pitch, preferred(ti));
-        return it->second;
+    // Only visible lanes and the focused graph own cell buffers. Expanding
+    // hundreds of tracks must not allocate a full grid for every MIDI pitch.
+    std::map<int,Cells> hitCache;
+    void preparePaintCache() {
+        const int last=jmin(firstRow+visibleRows(),(int)rows.size());
+        const int focus=activeIndex();
+        for (auto it=hitCache.begin();it!=hitCache.end();) {
+            const int i=it->first;
+            if (i!=focus && (i<firstRow || i>=last)) it=hitCache.erase(it);
+            else ++it;
+        }
+        struct Batch { LaneBatch lanes{}; Cells* overview=nullptr; int focus=-1; };
+        std::map<int,Batch> batches;
+        auto add=[&](int i) {
+            if (i<0 || hitCache.contains(i)) return;
+            const auto& row=rows[(size_t)i];
+            const int ti=indexFor(row.trackId);
+            if (ti<0) return;
+            auto& batch=batches[ti];
+            if (row.lane==Lane::key) batch.lanes[(size_t)row.pitch]=&hitCache[i];
+            else { batch.overview=&hitCache[i]; batch.focus=row.pitch; }
+        };
+        for (int i=firstRow;i<last;++i) add(i);
+        add(focus);
+        for (const auto& [ti,batch]:batches)
+            mapLanes(studio.project.tracks[(size_t)ti], grid, preferred(ti), batch.lanes,
+                     batch.overview, batch.focus);
     }
 
     void paintRow(Graphics& g, int i, int playingStep) {
@@ -1128,19 +1395,43 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
                 g.fillRoundedRectangle(bounds.toFloat(), 3);
                 draw(g, caption, bounds, on ? bg : keyWhite, Justification::centred);
             };
-            toggle(10, track.mute, "M", warning);
-            toggle(40, track.solo, "S", trackColour(4));
-            const bool kitRow = drumKit(track);
-            const String caption = kitRow ? drumName(row.pitch) : displayText(track.name);
-            draw(g, caption, {75, y + 1, 112, 18}, selected ? ink : colour.interpolatedWith(ink,.19f));
-            const String detail = track.frozenFile.isNotEmpty() ? "Freeze" : kitRow ? displayText(track.name) :
-                isSampleLibrary(track.instrument) ? samplePatchName(track.instrument, track.samplePatch) : instrumentLabel(track);
-            g.setFont(FontOptions(12));
-            g.setColour(editor21::secondary);
-            g.drawText(detail, 75, y + 18, 158, 16, Justification::centredLeft, true);
-            draw(g, pitchName(row.pitch), {190, y + 1, 45, 18}, editor21::secondary, Justification::centredRight);
+            if (row.lane!=Lane::key) {
+                g.setColour(selected?ink:colour);
+                pixel::centred(g,row.lane==Lane::header?pixel::folderOpen:pixel::folderClosed,19.f,y+18.f);
+                toggle(35,track.mute,"M",warning);
+                toggle(65,track.solo,"S",trackColour(4));
+                draw(g,displayText(track.name),{98,y+1,left-155,18},selected?ink:colour.interpolatedWith(ink,.19f));
+                if (sampler(track)) {
+                    Rectangle<int> pad(left-50,y+6,39,24);
+                    g.setColour(editor21::field);g.fillRoundedRectangle(pad.toFloat(),3);
+                    draw(g,"F4",pad,accent,Justification::centred);
+                } else draw(g,pitchName(row.pitch),{left-55,y+1,45,18},editor21::secondary,Justification::centredRight);
+                g.setFont(FontOptions(12));
+                g.setColour(editor21::secondary);
+                auto detail=soundLabel(track);
+                if (sampler(track)) {
+                    detail=track.drumPads.empty()?ko("F4 · 샘플 추가"):row.lane==Lane::collapsed
+                        ?pitchCaption(track,row.pitch):String(track.drumPads.size())+ko(" 패드");
+                } else if (row.lane==Lane::collapsed && percussion(track)) detail=labelFor(track,row.pitch);
+                if (track.frozenFile.isNotEmpty()) detail="Freeze";
+                g.drawText(detail,98,y+18,left-(sampler(track)?152:106),16,Justification::centredLeft,true);
+            } else {
+                g.setColour(colour.withAlpha(.55f));
+                g.drawVerticalLine(19,(float)y,(float)y+rowHeight);
+                g.drawHorizontalLine(y+18,19.f,32.f);
+                g.setColour(editor21::secondary);
+                pixel::centred(g,{"#.#","...","#.#","...","#.#"},48.f,y+18.f);
+                const auto label=labelFor(track,row.pitch), pitch=pitchName(row.pitch);
+                draw(g,pitch,{66,y,48,rowHeight},selected?ink:colour);
+                if(label!=pitch)
+                    draw(g,label,{114,y,left-122,rowHeight},selected?ink:editor21::secondary);
+                else {
+                    g.setFont(FontOptions(12));g.setColour(editor21::secondary);
+                    g.drawText("MIDI "+String(row.pitch),114,y,left-122,rowHeight,Justification::centredLeft,true);
+                }
+            }
         }
-        const auto& cells = stepsFor(row, ti);
+        const auto& cells=hitCache.at(i);
         for (int col = firstStep; col < firstStep + visibleSteps(); ++col) {
             const auto& hit = cells[(size_t)col];
             const auto cell=cellRect(col,y,rowHeight);
@@ -1149,7 +1440,9 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             const auto& m=grid.measure(col);
             const int beat=(int)std::floor((col-m.first)*grid.step*m.denominator/4.+tolerance);
             const auto off = beat % 2 == 0 ? editor21::field : editor21::divider.interpolatedWith(line,.24f);
-            const auto fill = hit.note < 0 ? off : off.interpolatedWith(colour, .50f + .5f * hit.strength);
+            const auto fill = hit.note < 0 ? (hit.other ? off.interpolatedWith(colour,.27f) : off)
+                                           : off.interpolatedWith(colour, .50f + .5f * hit.strength);
+            if (row.lane==Lane::header) r=r.reduced(0.f,6.f);
             g.setColour(track.mute||hit.muted ? bg.interpolatedWith(fill, .48f) : fill);
             g.fillRoundedRectangle(r, 3);
             if (hit.note >= 0) {
@@ -1168,9 +1461,13 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
                 g.setColour(ink.withAlpha(.88f));
                 g.drawLine(r.getX()+3,r.getBottom()-3,r.getRight()-3,r.getY()+3,1.4f);
             }
-            if (hit.offGrid) {
+            if (hit.other) {
+                g.setColour(hit.note>=0?keyBlack.withAlpha(.8f):colour);
+                g.fillRect(r.getX()+2,r.getY()+2,2.f,r.getHeight()-4.f);
+            }
+            if (hit.offGrid || hit.otherOffGrid) {
                 g.setColour(warning);
-                g.fillEllipse(r.getRight() - 6, r.getY() + 2, 4.f, 4.f);
+                g.fillRect(roundToInt(r.getRight())-6, roundToInt(r.getY())+2, 4, 4);
             }
             if (col == playingStep) {
                 g.setColour(ink);
@@ -1183,6 +1480,10 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
                 g.drawRoundedRectangle(r.expanded(1.5f), 3, 1.5f);
             }
         }
+        if (i==dropRow && i!=anchorRow) {
+            g.setColour(accent);
+            g.fillRect(4,y+(i>anchorRow?rowHeight-2:0),getWidth()-24,2);
+        }
     }
 
     void paintVelocity(Graphics& g, const Row& row, int playingStep) {
@@ -1190,7 +1491,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         if (ti < 0) return;
         const auto graph = graphBounds();
         const auto colour = displayTrackColour(studio.project.tracks[(size_t)ti].colour);
-        const auto& cells = stepsFor(row, ti);
+        const auto& cells = hitCache.at(activeIndex());
         if(!g.clipRegionIntersects(graph))return;
         g.setColour(editor21::inset);
         g.fillRect(graph);
@@ -1233,56 +1534,240 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         if (row >= firstRow + visibleRows()) firstRow = row - visibleRows() + 1;
         updateScrollBars();
     }
-    void selectRow(const Row& row, int ti, int ci) {
+    String labelFor(const Track& track, int n) const {
+        auto it=pluginLabels.find(track.id);
+        return keyLabel(track,n,it==pluginLabels.end()?nullptr:&it->second);
+    }
+    String pitchCaption(const Track& track,int n) const {
+        const auto pitch=pitchName(n), name=labelFor(track,n);
+        return name.isEmpty() || pitch==name ? pitch : pitch+ko(" · ")+name;
+    }
+    // Bring a whole track into view, not just its chosen key at the bottom edge.
+    void showLanes(const String& id) {
+        const auto it=headers.find(id);
+        if (it==headers.end()) return;
+        const int head=it->second, page=visibleRows(), focus=activeIndex();
+        int end=head+1;
+        while (end<(int)rows.size() && rows[(size_t)end].trackId==id) ++end;
+        if (end<=firstRow+page || focus>=head+page) return;
+        firstRow=jmin(head,end-page);
+        if (firstRow<head && end-head>=page) firstRow=head;
+        updateScrollBars();
+    }
+    void selectRow(Row row,int ti,int ci) {
         if (studio.selectedTrack != ti || studio.selectedClip != ci) {
             studio.arrangement.clearSelection();
             studio.select(ti, ci);
             hitCache.clear();
         }
-        seenTrack = ti;
-        seenPart = ci;
-        if (active != row) {
-            active = row;
+        seenTrack=ti;
+        seenPart=ci;
+        auto& t=studio.project.tracks[(size_t)ti];
+        if (row.lane==Lane::header) row=focusRow(t.id);
+        if (active!=row) {
+            const bool changeTrack=active.trackId!=row.trackId;
+            active=row;
+            if (row.editable() && row.pitch!=t.grid.pitch) {
+                t.grid.pitch=row.pitch;
+                t.grid.source=gridSource(t);
+                if (auto it=headers.find(t.id);it!=headers.end()) {
+                    rows[(size_t)it->second].pitch=row.pitch;
+                    hitCache.erase(it->second);
+                }
+            }
             selectSteps({});
-            updateNoteMenu();
+            if (changeTrack && t.instrument=="vst3" && !pluginLabels.contains(t.id)) cacheNames(t,ti);
+            if (changeTrack || note.indexOfItemId(row.pitch+1)<0) updateNoteMenu();
+            else note.setSelectedId(row.pitch+1,dontSendNotification);
         }
-        editor.setEnabled(partForRow(ti) >= 0);
+        editor.setEnabled(partForRow(ti)>=0);
         repaint();
-    }
-    void choosePitch() {
-        const int index = indexFor(active.trackId);
-        const int pitch = note.getSelectedId() - 1;
-        if (!isPositiveAndBelow(pitch, 128) || index < 0 || studio.busy()) return;
-        const String id = active.trackId;
-        pitches[id] = pitch;
-        active.pitch = pitch;
-        rebuild();
-        showRow(activeIndex());
-        selectRow(active, index, partForRow(index));
-        studio.audio.preview(index, pitch, (float)velocity.getValue() / 127.f);
     }
     void updateNoteMenu() {
         note.clear(dontSendNotification);
-        const int ti = indexFor(active.trackId);
-        note.setEnabled(ti >= 0);
+        mode.clear(dontSendNotification);
+        const int ti=indexFor(active.trackId);
+        mode.setEnabled(ti>=0);
+        rowSettings.setEnabled(ti>=0);
+        note.setEnabled(ti>=0);
         note.setTextWhenNothingSelected(ko("트랙 없음"));
-        editor.setEnabled(ti >= 0 && partForRow(ti) >= 0);
-        if (ti < 0) return;
-        const auto& track = studio.project.tracks[(size_t)ti];
-        if (drumKit(track)) {
-            note.setTitle(ko("드럼 선택"));
-            for (int n = 35; n <= 81; ++n)
-                note.addItem(pitchName(n) + ko(" · ") + drumName(n), n + 1);
-        } else {
-            note.setTitle(ko("입력 음높이"));
-            auto range = isSampleLibrary(track.instrument) ? sampleNoteRange(track.instrument, track.samplePatch)
-                                                          : Range<int>(0, 128);
-            if (range.isEmpty()) range = {0, 128};
-            for (int n = range.getStart(); n < range.getEnd(); ++n)
-                note.addItem(pitchName(n), n + 1);
+        editor.setEnabled(ti>=0 && partForRow(ti)>=0);
+        if (ti<0) return;
+        const auto& t=studio.project.tracks[(size_t)ti];
+        auto keys=playableKeys(t);
+        mode.addItemList({ko("전체 건반"),ko("사용 중인 건반"),ko("사용자 지정")},1);
+        if (percussion(t)) mode.addItem(ko("기본 드럼"),4);
+        mode.setSelectedId(laneMode(t,keys)+1,dontSendNotification);
+        note.setTitle(ko("입력 건반 선택"));
+        if (keys.none() && sampler(t)) {
+            note.setTextWhenNothingSelected(ko("F4 · 샘플을 추가하세요"));
+            note.setEnabled(false);
+            return;
         }
-        note.setSelectedId(active.pitch + 1, dontSendNotification);
+        keys.set((size_t)active.pitch);
+        for (int n=0;n<128;++n)
+            if (keys[(size_t)n]) note.addItem(pitchCaption(t,n),n+1);
+        note.setSelectedId(active.pitch+1,dontSendNotification);
     }
+
+    // UI-only changes are serialised with the project. They never rebuild
+    // the audio graph, split a clip, or insert phantom notes into a pattern.
+    void viewChanged(Track& t,bool reveal=true) {
+        t.grid.source=gridSource(t);
+        studio.gridViewChanged();
+        rebuild();
+        if (reveal) showRow(activeIndex());
+        grabKeyboardFocus();
+    }
+    void toggleLanes(int ti,int row) {
+        auto& t=studio.project.tracks[(size_t)ti];
+        const int originalOffset=row-firstRow;
+        selectRow(rows[(size_t)row],ti,partForRow(ti));
+        t.grid.expanded=expanded(t)?0:1;
+        viewChanged(t,false);
+        // Anchor the clicked header so that opening a keyboard does not
+        // unexpectedly jump the scrollbar to middle C.
+        firstRow=headers.at(t.id)-originalOffset;
+        if (t.grid.expanded && originalOffset>=visibleRows()-1) firstRow=headers.at(t.id);
+        updateScrollBars();
+    }
+    void setMode(int next) {
+        const int ti=indexFor(active.trackId);
+        if (ti<0 || !canEdit() || next<0 || next>3) { updateNoteMenu(); return; }
+        auto& t=studio.project.tracks[(size_t)ti];
+        if (laneMode(t,playableKeys(t))==next && expanded(t)) return;
+        studio.checkpoint();
+        if (next==1) {
+            const auto used=playedKeys(t);
+            if (used.any() && !used[(size_t)active.pitch]) t.grid.pitch=firstKey(used);
+        }
+        if (next==2 && t.grid.custom.empty()) t.grid.custom.push_back(active.pitch);
+        if (next==2 && std::find(t.grid.custom.begin(),t.grid.custom.end(),active.pitch)==t.grid.custom.end())
+            t.grid.pitch=t.grid.custom.front();
+        t.grid.mode=next==3?-1:next;
+        t.grid.expanded=1;
+        viewChanged(t);
+    }
+    void choosePitch() {
+        const int ti=indexFor(active.trackId);
+        const int pitch=note.getSelectedId()-1;
+        if (!isPositiveAndBelow(pitch,128) || ti<0 || !canEdit()) { updateNoteMenu(); return; }
+        auto& t=studio.project.tracks[(size_t)ti];
+        if (t.grid.mode==2 && std::find(t.grid.custom.begin(),t.grid.custom.end(),pitch)==t.grid.custom.end()) {
+            studio.checkpoint();
+            t.grid.custom.push_back(pitch);
+        }
+        t.grid.pitch=pitch;
+        if (studio.selectedTrack!=ti) studio.select(ti,partForRow(ti));
+        viewChanged(t);
+        studio.audio.preview(ti,pitch,(float)velocity.getValue()/127.f);
+    }
+    void moveKey(int from,int to) {
+        if (!isPositiveAndBelow(from,(int)rows.size()) || !isPositiveAndBelow(to,(int)rows.size())) return;
+        const auto src=rows[(size_t)from], dest=rows[(size_t)to];
+        if (src.lane!=Lane::key || src.trackId!=dest.trackId || dest.lane!=Lane::key || from==to) return;
+        const int ti=indexFor(src.trackId);
+        if (ti<0) return;
+        auto& t=studio.project.tracks[(size_t)ti];
+        const auto first=headers.at(t.id)+1;
+        std::vector<int> order;
+        for(int i=first;i<(int)rows.size() && rows[(size_t)i].trackId==t.id;++i)
+            order.push_back(rows[(size_t)i].pitch);
+        order.erase(order.begin()+(from-first));
+        order.insert(order.begin()+(to-first),src.pitch);
+        studio.checkpoint();
+        t.grid.mode=2;
+        t.grid.custom=std::move(order);
+        t.grid.pitch=src.pitch;
+        viewChanged(t);
+    }
+    void rowMenu(Row row,Rectangle<int> anchor) {
+        const int ti=indexFor(row.trackId);
+        if (ti<0 || !canEdit()) return;
+        const auto& t=studio.project.tracks[(size_t)ti];
+        const int pitch=row.pitch;
+        const bool listed=std::find(t.grid.custom.begin(),t.grid.custom.end(),pitch)!=t.grid.custom.end();
+        PopupMenu menu;
+        menu.addSectionHeader(pitchCaption(t,pitch));
+        if (sampler(t)) menu.addItem(1,ko("Drum Sampler 열기    F4"));
+        menu.addItem(2,ko("건반 이름 변경…"));
+        menu.addItem(3,ko("기본 이름으로 복원"),t.grid.names.contains(pitch));
+        menu.addSeparator();
+        menu.addItem(4,ko("사용자 지정에 추가"),!listed);
+        menu.addItem(5,ko("사용자 지정에서 제거"),listed);
+        menu.addItem(6,ko("표시된 행으로 목록 교체"),expanded(t));
+        PopupMenu keys;
+        const auto available=playableKeys(t);
+        for (int start=0;start<128;start+=12) {
+            PopupMenu octave;
+            const int end=jmin(127,start+11);
+            for (int n=start;n<=end;++n) if (available[(size_t)n]) {
+                const bool exists=std::find(t.grid.custom.begin(),t.grid.custom.end(),n)!=t.grid.custom.end();
+                octave.addItem(100+n,pitchCaption(t,n),!exists,exists);
+            }
+            if (octave.getNumItems()) keys.addSubMenu(pitchName(start)+" - "+pitchName(end),octave);
+        }
+        if (keys.getNumItems()) menu.addSubMenu(ko("다른 건반 추가"),keys);
+        const auto id=t.id, source=gridSource(t);
+        menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea(anchor).withParentComponent(nullptr),
+            [safe=Component::SafePointer<ChannelRack>(this),id,source,pitch](int actionId){
+                if (!safe || !actionId || !safe->canEdit()) return;
+                safe->sync();
+                const int index=safe->indexFor(id);
+                if (index<0 || safe->active.trackId!=id) return;
+                auto& track=safe->studio.project.tracks[(size_t)index];
+                if (gridSource(track)!=source) return;
+                if (actionId==1) {
+                    if (safe->studio.selectedTrack!=index) safe->studio.select(index,safe->partForRow(index));
+                    safe->studio.openDrumSampler(false);
+                    return;
+                }
+                if (actionId==2) { safe->renameKey(track,pitch); return; }
+                auto& state=track.grid;
+                safe->studio.checkpoint();
+                if (actionId==3) state.names.erase(pitch);
+                else {
+                    if (actionId==5) {
+                        std::erase(state.custom,pitch);
+                        if (state.pitch==pitch || state.pitch<0)
+                            state.pitch=state.custom.empty()?-1:state.custom.front();
+                    } else if (actionId==6) {
+                        state.custom=visiblePitches(track,playableKeys(track),pitch);
+                    } else {
+                        const int key=actionId>=100?actionId-100:pitch;
+                        if (std::find(state.custom.begin(),state.custom.end(),key)==state.custom.end())
+                            state.custom.push_back(key);
+                        state.pitch=key;
+                    }
+                    state.expanded=1;
+                    state.mode=2;
+                }
+                safe->viewChanged(track);
+            });
+    }
+    void renameKey(const Track& t,int pitch) {
+        const auto id=t.id,source=gridSource(t);
+        auto* prompt=new AlertWindow(ko("건반 이름 변경"),pitchName(pitch),MessageBoxIconType::NoIcon,this);
+        prompt->addTextEditor("name",labelFor(t,pitch),ko("표시 이름"));
+        prompt->getTextEditor("name")->setInputRestrictions(96);
+        prompt->addButton(ko("적용"),1,KeyPress(KeyPress::returnKey));
+        prompt->addButton(ko("취소"),0,KeyPress(KeyPress::escapeKey));
+        prompt->enterModalState(true,ModalCallbackFunction::create(
+            [safe=Component::SafePointer<ChannelRack>(this),prompt,id,source,pitch](int result) {
+                if (result!=1 || !safe || !safe->canEdit()) return;
+                const auto ti=safe->indexFor(id);
+                if (ti<0) return;
+                auto& track=safe->studio.project.tracks[(size_t)ti];
+                if (gridSource(track)!=source) return;
+                const auto name=prompt->getTextEditorContents("name").trim();
+                if (name==safe->labelFor(track,pitch)) return;
+                safe->studio.checkpoint();
+                if (name.isEmpty()) track.grid.names.erase(pitch);
+                else track.grid.names[pitch]=name;
+                safe->viewChanged(track);
+            }),true);
+    }
+
     void openPiano() {
         const int ti = indexFor(active.trackId);
         if (ti < 0 || studio.busy()) return;
@@ -1324,6 +1809,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     void resetDrag() {
         if(lastScroll!=0)beginDragAutoRepeat(0);
         lastScroll=0;
+        if (dropRow>=0) { dropRow=-1; repaint(); }
         action = Action::none;
         checkpointed = false;
         previousY = 0;
@@ -1397,6 +1883,8 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         if (edited) {
             studio.piano.clearSelection();
             studio.changed(true);
+            if (action==Action::erase && expanded(track) && laneMode(track,playableKeys(track))==1)
+                pruneUsed=true;
             hitCache.clear();
             editor.setEnabled(true);
             repaint();
@@ -1425,7 +1913,19 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         number.setText(String(barNumber), false);
         if (!studio.audio.isPlaying()) studio.audio.seek(grid.start);
     }
+    void changeGrid() {
+        if (canEdit()) {
+            studio.project.gridDivision=division.getSelectedId();
+            studio.project.gridBars=bars.getSelectedId();
+            studio.gridViewChanged();
+        }
+        firstStep=0;
+        refreshGrid();
+        grabKeyboardFocus();
+    }
     void refreshGrid() {
+        bars.setSelectedId(studio.project.gridBars,dontSendNotification);
+        division.setSelectedId(studio.project.gridDivision,dontSendNotification);
         resetDrag();
         static constexpr double durations[]{.5, 1. / 3, .25, 1. / 6, .125};
         const int visibleBars=jmax(1,bars.getSelectedId());
@@ -1441,63 +1941,92 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         selectSteps({});
     }
 
+    Row focusRow(const String& id) const {
+        auto entry=headers.find(id);
+        if(entry==headers.end()) return {};
+        const auto& head=rows[(size_t)entry->second];
+        if(head.lane!=Lane::header) return head;
+        const int first=entry->second+1;
+        for(int i=first;i<(int)rows.size() && rows[(size_t)i].trackId==id;++i)
+            if(rows[(size_t)i].pitch==head.pitch) return rows[(size_t)i];
+        if(first<(int)rows.size() && rows[(size_t)first].trackId==id) return rows[(size_t)first];
+        return head;
+    }
+    void cacheNames(const Track& track,int ti) {
+        // Query JUCE only during a UI rebuild. In particular no calls are
+        // made from the audio callback, per-cell painting or the playhead.
+        if (track.instrument!="vst3" || (!expanded(track) && ti!=studio.selectedTrack)) return;
+        const auto plugin=studio.audio.retainProcessor22(ti);
+        if(!plugin) return;
+        auto& labels=pluginLabels[track.id];
+        const auto channel=jlimit(1,16,track.midiChannel);
+        for(int n=0;n<128;++n)
+            if(auto name=plugin->getNameForMidiNoteNumber(n,channel);name && name->isNotEmpty())
+                labels[n]=name->substring(0,96);
+    }
     void rebuild() {
-        const auto& tracks = studio.project.tracks;
-        rows.clear();trackIndices.clear();
-        for (const auto& track : tracks) {
-            trackIndices.emplace(track.id,(int)(&track-tracks.data()));
-            if (track.instrument == "audio") continue;
-            if (drumKit(track)) {
-                static constexpr int kitNotes[] = {36, 38, 39, 42, 46, 45, 49, 51};
-                for (int pitch : kitNotes) rows.push_back({track.id, pitch});
-                std::set<int> additional;
-                if (pitches.count(track.id)) additional.insert(pitches[track.id]);
-                for (const auto& c : track.clips)
-                    for (const auto& n : c.notes)
-                        if (n.pitch >= 35 && n.pitch <= 81) additional.insert(n.pitch);
-                for (int pitch : additional)
-                    if (pitch >= 35 && pitch <= 81 && std::find(std::begin(kitNotes), std::end(kitNotes), pitch) == std::end(kitNotes))
-                        rows.push_back({track.id, pitch});
-            } else {
-                auto range = isSampleLibrary(track.instrument) ? sampleNoteRange(track.instrument, track.samplePatch)
-                                                              : Range<int>(0, 128);
-                auto entry = pitches.find(track.id);
-                int pitch = entry != pitches.end() ? entry->second : -1;
-                if (pitch < 0 || (!range.isEmpty() && !range.contains(pitch))) {
-                    pitch = isSampleLibrary(track.instrument) ? samplePreviewNote(track.instrument, track.samplePatch, track.sampleSwitch)
-                                                             : 60;
-                    if (!track.clips.empty() && !track.clips.front().notes.empty()) {
-                        const int first = track.clips.front().notes.front().pitch;
-                        if (range.contains(first)) pitch = first;
-                    }
-                }
-                pitches[track.id] = pitch;
-                rows.push_back({track.id, pitch});
-            }
+        auto& tracks=studio.project.tracks;
+        pruneUsed=false;
+        const auto laneCount=[this](const String& id) {
+            return std::count_if(rows.begin(),rows.end(),[&](const Row& r){return r.trackId==id;});
+        };
+        const auto shown=laneCount(active.trackId);
+        rows.clear(); headers.clear(); trackIndices.clear(); pluginLabels.clear();
+        for (auto& track:tracks) {
+            const auto ti=(int)(&track-tracks.data());
+            trackIndices.emplace(track.id,ti);
+            if (track.instrument=="audio") continue;
+            if (track.grid.source.isNotEmpty() && track.grid.source!=gridSource(track))
+                track.grid={};
+            const auto keys=playableKeys(track);
+            int pitch=inputPitch(track,keys);
+            if (!keys[(size_t)pitch] && keys.any() && laneMode(track,keys)==0)
+                pitch=firstKey(keys);
+            if (track.grid.mode==2 && !track.grid.custom.empty() &&
+                std::find(track.grid.custom.begin(),track.grid.custom.end(),pitch)==track.grid.custom.end())
+                pitch=track.grid.custom.front();
+            const bool open=expanded(track);
+            headers.emplace(track.id,(int)rows.size());
+            rows.push_back({track.id,pitch,open?Lane::header:Lane::collapsed});
+            if (open)
+                for (int n:visiblePitches(track,keys,pitch))
+                    if (isPositiveAndBelow(n,128)) rows.push_back({track.id,n,Lane::key});
+            cacheNames(track,ti);
         }
-        const bool trackChanged = seenTrack != studio.selectedTrack;
-        seenTrack = studio.selectedTrack;
-        seenPart = studio.selectedClip;
-        seenRevision = studio.revision();
-        if (activeIndex() < 0 || (studio.track() && active.trackId != studio.track()->id)) {
-            auto selected = std::find_if(rows.begin(), rows.end(), [&](const Row& row) {
-                return studio.track() && row.trackId == studio.track()->id;
-            });
-            active = selected != rows.end() ? *selected : rows.empty() ? Row{} : rows.front();
-        }
-        kit.setEnabled(tracks.size() < limits21::tracks);
+        const bool trackChanged=seenTrack!=studio.selectedTrack;
+        seenTrack=studio.selectedTrack;
+        seenPart=studio.selectedClip;
+        seenRevision=studio.revision();
+        const auto previousFocus=active;
+        if (auto* t=studio.track();t && headers.contains(t->id)) active=focusRow(t->id);
+        else active=rows.empty()?Row{}:focusRow(rows.front().trackId);
+        kit.setEnabled(tracks.size()<limits21::tracks);
+        newSampler.setEnabled(tracks.size()<limits21::tracks);
         refreshGrid();
         updateNoteMenu();
-        if (trackChanged) showRow(activeIndex());
+        if (trackChanged || previousFocus!=active) showRow(activeIndex());
+        const auto* selected=studio.track();
+        if (trackChanged || (selected && sampler(*selected) && laneCount(active.trackId)>shown)) showLanes(active.trackId);
     }
     void sync() {
         const bool editable = canEdit();
         updateStepButtons();
         kit.setEnabled(editable && studio.project.tracks.size() < limits21::tracks);
+        newSampler.setEnabled(editable && studio.project.tracks.size() < limits21::tracks);
         loop.setEnabled(editable && grid.end - grid.start >= 1);
         loop.setToggleState(!studio.inPatternMode() && loopingThisBar(), dontSendNotification);
         if (studio.busy()) return;
-        if (studio.revision() != seenRevision || studio.selectedTrack != seenTrack || studio.selectedClip != seenPart)
+        const auto* selected=studio.track();
+        bool padChanged=false;
+        if (selected && sampler(*selected) && active.trackId==selected->id) {
+            const int key=selected->grid.pitch;
+            const auto& custom=selected->grid.custom;
+            const bool shown=selected->grid.mode!=2 || std::find(custom.begin(),custom.end(),key)!=custom.end();
+            padChanged=expanded(*selected)!=(active.lane!=Lane::collapsed)
+                || (shown && (key!=active.pitch || active.lane==Lane::header)
+                    && selected->drumPads.contains(key));
+        }
+        if (studio.revision()!=seenRevision || studio.selectedTrack!=seenTrack || studio.selectedClip!=seenPart || padChanged)
             rebuild();
         if (follow.getToggleState() && studio.audio.isPlaying() && action == Action::none && !number.hasKeyboardFocus(true)) {
             const int now = studio.project.barNumber(studio.audio.position());
@@ -1533,6 +2062,58 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
 Component* makeChannelRack(Studio& studio) { return new ChannelRack(studio); }
 
 bool verifyRackEditing() {
+    // A collapsed step can contain a chord and an off-grid hit. Editing the
+    // focused key must leave the long note, other voices and timing intact.
+    {
+        Track t;
+        t.instrument="vst3";
+        auto& part=t.clips.emplace_back();
+        part.length=8;
+        part.notes={{0,1.5,60,.66f},{0,.4,64,.77f},{.09,.25,67,.88f},{5,.5,72,.75f}};
+        const auto original=part;
+        const Bar bar{0,4,.25,16,{{0,0,4}}};
+        LaneBatch batch{};
+        Cells c,e,g,overview;
+        batch[60]=&c; batch[64]=&e; batch[67]=&g;
+        mapLanes(t,bar,0,batch,&overview,60);
+        if (c[0].note!=0 || e[0].note!=1 || g[0].note!=-1 || !g[0].offGrid ||
+            overview[0].note!=0 || overview[0].offGrid || !overview[0].other ||
+            !overview[0].otherOffGrid || original!=part) return false;
+        mapLanes(t,bar,0,batch,&overview,65);
+        if (overview[0].note!=-1 || !overview[0].other || overview[0].offGrid ||
+            !writeStep(part,overview[0],0,.25,65,Action::paint,.81f) ||
+            !writeStep(part,mapSteps(t,bar,65,0)[0],0,.25,65,Action::erase,0) ||
+            part!=original) return false;
+        const auto keys=playableKeys(t);
+        if (!keys.all() || expanded(t) || visiblePitches(t,keys,60)!=std::vector<int>{60,64,67,72}) return false;
+        t.grid.mode=0;
+        if (visiblePitches(t,keys,60).size()!=128) return false;
+        t.grid.mode=2; t.grid.custom={72,67,60}; t.grid.names[67]="Rim";
+        if (visiblePitches(t,keys,60)!=t.grid.custom || keyLabel(t,67)!="Rim" || original!=part) return false;
+        t.grid.names.clear();
+        const std::map<int,String> vst{{67,"Drum"}};
+        if (keyLabel(t,67,&vst)!="Drum" || keyLabel(t,66,&vst)!=pitchName(66)) return false;
+        t.instrument="drumsampler"; t.grid={};
+        t.drumPads[36].file="kick.wav"; t.drumPads[36].name="Kick";
+        t.drumPads[42].file="hat.wav";
+        if (!expanded(t) || visiblePitches(t,playableKeys(t),36)!=std::vector<int>{36,42} ||
+            keyLabel(t,36)!="Kick" || keyLabel(t,42)!="hat") return false;
+        t.instrument="gm";t.midiChannel=10;
+        if (!expanded(t) || playableKeys(t).count()!=47 || keyLabel(t,38)!="Snare") return false;
+        t.instrument="vcsl";t.samplePatch="Membranophones/Struck Membranophones/Bass Drum 2.sfz";
+        const auto patches=samplePatches(t.instrument);
+        if (patches.contains(t.samplePatch)) {
+            const auto bass=playableKeys(t);
+            if (bass.count()!=11 || !bass[60] || !bass[70] || visiblePitches(t,bass,60).size()!=11) return false;
+        }
+        t.samplePatch="Idiophones/Struck Idiophones/Hi-Hat Cymbal.sfz";
+        if (patches.contains(t.samplePatch) && playableKeys(t).count()!=5) return false;
+        t.instrument="vsco2";t.samplePatch="GM-StylePerc.sfz";
+        if (samplePatches(t.instrument).contains(t.samplePatch)) {
+            const auto perc=playableKeys(t);
+            if (!perc[36] || !perc[38] || !perc[42] || perc[43] || !expanded(t)) return false;
+        }
+    }
     Project project;
     project.meters.push_back({4, 6, 8});
     project.rebuildTimeline();

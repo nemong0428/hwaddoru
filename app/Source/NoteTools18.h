@@ -299,7 +299,7 @@ class NoteToolsPanel final:public juce::Component {
         if(!isVisible())return;
         if(!current()){done();return;}
         cancelDelete();r.clearTimingPreview();apply.setEnabled(false);overview={};
-        if(source.empty()){showStatus(ko(shelf?"선택한 음표에 이름을 붙여 저장하세요.":"피아노롤에서 음표를 먼저 선택하세요."));return;}
+        if(source.empty()){showStatus(ko(shelf?"선택한 음표에 이름을 붙여 저장하세요.":"Piano Roll에서 음표를 먼저 선택하세요."));return;}
         notes18::Transform op{(int)fields[0].getValue(),(int)fields[1].getValue(),(int)fields[2].getValue(),
             (int)fields[3].getValue(),(int)fields[4].getValue(),(int)fields[5].getValue(),reverse.getToggleState()};
         if(!shelf){
@@ -372,7 +372,7 @@ public:
             f->updateText();f->onValueChange=[this]{update();};
         }
         for(auto* b:{&transform,&motifs,&close,&apply,&reset,&save,&remove,&mute,&reverse})b->setWantsKeyboardFocus(false);
-        title.setJustification(Justification::centredLeft);title.setInputRestrictions(40);title.setTextToShowWhenEmpty(ko("모티프 이름"),studio_ui::keyWhite);
+        title.setJustification(Justification::centredLeft);title.setIndents(4,0);title.setInputRestrictions(40);title.setTextToShowWhenEmpty(ko("모티프 이름"),studio_ui::keyWhite);
         title.onReturnKey=[this]{store();};title.onEscapeKey=[this]{done();};
         transform.onClick=[this]{changeMode(false);};motifs.onClick=[this]{changeMode(true);};
         list.onChange=[this]{if(isVisible()&&shelf)load();};

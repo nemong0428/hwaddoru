@@ -14,7 +14,8 @@ class AudioStream19 final {
         Client(AudioStream19& o,bool w):owner(o),waveform(w){}
         int useTimeSlice() override;
     };
-    static constexpr int halo=20, slots=12;
+    // Room for sixteen parts of one long file at once. A page takes memory only once used.
+    static constexpr int halo=20, slots=48;
     struct Page {
         juce::AudioBuffer<float> pcm;
         std::atomic<int> pins{0}; // -1 while a worker has exclusive write access

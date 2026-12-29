@@ -9,6 +9,19 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset CDPATH
 exec </dev/null
 
+# The app removes its session file on cancel. Let EXIT traps clean up;
+# killing a shell with a mounted installer could leave the image attached.
+session=''
+if [[ ${1:-} == --session ]]; then
+    [[ $# -ge 2 && "$2" == /* ]] || exit 1
+    session=$2
+    shift 2
+fi
+check_session() {
+    [[ -z "$session" || ( -f "$session" && ! -L "$session" ) ]] || exit 1
+}
+check_session
+
 [[ $# == 2 ]] || exit 1
 case "$1" in
     ott)
@@ -82,6 +95,7 @@ image="$temp/installer.dmg"
 /usr/bin/curl -q --fail --silent --show-error --location --max-redirs 6 \
     --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
     --max-filesize 67108864 --output "$image" "$url" || exit 2
+check_session
 digest=$(/usr/bin/openssl dgst -sha256 -r "$image") || exit 3
 [[ "${digest%% *}" == "$sha256" ]] || exit 3
 
@@ -103,6 +117,7 @@ stage=$(/usr/bin/mktemp -d "$destination/.hwaddoru-$1.XXXXXXXX") || exit 7
 /usr/bin/ditto "$source_bundle" "$stage/$bundle" || exit 7
 /bin/chmod -R go-w "$stage/$bundle" || exit 7
 verify_bundle "$stage/$bundle" || exit 5
+check_session
 /bin/mv -n "$stage/$bundle" "$destination/" || exit 7
 [[ ! -e "$stage/$bundle" ]] || exit 6
 exit 0

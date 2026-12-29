@@ -9,6 +9,9 @@ bool verifyLoopWrap28(){
         void releaseResources()override{}
         void processBlock(AudioBuffer<float>& b,MidiBuffer& midi)override{
             b.clear();for(const auto e:midi)seen.push_back(e.getMessage());
+            // The host fades out the old sound in a block with All Sound Off.
+            bool stop=false,note=false;for(const auto e:midi){stop|=e.getMessage().isAllSoundOff();note|=e.getMessage().isNoteOn();}
+            if(stop&&!note)for(int ch=0;ch<b.getNumChannels();++ch)b.setSample(ch,0,.2f);
             if(ringing)for(int ch=0;ch<b.getNumChannels();++ch)b.setSample(ch,7,.01f);
         }
         void fillInPluginDescription(PluginDescription&)const override{}

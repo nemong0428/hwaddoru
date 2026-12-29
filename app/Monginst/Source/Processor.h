@@ -52,7 +52,7 @@ public:
     int getNumPrograms() override {return 1;}
     int getCurrentProgram() override {return 0;}
     void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override {return "Pop Cut Grand";}
+    const juce::String getProgramName(int) override {return "Hikari Grand";}
     void changeProgramName(int,const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*,int) override;

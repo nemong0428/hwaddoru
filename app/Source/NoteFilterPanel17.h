@@ -179,7 +179,7 @@ public:
         child(relation,"relation");child(operation,"combine");child(owner,"owner");child(loop,"loopOnly");child(reset,"reset");
         child(cancel,"cancel");child(apply,"apply");child(zoom,"zoom");
         for(auto* field:{&low,&high,&soft,&loud}){
-            field->setFont(FontOptions(14));field->setJustification(Justification::centred);
+            field->setFont(FontOptions(14));field->setJustification(Justification::centred);field->setIndents(4,0);
             field->setSelectAllWhenFocused(true);
             field->onTextChange=[this]{update();};
             field->onReturnKey=[this]{commit(false);};

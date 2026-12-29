@@ -89,7 +89,7 @@ public:
     FamiProcessor(double rate,int block):AudioProcessor(BusesProperties().withOutput("Output",AudioChannelSet::stereo(),true)){
         auto contents=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getParentDirectory();
         auto resources=famiFolder();auto helper=contents.getChildFile("Helpers/FamiEngine");auto component=resources.getChildFile("FAMISYNTH-II.component");
-        if(!helper.existsAsFile()||!component.isDirectory()){error=String::fromUTF8("창 → 플러그인 셋업에서 FAMISYNTH-II를 받은 뒤 다시 선택하세요.");return;}
+        if(!helper.existsAsFile()||!component.isDirectory()){error=String::fromUTF8("FAMISYNTH-II 미설치 · 창 → 추천 설정");return;}
         connection=std::make_unique<FamiConnection>(helper,component);fami::Init cfg{rate,(uint32_t)jlimit(1,(int)fami::maxFrames,block),0};
         if(!connection->call(fami::init,&cfg,sizeof(cfg),15000)){error=String::fromUTF8("FAMISYNTH-II 원본 AU 시작 실패");if(!connection->reply.empty())error+=String::fromUTF8(" · ")+String::fromUTF8((const char*)connection->reply.data(),(int)connection->reply.size());return;}
         presets=resources.getChildFile("Presets").findChildFiles(File::findFiles,false,"*.aupreset");presets.sort();
@@ -277,7 +277,7 @@ bool runFamiTests(const File& dir){
         auto*bridge=dynamic_cast<FamiProcessor*>(first.get());if(bridge){bridge->connection->interrupt();Thread::sleep(30);const auto start=Time::getMillisecondCounterHiRes();first->processBlock(audio,midi);check(!bridge->connection->healthy&&audio.getMagnitude(0,512)==0&&Time::getMillisecondCounterHiRes()-start<100,"Helper failure returns silence promptly and leaves host running");}
     }
     if(first){
-        AudioEngine engine;engine.prepare(48000,512);auto project=emptyProject();project.loop=false;project.tracks[0].instrument="fami";project.tracks[0].clips[0].length=4;project.tracks[0].clips[0].notes={{0,1,60,.7f}};
+        AudioEngine engine;engine.prepare(48000,512);auto project=emptyProject("fami");project.loop=false;project.tracks[0].clips[0].length=4;project.tracks[0].clips[0].notes={{0,1,60,.7f}};
         auto err=engine.setProject(project,true);auto result=err.isEmpty()?engine.exportWav(dir.getChildFile("FAMISYNTH-II-check.wav"),4):Result::fail(err);
         WavAudioFormat wav;std::unique_ptr<AudioFormatReader>reader(wav.createReaderFor(dir.getChildFile("FAMISYNTH-II-check.wav").createInputStream().release(),true));
         bool valid=result.wasOk()&&reader&&reader->sampleRate==48000&&reader->bitsPerSample==24&&reader->numChannels==2;
@@ -419,7 +419,7 @@ std::unique_ptr<AudioProcessor> createFamiInstrument(double rate,int block,Audio
 #elif JUCE_WINDOWS
     auto root=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getChildFile("Instruments/FAMISYNTH-II");
     auto file=root.getChildFile("FAMISYNTH-II.vst3");
-    if(!file.exists()){error=String::fromUTF8("창 → 플러그인 셋업에서 FAMISYNTH-II를 받은 뒤 다시 선택하세요.");return {};}
+    if(!file.exists()){error=String::fromUTF8("FAMISYNTH-II 미설치 · 창 → 추천 설정");return {};}
     for(auto* format:formats.getFormats())if(format->fileMightContainThisPluginType(file.getFullPathName())){
         OwnedArray<PluginDescription> found;format->findAllTypesForFile(found,file.getFullPathName());
         for(auto* d:found)if(d->isInstrument){

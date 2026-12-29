@@ -1,4 +1,4 @@
-"""Package the Windows x64 build. The sample banks are downloaded inside the application."""
+"""Package the Windows x64 ZIP for both first use and updates."""
 from pathlib import Path
 import argparse, shutil, struct, tempfile
 from package_assets import package_release, write_manifest
@@ -55,8 +55,7 @@ with tempfile.TemporaryDirectory(prefix='hwaddoru-win-package-') as staging:
     (destination/'Encoders').mkdir()
     shutil.copyfile(encoder,destination/'Encoders/lame.exe')
     stage_notices(destination, args.deps, windows=True)
-    for name in ('먼저 읽어주세요.txt','PrivatePlugins.cmd','PrivatePlugins.ps1','FAMISYNTH-II.cmd','FAMISYNTH-II.ps1'):
-        shutil.copyfile(root/'app/windows'/name,destination/name)
+    shutil.copyfile(root/'app/windows/먼저 읽어주세요.txt',destination/'먼저 읽어주세요.txt')
     refuse_vendor_files(destination)
     manifest=write_manifest(destination)
     archive=package_release(destination, args.output.resolve(), manifest, keep_unpacked=False)

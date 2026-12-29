@@ -339,11 +339,9 @@ public:
         const bool ready=monitor.available.load();
         if(showing)drawPassage(g,chart);
         else if(!ready){
-            text(g,chart.withSizeKeepingCentre(chart.getWidth()-30,32).translated(0,-12),
+            text(g,chart.withSizeKeepingCentre(chart.getWidth()-30,32),
                  ids.isEmpty()?ko("도구 메뉴에서 비교할 트랙을 레퍼런스로 지정하세요."):
                                ko("선택한 레퍼런스가 음소거 상태입니다."),warning,16);
-            text(g,chart.withSizeKeepingCentre(chart.getWidth()-30,28).translated(0,17),
-                 ko("작업 중인 믹스와 같은 위치에서 비교할 수 있습니다."),muted,14);
         }else if(spectrum.getToggleState())drawSpectrum(g,chart);
         else {
             text(g,chart.withSizeKeepingCentre(chart.getWidth()-28,36).translated(0,-14),

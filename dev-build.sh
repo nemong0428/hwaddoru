@@ -50,11 +50,13 @@ case "$platform" in
         ;;
 esac
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
-# JUCE keeps a nested cache that refuses a new source path. Drop generated
-# files only when the project or JUCE folder has moved since the last build.
+# JUCE keeps a nested cache that refuses a new source path, and CMake reads the
+# toolchain's linker flags only once. Drop generated files when the project or
+# JUCE folder has moved, or the toolchain file is newer than the cache.
 moved() { [[ -f "$1" ]] && ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$2" "$1"; }
-if moved "$out/CMakeCache.txt" "$root/app" || moved "$out/JUCE/tools/CMakeCache.txt" "$juce"; then
-    printf '소스 경로가 바뀌어 빌드 캐시를 새로 만듭니다.\n'
+if moved "$out/CMakeCache.txt" "$root/app" || moved "$out/JUCE/tools/CMakeCache.txt" "$juce" ||
+    [[ $platform == win && -f "$out/CMakeCache.txt" && "$root/app/cmake/windows-x64-clang.cmake" -nt "$out/CMakeCache.txt" ]]; then
+    printf '소스 경로나 빌드 도구 설정이 바뀌어 빌드 캐시를 새로 만듭니다.\n'
     rm -rf -- "$out/JUCE" "$out/CMakeFiles" "$out/CMakeCache.txt"
 fi
 cmake -S "$root/app" -B "$out" "${options[@]}"

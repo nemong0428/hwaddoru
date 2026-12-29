@@ -1,4 +1,6 @@
+#include "Appearance.h"
 #include "Update.h"
+#include "HwaddoruFonts.h"
 #include "Studio.h"
 #include "EditorStyle21.h"
 #include "Versions22.h"
@@ -21,6 +23,7 @@ StringArray recent(const File& file){
 template<class Fn> void mediaIn(Project& p,Fn visit){
     for(auto& t:p.tracks){
         for(auto& c:t.audioClips)visit(c.file);
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)visit(pad.file);
         if(t.frozenFile.isNotEmpty())visit(t.frozenFile);
         if(t.instrument=="gm"&&t.pluginXml.isNotEmpty())visit(t.pluginXml);
     }
@@ -66,6 +69,7 @@ void replaceMedia27(Project& p,const Replacements27& matches){
             }
         };
         for(auto& c:t.audioClips)replace(c.file);
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)replace(pad.file);
         replace(t.frozenFile);
         if(t.instrument=="gm")replace(t.pluginXml);
         if(changed&&t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(p,t);
@@ -132,67 +136,77 @@ void Studio::relinkMedia(){
             });
         });
 }
-void Studio::projectMenu(){
+bool Studio::mediaMissing(){return !missing(project).isEmpty();}
+// The same menu opens from the toolbar and from the menu bar.
+PopupMenu Studio::projectItems(){
     PopupMenu m,recentFiles,recovery;
-    auto paths=recent(studioData("recent-projects.txt"));
+    auto& paths=menuRecents;paths=recent(studioData("recent-projects.txt"));
     for(int i=0;i<paths.size();++i){
         const File f(paths[i]);
-        recentFiles.addItem(100+i,f.getFileName()+ko("   ·   ")+f.getParentDirectory().getFileName(),f.existsAsFile());
+        recentFiles.addItem(projectItem+100+i,f.getFileName()+ko("   ·   ")+f.getParentDirectory().getFileName(),f.existsAsFile());
     }
-    auto backups=studioData("Snapshots").findChildFiles(File::findFiles,false,"*.hwaddoru");
+    auto& backups=menuBackups;backups=studioData("Snapshots").findChildFiles(File::findFiles,false,"*.hwaddoru");
     std::sort(backups.begin(),backups.end(),[](const auto& a,const auto& b){return a.getLastModificationTime()>b.getLastModificationTime();});
     for(int i=0;i<jmin(12,backups.size());++i){
         auto file=backups[i];
-        recovery.addItem(200+i,dateText(file.getLastModificationTime(),"%m/%d   %H:%M:%S")+"    "+file.getFileNameWithoutExtension().fromFirstOccurrenceOf("_",false,false));
+        recovery.addItem(projectItem+200+i,dateText(file.getLastModificationTime(),"%m/%d   %H:%M:%S")+"    "+file.getFileNameWithoutExtension().fromFirstOccurrenceOf("_",false,false));
     }
-    m.addItem(16,ko("시작 화면…"));m.addSeparator();
-    m.addItem(1,tr("New project"));m.addItem(5,ko("기본 트랙으로 새 프로젝트"));
-    m.addItem(2,tr("Open project..."));m.addSubMenu(ko("최근 프로젝트"),recentFiles,!paths.isEmpty());
-    m.addItem(3,tr("Save as..."));m.addSubMenu(ko("자동 저장 기록"),recovery,!backups.isEmpty());
-    m.addItem(15,ko("편곡 · 트랙 버전…"));
-    m.addItem(14,ko("프로젝트 이동 점검 · 파일 수집…"));
-    m.addItem(17,ko("미사용 오디오 정리…"));
-    m.addItem(11,ko("누락된 미디어 다시 연결…"),!missing(project).isEmpty());
+    m.addItem(projectItem+16,ko("시작 화면…"));m.addSeparator();
+    m.addItem(projectItem+1,ko("새 프로젝트    Cmd/Ctrl+N"));m.addItem(projectItem+5,ko("기본 트랙으로 새 프로젝트"));
+    m.addItem(projectItem+2,ko("프로젝트 열기…    Cmd/Ctrl+O"));m.addSubMenu(ko("최근 프로젝트"),recentFiles,!paths.isEmpty());
+    m.addItem(projectItem+18,ko("저장    Cmd/Ctrl+S"));m.addItem(projectItem+3,ko("다른 이름으로 저장…    Cmd/Ctrl+Shift+S"));m.addSubMenu(ko("자동 저장 기록"),recovery,!backups.isEmpty());
+    m.addItem(projectItem+15,ko("편곡 · 트랙 버전…"));
+    m.addItem(projectItem+14,ko("프로젝트 이동 점검 · 파일 수집…"));
+    m.addItem(projectItem+17,ko("미사용 오디오 정리…"));
+    m.addItem(projectItem+11,ko("누락된 미디어 다시 연결…"),!missing(project).isEmpty());
     m.addSeparator();
-    m.addItem(4,ko("MIDI 불러오기…"));m.addItem(8,ko("오디오 가져오기…"));m.addItem(9,ko("MIDI 내보내기…"));
-    m.addItem(12,ko("오디오 내보내기…"));m.addSeparator();
-    m.addItem(13,ko("트랙 복제"),track()&&project.tracks.size()<limits21::tracks);
-    m.addItem(6,tr("Delete selected track"),track()!=nullptr);
-    m.addItem(7,tr("Delete selected part"),clip()||audioClip());
-    m.showMenuAsync(PopupMenu::Options().withTargetComponent(&menu),[safe=Component::SafePointer<Studio>(this),paths,backups](int r){
-        if(!safe||safe->busy()||!r)return;
-        if(r>=100){
-            const bool restore=r>=200;
-            auto file=restore?backups[r-200]:File(paths[r-100]);
-            safe->confirmDiscard([safe,file,restore]{
-                if(!safe)return;
-                if(!restore){safe->loadFile(file);return;}
-                Project p;auto result=readProject(file,p);
-                if(result.failed()){safe->showError(result.getErrorMessage());return;}
-                safe->applyProject(std::move(p));safe->history.clear();safe->future.clear();safe->currentFile=File();
-                safe->dirty=true;safe->showStatus(ko("자동 저장본 복구됨 · 새 파일로 저장해 주세요"));
-            });
-            return;
-        }
-        switch(r){
-            case 1:safe->newProject(false);break;
-            case 2:safe->openProject();break;
-            case 3:safe->saveProject(true);break;
-            case 4:safe->importMidiDialog();break;
-            case 5:safe->newProject(true);break;
-            case 6:safe->deleteTrack();break;
-            case 7:safe->deleteClip();break;
-            case 8:safe->importAudio();break;
-            case 9:safe->exportMidi();break;
-            case 11:safe->relinkMedia();break;
-            case 12:safe->exportAudio();break;
-            case 13:safe->duplicateTrack();break;
-            case 14:safe->openTransferCheck();break;
-            case 15:safe->openVersions();break;
-            case 16:safe->openStart25();break;
-            case 17:safe->openCleanup25();break;
-        }
+    m.addItem(projectItem+4,ko("MIDI 불러오기…"));m.addItem(projectItem+8,ko("오디오 가져오기…"));m.addItem(projectItem+9,ko("MIDI 내보내기…"));
+    m.addItem(projectItem+12,ko("오디오 내보내기…"));m.addSeparator();
+    m.addItem(projectItem+13,ko("트랙 복제"),track()&&project.tracks.size()<limits21::tracks);
+    m.addItem(projectItem+6,tr("Delete selected track"),track()!=nullptr);
+    m.addItem(projectItem+7,tr("Delete selected part"),clip()||audioClip());
+    return m;
+}
+void Studio::projectMenu(){
+    projectItems().showMenuAsync(PopupMenu::Options().withTargetComponent(&menu),[safe=Component::SafePointer<Studio>(this)](int r){
+        if(safe&&r>=projectItem)safe->runProjectItem(r-projectItem);
     });
+}
+void Studio::runProjectItem(int r){
+    if(busy())return;
+    if(r>=100){
+        const bool restore=r>=200;
+        if(restore?!isPositiveAndBelow(r-200,menuBackups.size()):!isPositiveAndBelow(r-100,menuRecents.size()))return;
+        auto file=restore?menuBackups[r-200]:File(menuRecents[r-100]);
+        confirmDiscard([safe=Component::SafePointer<Studio>(this),file,restore]{
+            if(!safe)return;
+            if(!restore){safe->loadFile(file);return;}
+            Project p;auto result=readProject(file,p);
+            if(result.failed()){safe->showError(result.getErrorMessage());return;}
+            safe->applyProject(std::move(p));safe->history.clear();safe->future.clear();safe->currentFile=File();
+            safe->dirty=true;safe->showStatus(ko("자동 저장본 복구됨 · 새 파일로 저장해 주세요"));
+        });
+        return;
+    }
+    switch(r){
+        case 1:newProject(false);break;
+        case 2:openProject();break;
+        case 3:saveProject(true);break;
+        case 18:saveProject();break;
+        case 4:importMidiDialog();break;
+        case 5:newProject(true);break;
+        case 6:deleteTrack();break;
+        case 7:deleteClip();break;
+        case 8:importAudio();break;
+        case 9:exportMidi();break;
+        case 11:relinkMedia();break;
+        case 12:exportAudio();break;
+        case 13:duplicateTrack();break;
+        case 14:openTransferCheck();break;
+        case 15:openVersions();break;
+        case 16:openStart25();break;
+        case 17:openCleanup25();break;
+    }
 }
 void Studio::saveRecoveryVersion(const File& saved,const String& title){
     const auto folder=saved.getSiblingFile("Snapshots");
@@ -220,6 +234,13 @@ bool verifySessionFiles(const File& dir){
     ambiguous.tracks[0].frozenFile=dir.getChildFile("different/audio-fixture.wav").getFullPathName();
     if(relink(ambiguous,{original})!=0||!ambiguous.tracks[0].frozenFile.contains("different"))return false;
     if(relink(p,{original})!=1||!missing(p).isEmpty())return false;
+    Project kit;
+    auto& drum=kit.tracks.emplace_back();
+    drum.instrument="drumsampler";
+    drum.drumPads[36].file=dir.getChildFile("lost/audio-fixture.wav").getFullPathName();
+    drum.drumPads[40]=drum.drumPads[36];
+    if(missing(kit).size()!=1||relink(kit,{original})!=1||!missing(kit).isEmpty()||
+       drum.drumPads[40].file!=original.getFullPathName())return false;
     return project25::testCleanup(dir)&&c.file==original.getFullPathName()&&relink(p,{dir.getChildFile("different/audio-fixture.wav")})==0;
 }
 #include "VersionPanel22.inc"

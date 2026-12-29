@@ -36,6 +36,8 @@
         t.highPassHz=40;t.colourFx.drive=4;t.colourFx.filter=1;t.colourFx.cutoff=5400;
         t.compressorThreshold=-25;t.sidechainId=p.tracks[(i+1)%p.tracks.size()].id;
         t.clips.emplace_back().notes.push_back({0,1,60,.25f});
+        // Layers are jobs of their own next to the main sound of the track.
+        for(size_t k=0;k<i%4;++k){auto& l=t.layers.emplace_back();l.instrument="sana";l.transpose=(int)k*5;l.delayMs=(int)k*7;l.mix.pan=.3f*(float)k;}
     }
     p.rebuildTimeline();
     auto run=[&](bool enabled,AudioBuffer<float>& dest){
@@ -44,7 +46,7 @@
         graph->seek(0);graph->setPlaying(true);
         for(int i=0;i<dest.getNumSamples();i+=512)graph->process(dest,i,512);
         const int expect=enabled&&SystemStats::getNumCpus()>1?12:0;
-        return graph->parallelChannels22==expect&&graph->parallelEffects23==expect&&!graph->dropouts&&graph->runtimeError().isEmpty();
+        return graph->parallelChannels22==(expect?12+18:0)&&graph->parallelEffects23==expect&&!graph->dropouts&&graph->runtimeError().isEmpty();
     };
     AudioBuffer<float> a(2,16384),b(2,16384);
     bool ok=run(false,a)&&run(true,b);double maxDiff=0;
@@ -54,5 +56,5 @@
         maxDiff=jmax(maxDiff,std::abs((double)u-v));
     }
     std::cout<<"12 SANA + FX, serial vs parallel max error "<<maxDiff<<std::endl;
-    check(ok&&a.getMagnitude(0,16384)>.00001f&&maxDiff<.000001,"12 SANA synth tracks with reciprocal key taps and native FX match serial output");
+    check(ok&&a.getMagnitude(0,16384)>.00001f&&maxDiff==0,"12 SANA synth tracks with layers, reciprocal key taps and native FX match serial output");
 }

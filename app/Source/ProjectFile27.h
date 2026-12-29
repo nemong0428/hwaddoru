@@ -65,7 +65,13 @@ inline bool moveNew(const File& from,const File& to){
 inline bool publishDocument27(const File& from,const File& to){
     if(from.getParentDirectory()!=to.getParentDirectory()||linked(from)||linked(to)||to.isDirectory())return false;
    #if JUCE_WINDOWS
-    return MoveFileExW(native(from).c_str(),native(to).c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    // A virus scanner or a sync folder can hold the file for a moment after a save.
+    for(int attempt=0;;++attempt){
+        if(MoveFileExW(native(from).c_str(),native(to).c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0)return true;
+        const auto error=GetLastError();
+        if(attempt>=12||(error!=ERROR_SHARING_VIOLATION&&error!=ERROR_LOCK_VIOLATION&&error!=ERROR_ACCESS_DENIED))return false;
+        Thread::sleep(80);
+    }
    #else
     return std::rename(native(from).c_str(),native(to).c_str())==0;
    #endif

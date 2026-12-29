@@ -292,6 +292,18 @@ bool scanOne(AudioPluginFormatManager& formats, const File& f, KnownPluginList& 
 
 bool recognised(const PluginDescription& d){return identity(d)!=unknown;}
 
+// A project saved on the other OS may have a foreign path. Only match the
+// product and vendor for display. Never register or execute a project path.
+std::optional<AddOn> suggestion(const PluginDescription& d) {
+    if(d.pluginFormatName!="VST3"||d.isInstrument)return {};
+    const auto vendor=key(d.manufacturerName);
+    const int id=product(d.name,true);
+    if(id>=0&&id<count&&(vendor=="kilohearts"||vendor=="kiloheartsab"))return AddOn::essentials;
+    if(id==supermassiveId&&(vendor=="valhalladsp"||vendor=="valhalladspllc"))return AddOn::supermassive;
+    if(id==ottId&&(vendor=="xferrecords"||vendor=="xferrecordsinc"||vendor=="xferrecordsllc"))return AddOn::ott;
+    return {};
+}
+
 bool acceptScan(KnownPluginList& list,const File& target,const PluginDescription& d){
     const int id=identity(d);
     if(id==unknown||fileProduct(target)!=id||target.getFullPathName()!=d.fileOrIdentifier
@@ -387,15 +399,20 @@ static bool readManifest(KnownPluginList& list,const File& path) {
         registerUnique(valid, d, id);
     }
     for (const auto& d : valid.getTypes()) registerUnique(list, d, identity(d));
-    return status(valid).complete();
+    return true;
 }
 
 static bool writeManifest(const KnownPluginList& list,const File& path) {
-    if (!status(list).complete()) return false;
+    // An interrupted re-scan must not erase validated entries from a custom
+    // folder. A fresh result wins and only unchanged cache entries can follow.
+    KnownPluginList previous;
+    readManifest(previous,path);
     XmlElement root("HWADDORU_SETUP");
     root.setAttribute("version", 1);
     KnownPluginList saved;
-    for (const auto& d : list.getTypes()) {
+    auto entries=list.getTypes();
+    entries.addArray(previous.getTypes());
+    for (const auto& d : entries) {
         const int id = identity(d);
         if (id == unknown) continue;
         const File path(d.fileOrIdentifier);
@@ -406,7 +423,7 @@ static bool writeManifest(const KnownPluginList& list,const File& path) {
         item->setAttribute("stamp", current);
         root.addChildElement(item.release());
     }
-    if (!status(saved).complete()) return false;
+    if (path.isSymbolicLink()) return false;
     if (path.getParentDirectory().createDirectory().failed()) return false;
     TemporaryFile temp(path);
     return root.writeTo(temp.getFile()) && temp.overwriteTargetFileWithTemporary();
@@ -431,20 +448,21 @@ bool verifySetupScan() {
     };
     for (int i = 0; i < count; ++i) {
         set(String("kHs ") + essentials[i], i + 1);
-        if (identity(d) != i || !registerUnique(list, d, i)) return false;
+        if (identity(d) != i || suggestion(d)!=AddOn::essentials || !registerUnique(list, d, i)) return false;
     }
     if (!status(list).missing.isEmpty() || status(list).complete()) return false;
     set("kHs Clipper", 41);
     if (identity(d) != unknown || fileProduct(root.getChildFile("Delay.vst3")) != unknown ||
         product("kiloHearts Ring Modulator", false) != product("kHs Ring Mod", false)) return false;
     set("ValhallaSupermassive", 42);
-    if (identity(d) != unknown) return false;
+    if (identity(d) != unknown || suggestion(d)) return false;
     d.manufacturerName = "Valhalla DSP, LLC";
+    if(suggestion(d)!=AddOn::supermassive)return false;
     if (identity(d) != supermassiveId || !registerUnique(list, d, supermassiveId) ||
         registerUnique(list, d, supermassiveId) || !status(list).complete()) return false;
     set("OTT", 43);
     d.manufacturerName = "Xfer Records";
-    if (identity(d) != ottId || !registerUnique(list, d, ottId)) return false;
+    if (identity(d) != ottId || suggestion(d)!=AddOn::ott || !registerUnique(list, d, ottId)) return false;
     set("Vial", 44);
     d.manufacturerName = "Vial Audio";
     if (identity(d) != unknown) return false;
@@ -463,7 +481,9 @@ bool verifySetupScan() {
     // scanner with these files or write to the live setup directory.
     KnownPluginList source, restored, changed;
     const auto testFile=root.getChildFile("setup-test.xml");
-    if(root.createDirectory().failed() || writeManifest(source,testFile))return false;
+    KnownPluginList empty,partial;
+    if(root.createDirectory().failed() || !writeManifest(source,testFile) || !readManifest(empty,testFile) ||
+       !empty.getTypes().isEmpty() || status(empty).complete() || status(empty).missing.size()!=count)return false;
     for(auto entry:list.getTypes()){
         File path(entry.fileOrIdentifier);
        #if JUCE_MAC
@@ -474,9 +494,18 @@ bool verifySetupScan() {
         if(fixture.getParentDirectory().createDirectory().failed()||!fixture.replaceWithText("cache-fixture"))return false;
         entry.lastFileModTime=path.getLastModificationTime();
         source.addType(entry);
+        if(identity(entry)==ottId)partial.addType(entry);
     }
-    if(!writeManifest(source,testFile)||!readManifest(restored,testFile)||!status(restored).monginst||!status(restored).vial||!status(restored).ott)return false;
+    KnownPluginList one;
+    if(!writeManifest(partial,testFile)||!writeManifest(empty,testFile)||!readManifest(one,testFile)||
+       one.getTypes().size()!=1||!status(one).ott||status(one).complete())return false;
+    if(!writeManifest(source,testFile)||!readManifest(restored,testFile)||!status(restored).complete()||
+       !status(restored).monginst||!status(restored).vial||!status(restored).ott)return false;
     if(!binary(root.getChildFile("kHs Delay.vst3")).appendText("size changed"))return false;
-    return !readManifest(changed,testFile) && status(changed).missing.size()==1 && status(changed).missing[0]=="Delay";
+    if(!readManifest(changed,testFile)||status(changed).complete()||!status(changed).ott||
+       status(changed).missing.size()!=1||status(changed).missing[0]!="Delay")return false;
+    KnownPluginList reloaded;
+    return writeManifest(partial,testFile)&&readManifest(reloaded,testFile)&&status(reloaded).missing==status(changed).missing&&
+           status(reloaded).supermassive&&status(reloaded).ott&&status(reloaded).vial&&status(reloaded).monginst;
 }
 }

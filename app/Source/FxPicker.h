@@ -65,7 +65,7 @@ public:
             }
         }
         addAndMakeVisible(search);addAndMakeVisible(list);addAndMakeVisible(select);
-        search.setJustification(Justification::centredLeft);
+        search.setJustification(Justification::centredLeft);search.setIndents(4,0);
         search.setTextToShowWhenEmpty(String::fromUTF8("플러그인 또는 노브 이름 검색"),studio_ui::muted);
         search.onTextChange=[this]{filter();};
         search.onReturnKey=[this]{choose(list.getSelectedRow());};

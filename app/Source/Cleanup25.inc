@@ -26,6 +26,7 @@ struct Protection {
     void add(const Project& p){
         for(const auto& t:p.tracks){
             for(const auto& c:t.audioClips)add(c.file);
+            if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)add(pad.file);
             add(t.frozenFile);
             if(t.instrument=="gm")add(t.pluginXml);
         }
@@ -90,6 +91,12 @@ struct Scan {
                 if(linked(dir)){block(dir);return;}
                 if(dir.exists()&&!walk(dir,true,inspect))return;
             }
+            // A saved kit or track preset keeps using the files of the project it came from.
+            const auto presets=data.getChildFile("Presets");
+            if(linked(presets)){block(presets);return;}
+            if(presets.exists()&&!walk(presets,true,[&](const File& f){
+                return !f.hasFileExtension("hwtrack")||read(f);
+            }))return;
             const auto recovery=data.getChildFile("recovery.hwaddoru");
             if((recovery.exists()||linked(recovery))&&!read(recovery))return;
             // A recently opened project in a different folder may refer to the same media.
@@ -267,6 +274,10 @@ bool testCleanup(const File& dir){
     clip.file=fileAt(3).getFullPathName();if(writeProjectSnapshot(data.getChildFile("recovery.hwaddoru"),p).failed())return false;
     clip.file=fileAt(4).getFullPathName();if(data.getChildFile("Versions/v-test").createDirectory().failed()||
         writeProjectSnapshot(data.getChildFile("Versions/v-test/data.hwaddoru"),p).failed())return false;
+    auto kit=p;kit.tracks[0].audioClips.clear();kit.tracks[0].instrument="drumsampler";
+    kit.tracks[0].drumPads[36].file=fileAt(7).getFullPathName();
+    if(!fileAt(7).replaceWithText("probe")||data.getChildFile("Presets/kit").createDirectory().failed()||
+        writeProjectSnapshot(data.getChildFile("Presets/kit/settings.hwtrack"),kit).failed())return false;
     if(!media.getChildFile("original.wav").replaceWithText("unmanaged"))return false;
     Scan a{file,data};a.protect.add(fileAt(5).getFullPathName());a.run();
     if(a.protect.error.isNotEmpty()||a.rows.size()!=1||a.rows[0].file!=fileAt(6)||a.move(stamp(fileAt(1))).wasOk()||a.move(a.rows[0]).failed()||fileAt(6).exists())return false;

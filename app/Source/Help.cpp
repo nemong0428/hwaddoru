@@ -32,8 +32,10 @@ String searchKey(String key){
         {"오토메이션편집","Automation"},{"레이어","Layer"},{"벨로시티","Velocity"},
         {"리버브","Reverb"},{"딜레이","Delay"},{"플레이리스트","Playlist"},
         {"템포","BPM"},{"파미신스","FAMISYNTH"},{"사나","SANA"},{"바이얼","Vial"},
-        {"몽인스트","Monginst"},{"팝컷","Pop Cut"},{"팝컷그랜드","Pop Cut Grand"},
+        {"몽인스트","Monginst"},{"히카리","Hikari Grand"},{"히카리그랜드","Hikari Grand"},
+        {"팝컷","Hikari Grand"},{"팝컷그랜드","Hikari Grand"},{"popcut","Hikari Grand"},{"popcutgrand","Hikari Grand"},
         {"익스포트","내보내기"},{"피아노롤","Piano Roll"},{"피아노롤편집","Piano Roll"},
+        {"스텝그리드","Step Grid"},{"스텝시퀀서","Step Grid"},{"채널랙","Step Grid"},{"드럼샘플러","Drum Sampler"},
         {"솔로","Solo"},{"뮤트","Mute"},{"플러그인검사","플러그인 점검"}
     };
     const auto term=normalized(key);
@@ -51,14 +53,14 @@ const std::vector<Topic>& topics(){
         const auto figures=JSON::parse(String::fromUTF8(figures_json,figures_jsonSize));
         auto read=[&](const char* bytes,int size,int shelf,String prefix,String group){
             const auto source=JSON::parse(String::fromUTF8(bytes,size));
-            int n=0;
+            int n=0,glossary=0;
             if(auto* list=source.getArray())for(const auto& item:*list){
                 auto& t=book.emplace_back();
                 t.id=prefix+"-"+String(++n);t.shelf=shelf;t.number=n;t.group=group;
                 t.title=item["title"].toString();t.intro=item["intro"].toString();
                 if(t.intro=="@HWADDORU_VERSION@")t.intro="Hwaddoru "+String(JUCE_APPLICATION_VERSION_STRING);
                 if(prefix=="manual"&&t.title.startsWith(ko("용어집"))){
-                    t.group=ko("용어집");t.number=n-11;
+                    t.group=ko("용어집");t.number=++glossary;
                 }
                 auto fig=figures.getProperty(Identifier(t.id),var());
                 t.image=fig["file"].toString();t.caption=fig["caption"].toString();t.after=(int)fig["after"];
@@ -68,6 +70,9 @@ const std::vector<Topic>& topics(){
                     text+=" "+s.heading+" "+s.body;
                 }
                 t.lookup=normalized(text);t.titleKey=normalized(t.title);
+                // Keep searches for the old piano name working even when split into words.
+                if(t.lookup.find("hikarigrand")!=std::string::npos)
+                    t.lookup+=normalized(ko("히카리그랜드 팝컷그랜드 PopCutGrand"));
             }
         };
         read(learn_json,learn_jsonSize,0,"learn",ko("기초 수업"));
@@ -212,7 +217,7 @@ public:
             actionsAt=(int)paragraphs.size();empty.setVisible(true);filled.setVisible(true);
         }
         if(t.id=="lab-1"&&!practice)
-            add(ko("셋업 중에는 설명만 볼 수 있습니다. ‘셋업으로’를 눌러 준비를 마치고 작업 화면에서 F1 → 작곡 입문 → 실습 바로가기를 여세요."),15,false,warning,18);
+            add(ko("여기서는 설명만 볼 수 있습니다. 추천 설정을 닫고 작업 화면에서 F1 → 작곡 입문 → 실습 바로가기를 여세요."),15,false,warning,18);
         auto imageHere=[&](int n){
             if(t.image.isEmpty()||n!=t.after)return;
             figure.pixels=screenshot(t.image);
@@ -301,6 +306,16 @@ class HelpPage final:public Component{
         const auto& list=topics();
         for(int i=0;i<(int)list.size();++i)if(list[(size_t)i].id==id)return i;
         return -1;
+    }
+    static int firstOf(const String& group){
+        const auto& list=topics();
+        const auto it=std::find_if(list.begin(),list.end(),[&](const Topic& t){return t.group==group;});
+        return it==list.end()?-1:(int)(it-list.begin());
+    }
+    static int named(const String& title){
+        const auto& list=topics();
+        const auto it=std::find_if(list.begin(),list.end(),[&](const Topic& t){return t.title==title;});
+        return it==list.end()?-1:(int)(it-list.begin());
     }
     void remember(){
         if(!searching&&selected>=0)scroll[(size_t)selected]=articleView.getViewPositionY();
@@ -430,7 +445,7 @@ public:
         articleView.setViewedComponent(&article,false);articleView.setScrollBarsShown(true,false);
         articleView.setWantsKeyboardFocus(true);articleView.setTitle(ko("도움말 본문"));
         articleView.setComponentID("guideText");navView.setComponentID("guideTOC");
-        search.setComponentID("guideSearch");search.setFont(FontOptions(16));search.setJustification(Justification::centredLeft);
+        search.setComponentID("guideSearch");search.setFont(FontOptions(16));search.setJustification(Justification::centredLeft);search.setIndents(4,0);
         search.setTextToShowWhenEmpty(ko("전체 검색"),Colour(0xffc1bcce));
         search.setTitle(ko("제목과 본문 전체 검색"));
         search.onTextChange=[this]{remember();filter();};
@@ -438,12 +453,12 @@ public:
         search.onEscapeKey=[this]{if(searching)resetSearch();else if(close)close();};
         style(clear,ko("지우기"),"guideClear");clear.onClick=[this]{resetSearch();};
         style(previous,ko("이전"),"guidePrev");style(next,ko("다음"),"guideNext");
-        style(done,setup?ko("셋업으로"):ko("닫기"),"guideClose");style(shortcut,{},"guideJump");
+        style(done,setup?ko("돌아가기"):ko("닫기"),"guideClose");style(shortcut,{},"guideJump");
         previous.onClick=[this]{step(-1);};next.onClick=[this]{step(1);};
         done.onClick=[this]{if(close)close();};
         shortcut.onClick=[this]{
             if(searching){resetSearch();return;}
-            const int target=find(active==0?"lab-1":active==1?"manual-12":"sound-8");
+            const int target=active==0?find("lab-1"):active==1?firstOf(ko("용어집")):named(ko("Piano와 8BIT 겹치기"));
             if(target>=0)openShelf(active,target);
         };
         for(auto* label:{&count,&position}){

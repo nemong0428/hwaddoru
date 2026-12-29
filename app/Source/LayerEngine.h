@@ -36,6 +36,8 @@ public:
         std::unique_ptr<std::atomic<bool>> failed=std::make_unique<std::atomic<bool>>(false);
         std::unique_ptr<juce::AudioProcessor> processor;
         juce::MidiBuffer midi;
+        juce::AudioBuffer<float> sound; // This voice alone, so that voices can run side by side.
+        bool fading=false,sounding=false;
         std::bitset<128> switches;
         bool sounded=true; // Since the last All Sound Off, see sparing().
         std::unique_ptr<Response> response=std::make_unique<Response>();
@@ -44,6 +46,7 @@ public:
         ~Voice();
     };
     std::vector<Voice> voices;
+    juce::int64 missing28=0; // AudioEngine::sources28 when a layer could not be opened
     bool ready=true, native=false, justAdded=true,tagReleases=false;
     // At a loop wrap, a Vial layer releases its notes without All Sound Off.
     bool hasVial=false, keepTails=false, live=false;
@@ -52,24 +55,33 @@ public:
     static juce::MidiMessage softCut(const juce::MidiMessage& m){return m.isAllSoundOff()?juce::MidiMessage::allNotesOff(2):m;}
     // Vial's memory is clear already if it got no note and made no sound since its last All
     // Sound Off, as when playback starts after a stop. Clearing it again only takes time.
-    static void sparing(juce::MidiBuffer& midi,juce::MidiBuffer& spare,bool keepTails,bool live,bool& sounded);
+    static bool sparing(juce::MidiBuffer& midi,juce::MidiBuffer& spare,bool keepTails,bool live,bool& sounded);
     // Its own window has a keyboard, and those notes never pass through the host.
     static bool audible(const juce::AudioBuffer<float>& block,int samples){return block.getMagnitude(0,samples)>1.e-5f;}
     bool matches(const Track&) const;
     bool faulted()const{
         return std::any_of(voices.begin(),voices.end(),[](const auto& v){return v.failed->load(std::memory_order_relaxed)||isolate22::failed(v.processor.get());});
     }
-    bool renderGuarded(juce::MidiBuffer& input,const std::bitset<128>& keys,bool main,int samples,int latency,float* peaks){
-        const auto prior=faulted();render(input,keys,main,samples,latency,peaks);return !prior&&faulted();
-    }
+    // Layers that a render has given up on. A worker process may end between two blocks, so
+    // compare this around a block, and not faulted(), to report each one once.
+    int faults()const{return (int)std::count_if(voices.begin(),voices.end(),[](const auto& v){return v.failed->load(std::memory_order_relaxed);});}
     void build(const Track&,AudioEngine&,double,int,juce::StringArray&);
     void prepare(double,int,bool);
     void reset();
-    void render(juce::MidiBuffer&,const std::bitset<128>& mainSwitches,bool mainNative,int samples,int latency,float* peaks=nullptr);
+    // One block in three steps. begin() and finish() belong to the audio callback. Between
+    // them, every voice may be rendered on a thread of its own.
+    void begin(juce::MidiBuffer&,const std::bitset<128>& mainSwitches,bool mainNative);
+    void renderVoice(size_t index,int samples) noexcept;
+    void finish(int samples,int latency,float* peaks=nullptr);
+    void render(juce::MidiBuffer& input,const std::bitset<128>& mainSwitches,bool mainNative,int samples,int latency,float* peaks=nullptr){
+        begin(input,mainSwitches,mainNative);
+        for(size_t i=0;i<voices.size();++i)renderVoice(i,samples);
+        finish(samples,latency,peaks);
+    }
     void addTo(juce::AudioBuffer<float>&);
     void update(const Track&,bool);
 private:
-    juce::AudioBuffer<float> scratch,sum;
+    juce::AudioBuffer<float> sum;
     juce::MidiBuffer filtered;
     pdc::Delay<pdc::Stereo> sync;
     std::array<std::array<juce::SmoothedValue<float>,2>,3> gains;

@@ -86,7 +86,6 @@ void Arrangement::editTime(Section command,double at){
     if(!report(sections::splice(p,candidate,range,added,cut?nullptr:payload.get(),command==Section::erase)))return;
     if(cut){songClipboard=payload;clipboard.reset();}
     studio.checkpoint();
-    studio.editorWindow.reset();
     studio.setPatternMode(false);
     clearSelection();
     p=std::move(candidate);
@@ -700,7 +699,6 @@ class Arrangement::ArrangerView final : public Component, private ListBoxModel, 
                       "곡 길이와 구간 경계를 확인하세요."),true);return;
         }
         studio.checkpoint();
-        studio.editorWindow.reset();
         studio.setPatternMode(false);
         owner.clearSelection();
         p=std::move(candidate);
@@ -749,7 +747,7 @@ public:
         title.setTextToShowWhenEmpty(ko("Intro, A, 후렴 등"),studio_ui::keyWhite);
         position.setInputRestrictions(16,"0123456789.");title.setInputRestrictions(120);
         for(auto* field:{&title,&position}){
-            field->setFont(FontOptions(15));field->setJustification(Justification::centredLeft);field->setSelectAllWhenFocused(true);
+            field->setFont(FontOptions(15));field->setJustification(Justification::centredLeft);field->setIndents(4,0);field->setSelectAllWhenFocused(true);
             field->onReturnKey=[this]{edit(false);};
             field->onEscapeKey=[this]{reload(studio.audio.position());if(isShowing())grabKeyboardFocus();};
         }
@@ -855,9 +853,7 @@ public:
 Component* Arrangement::makeArranger(){return new ArrangerView(*this);}
 void Arrangement::openArranger(){
     if(gesture!=Drag::none||!editable(studio))return;
-    if(studio.settingsWindow&&dynamic_cast<ArrangerView*>(studio.settingsWindow->getContentComponent())){
-        studio.settingsWindow->toFront(true);return;
-    }
+    if(studio.raiseUtility(ko("Arranger · 곡 구간")))return;
     studio.openUtility(ko("Arranger · 곡 구간"),makeArranger());
     studio.settingsWindow->setResizeLimits(768,422,2200,1440);
 }

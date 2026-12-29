@@ -8,7 +8,7 @@ enum class Area { playlist,piano,mixer,audio,rack,browser,samples,control,arrang
 struct EditorInfo {const char* id; const char* name;};
 constexpr EditorInfo editors[]{
     {"playlist","Playlist"},{"piano","Piano Roll"},{"mixer","Mixer"},
-    {"audio","Audio Editor"},{"rack","Channel Rack"},{"browser","Browser"},
+    {"audio","Audio Editor"},{"rack","Step Grid"},{"browser","Browser"},
     {"samples","샘플 브라우저"},{"control","MIDI 컨트롤 트랙"},
     {"arranger","Arranger · 곡 구간"},{"timeline","타임라인 편집기"},
     {"layer","Layer"},{"chip","Layer · SANA 8BIT"},{"sound","Sound FX"},
@@ -19,7 +19,7 @@ constexpr EditorInfo editors[]{
     {"fami","FAMISYNTH-II"},{"analysis","출력 분석"},{"recording","녹음 설정"},
     {"stream","오디오 진단"},{"diagnostics","플러그인 점검"},
     {"export","오디오 내보내기"},{"help","화또루 도움말"},
-    {"settings","작업 환경 관리"},{"setup","플러그인 셋업"}
+    {"settings","작업 환경 관리"},{"setup","추천 설정"}
 };
 static_assert(std::size(editors)==(int)Area::count);
 
@@ -87,7 +87,7 @@ void appendEditorActions(std::vector<Action>& result){
     add("prev","Warp 이전 Transient",KeyPress::leftKey);
     add("next","Warp 다음 Transient",KeyPress::rightKey);
 
-    area=Area::rack;play();undo();add("piano","피아노롤 열기",KeyPress::returnKey);
+    area=Area::rack;play();undo();add("piano","Piano Roll 열기",KeyPress::returnKey);
     add("prev","이전 마디",KeyPress::leftKey);add("next","다음 마디",KeyPress::rightKey);
     add("row","현재 행 선택",'A',cmd);add("all","표시된 모든 행 선택",'A',cmd|sh);
     add("copy","스텝 복사",'C',cmd);add("paste","스텝 붙여넣기",'V',cmd);

@@ -1,14 +1,27 @@
 #pragma once
 #include "SetupScan.h"
+#include <functional>
 
 namespace hw::setup {
-enum class Required { essentials, supermassive };
-
-// One run never expands beyond the products named in the consent prompt.
+// Project repair and the Kilohearts-only dialog offer a narrower set
+// than the explicit beginner bundle. They never imply consent to extras.
 struct InstallPlan {
-    bool essentials, supermassive;
-    explicit InstallPlan(const Summary& s): essentials(!s.missing.isEmpty()), supermassive(!s.supermassive) {}
-    bool empty() const {return !essentials && !supermassive;}
+    bool essentials=false,supermassive=false,ott=false,famisynth=false;
+    static InstallPlan recommended(const Summary& s,bool hasFami){
+        return {!s.missing.isEmpty(),!s.supermassive,!s.ott,!hasFami};
+    }
+    static InstallPlan focused(const Summary& s,const Selection& allowed){
+        return {!s.missing.isEmpty()&&allowed.contains(AddOn::essentials),
+                !s.supermassive&&allowed.contains(AddOn::supermassive)};
+    }
+    bool empty() const {return !essentials&&!supermassive&&!ott&&!famisynth;}
+    std::vector<AddOn> localJobs() const {
+        std::vector<AddOn> items;
+        if(supermassive)items.push_back(AddOn::supermassive);
+        if(ott)items.push_back(AddOn::ott);
+        if(famisynth)items.push_back(AddOn::famisynth);
+        return items;
+    }
 };
 
 // Wait for two matching snapshots so the scanner doesn't open a half-written bundle.
@@ -45,19 +58,27 @@ private:
 // Polling covers the vendor's standard VST3 paths. Discovery and validation still
 // run in the isolated scanner before a result can be saved.
 juce::String essentialsStamp();
+// Where this copy keeps the FAMISYNTH-II its user downloaded.
+juce::File famisynthFolder();
+// Puts the vendor's verified Windows ZIP into a new folder. Same result codes as RequiredTask.
+int unpackFamisynth(const juce::File& zip,const juce::File& target,const std::function<bool()>& cancelled);
 bool verifyRequiredSetup();
 
-class RequiredTask {
+// 2 download failed, 3 or 5 unexpected file, 6 existing files in the way, 8 cleanup failed.
+class AddOnTask {
 public:
-    bool start(Required);
+    bool start(AddOn);
     int poll(); // -1 busy, 0 successful launch/installation, positive error
-    ~RequiredTask();
+    ~AddOnTask();
 private:
    #if JUCE_WINDOWS
     struct Job;
     std::shared_ptr<Job> job;
    #else
     juce::ChildProcess child;
+    // Closing the view releases this token. A helper can finish cleaning up
+    // its image and staging folder, but cannot then install or launch.
+    std::unique_ptr<juce::TemporaryFile> session;
    #endif
 };
 }

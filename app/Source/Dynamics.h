@@ -58,13 +58,38 @@ public:
             reductionGain == 1.f)
             return;
 
+        const int samples = buffer.getNumSamples();
+        const auto quiet = [samples](const juce::AudioBuffer<float>& b) {
+            return b.getMagnitude(0, 0, samples) == 0 && b.getMagnitude(1, 0, samples) == 0;
+        };
+        const bool silent = quiet(buffer);
+        if (!makeup.isSmoothing() && reductionGain == 1.f) {
+            // Silence stays silence once the filter has settled. A key signal
+            // still has to move the gain.
+            if (silent && settled() && (!compressing || !key || quiet(*key)))
+                return;
+            if (!compressing) {
+                // Only the filter and a fixed gain.
+                if (filtering) {
+                    highPass(buffer.getWritePointer(0), buffer.getWritePointer(1), samples);
+                    if (silent) settle();
+                }
+                const float gain = makeup.getCurrentValue();
+                if (gain != 1.f)
+                    for (int ch = 0; ch < 2; ++ch) {
+                        auto* data = buffer.getWritePointer(ch);
+                        for (int i = 0; i < samples; ++i) data[i] *= gain;
+                    }
+                return;
+            }
+        }
         const float threshold = juce::Decibels::decibelsToGain(thresholdDb);
         const float slope = 1.f - 1.f / juce::jmax(1.f, track.compressorRatio);
         auto* left = buffer.getWritePointer(0);
         auto* right = buffer.getWritePointer(1);
         const auto* detectL=key?key->getReadPointer(0):left;
         const auto* detectR=key?key->getReadPointer(1):right;
-        for (int i = 0; i < buffer.getNumSamples(); ++i) {
+        for (int i = 0; i < samples; ++i) {
             if (filtering) {
                 left[i] = highPass(left[i], channels[0]);
                 right[i] = highPass(right[i], channels[1]);
@@ -81,6 +106,7 @@ public:
             left[i] *= gain;
             right[i] *= gain;
         }
+        if (silent) settle();
     }
 
 private:
@@ -99,6 +125,34 @@ private:
         return (float)-std::expm1(-1000. / (sampleRate * juce::jmax(.1f, ms)));
     }
 
+    bool settled() const noexcept {
+        for (const auto& s : channels) if (s.band != 0 || s.low != 0) return false;
+        return true;
+    }
+    // Drop the rest of a tail that is far below any audio.
+    void settle() noexcept {
+        for (const auto& s : channels)
+            if (std::abs(s.band) > 1.e-30f || std::abs(s.low) > 1.e-30f) return;
+        channels = {};
+    }
+    // The same as below for both sides in one pass.
+    void highPass(float* left, float* right, int samples) noexcept {
+        float band[2]{channels[0].band, channels[1].band}, low[2]{channels[0].low, channels[1].low};
+        for (int i = 0; i < samples; ++i) {
+            const float in[2]{left[i], right[i]};
+            float high[2];
+            for (int ch = 0; ch < 2; ++ch) {
+                high[ch] = (in[ch] - (damping + g) * band[ch] - low[ch]) * a;
+                const float b = g * high[ch] + band[ch];
+                band[ch] = g * high[ch] + b;
+                const float l = g * b + low[ch];
+                low[ch] = g * b + l;
+            }
+            left[i] = high[0];
+            right[i] = high[1];
+        }
+        for (size_t ch = 0; ch < 2; ++ch) channels[ch] = {band[ch], low[ch]};
+    }
     float highPass(float sample, State& state) const {
         const float high = (sample - (damping + g) * state.band - state.low) * a;
         const float band = g * high + state.band;

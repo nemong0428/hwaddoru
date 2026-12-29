@@ -1,5 +1,6 @@
 #pragma once
-#include <JuceHeader.h>
+#include "SetupScan.h"
 namespace hw {
-juce::Component* makeFirstRun(std::function<void()> ready, bool initial=true);
+bool verifySetupPanel();
+juce::Component* makeFirstRun(std::function<void(bool close)> ready, setup::Selection focus={});
 }

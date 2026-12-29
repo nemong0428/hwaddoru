@@ -305,6 +305,10 @@ class AudioEditor final : public Component,public TooltipClient,private Timer {
         const double pos=jlimit(0.,1.-len,where-(where-visible.getStart())*len/visible.getLength());
         visible={pos,pos+len};repaint();
     }
+    void scrollBy(double amount){
+        const double len=visible.getLength(),pos=jlimit(0.,1.-len,visible.getStart()-amount*len*.5);
+        if(pos!=visible.getStart()){visible={pos,pos+len};repaint();}
+    }
     void commit(){
         studio.changed(true);sync();repaint();
     }
@@ -641,7 +645,9 @@ public:
     }
     void mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& w)override{
         if(spectralPanel.isVisible()||pitchPanel.isVisible()||tools.isVisible()||crossPanel.isVisible())return;
-        if(w.deltaY!=0)zoom(std::exp(-1.55*w.deltaY),at(e.position.x));
+        if(e.mods.isCommandDown()){
+            if(w.deltaY!=0&&!w.isInertial)zoom(std::exp(-1.55*w.deltaY),at(e.position.x));
+        }else scrollBy(std::abs(w.deltaX)>std::abs(w.deltaY)?w.deltaX:w.deltaY);
     }
     bool keyPressed(const KeyPress& key)override{
         if(spectralPanel.isVisible())return spectralPanel.keyPressed(key);
@@ -653,6 +659,9 @@ public:
             if(!selectionRange.isEmpty()){selectionRange={};sync();return true;}
             if(auto* win=findParentComponentOfClass<DocumentWindow>())win->closeButtonPressed();
             return true;
+        }
+        if((key.getKeyCode()==KeyPress::deleteKey||key.getKeyCode()==KeyPress::backspaceKey)&&!selectionRange.isEmpty()){
+            studio.showStatus(ko("구간만 지우려면 ‘나누기’로 자른 뒤 Playlist에서 삭제하세요."));return true;
         }
         return studio.keyPressed(key);
     }

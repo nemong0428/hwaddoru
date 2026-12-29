@@ -118,6 +118,7 @@ void Studio::startDraft27(RecoveryDraft22& d){
     copy.panLaw=project.panLaw;copy.master=project.master;copy.loop=project.loop;
     copy.metronome=project.metronome;copy.masterEq=project.masterEq;
     copy.embedMedia=project.embedMedia;
+    copy.gridDivision=project.gridDivision;copy.gridBars=project.gridBars;
     copy.tracks.reserve(project.tracks.size());copy.controlTracks.reserve(project.controlTracks.size());
 }
 bool Studio::advanceDraft27(RecoveryDraft22& d,bool manual){

@@ -22,6 +22,7 @@ std::vector<String> references(const Project& p){
     std::vector<String> files;
     for(const auto& t:p.tracks){
         for(const auto& c:t.audioClips)files.push_back(c.file);
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)files.push_back(pad.file);
         if(t.frozenFile.isNotEmpty())files.push_back(t.frozenFile);
         if(t.instrument=="gm"&&t.pluginXml.isNotEmpty())files.push_back(t.pluginXml);
     }

@@ -25,8 +25,8 @@
     "after": 2
   },
   "learn-11": {
-    "file": "ChannelRack-small.png",
-    "caption": "가로줄마다 악기가 다릅니다. 버튼의 상태와 현재 선택된 줄을 확인하세요.",
+    "file": "StepGridBeat.png",
+    "caption": "한 줄이 타악기 하나입니다. 같은 세로 칸에 켜진 소리는 동시에 울립니다.",
     "after": 1
   },
   "learn-12": {
@@ -61,7 +61,7 @@
   },
   "manual-1": {
     "file": "SetupGuide.png",
-    "caption": "두 항목이 모두 연결돼 있으면 ‘화또루 시작’을 누르세요. 빠진 항목이 있으면 ‘필수 플러그인 한 번에 설치’를 누르세요.",
+    "caption": "‘기본 트랙으로 시작’은 악기 트랙 네 개를, ‘빈 프로젝트’는 트랙 없는 새 곡을 엽니다.",
     "after": 0
   },
   "manual-2": {
@@ -80,58 +80,288 @@
     "after": 0
   },
   "manual-5": {
+    "file": "StepGridBeat.png",
+    "caption": "4번까지 마친 한 마디입니다. 가로 한 칸이 1/16이고, 아래 막대는 Closed Hat의 세기입니다.",
+    "after": 0
+  },
+  "manual-6": {
     "file": "ControlTracks-small.png",
     "caption": "MIDI 컨트롤 트랙에서 신호가 전달될 대상과 채널을 확인하세요.",
     "after": 2
   },
-  "manual-6": {
+  "manual-7": {
     "file": "AudioEditor-small.png",
     "caption": "위쪽의 편집 도구와 아래쪽의 전체 파형을 비교하세요. 곡선은 소리가 커지거나 작아지는 모양입니다.",
     "after": 0
   },
-  "manual-7": {
+  "manual-8": {
+    "file": "DrumSampler.png",
+    "caption": "여덟 개 파일을 C2부터 차례로 넣은 키트입니다. 빈 패드에는 +가 보입니다.",
+    "after": 2
+  },
+  "manual-9": {
     "file": "Recording-small.png",
     "caption": "입력 채널과 녹음 방식을 먼저 고르세요. 장치가 연결되지 않았다면 오른쪽 위 오디오 설정을 여세요.",
     "after": 0
   },
-  "manual-8": {
+  "manual-10": {
     "file": "VersionsSong.png",
     "caption": "편곡 버전의 이름과 저장 시점을 확인한 뒤 불러오세요.",
     "after": 1
   },
-  "manual-9": {
+  "manual-11": {
     "file": "Mixer-small.png",
     "caption": "트랙마다 페이더와 Pan이 있습니다. 오른쪽 끝 Master에서 최종 출력을 확인하세요.",
     "after": 0
   },
-  "manual-10": {
+  "manual-12": {
     "file": "Transfer-small.png",
     "caption": "다른 환경으로 옮기기 전 프로젝트가 참조하는 파일과 악기를 확인하세요.",
     "after": 2
   },
-  "manual-11": {
+  "manual-13": {
     "file": "Export-small.png",
     "caption": "출력 대상, 구간, 파일 형식, 해상도를 위에서부터 차례로 확인하세요.",
     "after": 0
   },
-  "manual-12": {
+  "manual-14": {
     "file": "Small.png",
     "caption": "메인 창 상단의 BPM과 박자, 왼쪽 트랙 이름, 오른쪽 파트의 위치를 찾으세요.",
     "after": 1
   },
-  "manual-13": {
+  "manual-15": {
     "file": "PianoEvents.png",
     "caption": "선택한 음표의 시작 위치와 길이, Pitch와 Velocity를 확인하세요.",
     "after": 0
   },
-  "manual-14": {
+  "manual-16": {
     "file": "AudioEditor-small.png",
     "caption": "위쪽의 편집 도구와 아래쪽의 전체 파형을 비교하세요. 곡선은 소리가 커지거나 작아지는 모양입니다.",
     "after": 0
   },
-  "manual-15": {
+  "manual-17": {
     "file": "Mixer-small.png",
     "caption": "트랙마다 페이더와 Pan이 있습니다. 오른쪽 끝 Master에서 최종 출력을 확인하세요.",
+    "after": 0
+  },
+  "reference-1": {
+    "file": "RecommendedSetup.png",
+    "caption": "‘모두 설치’는 목록에 있는 다섯 항목 중 미설치 항목만 받습니다. 필요한 항목만 따로 설치할 수도 있습니다.",
+    "after": 2
+  },
+  "reference-2": {
+    "file": "AudioDiagnostics-small.png",
+    "caption": "오디오 장치의 상태와 끊김 횟수를 확인합니다. 장치가 없을 때는 수치가 비어 있습니다.",
+    "after": 0
+  },
+  "reference-3": {
+    "file": "Small.png",
+    "caption": "메인 창 상단의 BPM과 박자, 왼쪽 트랙 이름, 오른쪽 파트의 위치를 찾으세요.",
+    "after": 0
+  },
+  "reference-4": {
+    "file": "LayerStart.png",
+    "caption": "Layer에서 한 트랙을 여러 음색으로 나눠 듣습니다. 선택한 음색과 전체 트랙을 구별하세요.",
+    "after": 0
+  },
+  "reference-5": {
+    "file": "CustomToolbar.png",
+    "caption": "첫 줄에서 재생과 녹음을, 둘째 줄에서 편집창을 엽니다.",
+    "after": 0
+  },
+  "reference-6": {
+    "file": "PlaylistCompact.png",
+    "caption": "한 줄이 한 트랙입니다. 파트를 열 때는 색이 있는 직사각형 안쪽을 더블클릭하세요.",
+    "after": 0
+  },
+  "reference-8": {
+    "file": "Arranger-small.png",
+    "caption": "이름을 붙인 구간과 순서를 확인하세요. 변경 전에는 버전을 저장해 두세요.",
+    "after": 0
+  },
+  "reference-9": {
+    "file": "PlaylistDrag.png",
+    "caption": "빈 공간에서 끌어 선택 영역을 만듭니다. 이미 놓인 파트 위에서 끌면 이동할 수 있습니다.",
+    "after": 0
+  },
+  "reference-11": {
+    "file": "ChannelRack-small.png",
+    "caption": "맨 위가 요약 행이고, 아래에 건반마다 한 줄씩 나옵니다. 왼쪽 삼각형으로 트랙을 접거나 펼칩니다.",
+    "after": 0
+  },
+  "reference-12": {
+    "file": "DrumSampler.png",
+    "caption": "왼쪽에서 패드를 고르면 오른쪽에 파형과 설정이 나옵니다. 파형의 두 흰 선이 재생할 구간입니다.",
+    "after": 0
+  },
+  "reference-13": {
+    "file": "PianoRoll-small.png",
+    "caption": "왼쪽은 음높이, 오른쪽은 시간입니다. 상단에서 도구와 Snap을 고르고 아래에서 Velocity를 조절합니다.",
+    "after": 0
+  },
+  "reference-14": {
+    "file": "PianoDense27.png",
+    "caption": "선택한 음표는 밝은 테두리로 보입니다. 아래의 밝은 막대가 같은 음표의 Velocity입니다.",
+    "after": 0
+  },
+  "reference-17": {
+    "file": "PianoEvents.png",
+    "caption": "선택한 음표의 시작 위치와 길이, Pitch와 Velocity를 확인하세요.",
+    "after": 0
+  },
+  "reference-19": {
+    "file": "Browser-small.png",
+    "caption": "Browser에서 후보를 고른 뒤 선택 트랙에 적용할지, 새 트랙을 만들지 확인하세요.",
+    "after": 0
+  },
+  "reference-20": {
+    "file": "LayerStart.png",
+    "caption": "Layer에서 한 트랙을 여러 음색으로 나눠 듣습니다. 선택한 음색과 전체 트랙을 구별하세요.",
+    "after": 0
+  },
+  "reference-21": {
+    "file": "LayerVelocity.png",
+    "caption": "음색이 반응할 Velocity 구간과 경계 설정을 비교해 보세요.",
+    "after": 0
+  },
+  "reference-22": {
+    "file": "Chip-small.png",
+    "caption": "SANA 8BIT 편집 화면입니다. 한 번에 한 설정만 바꾸고 같은 건반을 눌러 보세요.",
+    "after": 0
+  },
+  "reference-25": {
+    "file": "Presets-small.png",
+    "caption": "왼쪽 목록에서 프리셋을 고르면 오른쪽에 저장된 설정이 보입니다.",
+    "after": 0
+  },
+  "reference-26": {
+    "file": "Mixer-small.png",
+    "caption": "트랙마다 페이더와 Pan이 있습니다. 오른쪽 끝 Master에서 최종 출력을 확인하세요.",
+    "after": 0
+  },
+  "reference-27": {
+    "file": "MixerCompare-small.png",
+    "caption": "A와 B를 비교할 때는 같은 구간을 같은 재생 위치부터 들으세요.",
+    "after": 0
+  },
+  "reference-28": {
+    "file": "SoundFX-small.png",
+    "caption": "Sound FX 설정을 원래 값과 비교하면서 소리가 시작되는 부분에 집중해 보세요.",
+    "after": 0
+  },
+  "reference-29": {
+    "file": "SpacePlot-small.png",
+    "caption": "첫 소리와 뒤따르는 잔향을 구분하고, 잔향이 얼마나 길게 남는지 살펴보세요.",
+    "after": 0
+  },
+  "reference-30": {
+    "file": "Delay-small.png",
+    "caption": "반복 간격과 반복되는 양은 서로 다른 설정입니다. 한 번에 하나씩 바꿔 보세요.",
+    "after": 0
+  },
+  "reference-32": {
+    "file": "MasterTools-small.png",
+    "caption": "출력 보호와 미터는 위쪽에 있습니다. 아래의 MONITOR는 들어 볼 때만 적용됩니다.",
+    "after": 0
+  },
+  "reference-34": {
+    "file": "EQ-small.png",
+    "caption": "가로 방향은 주파수, 세로 방향은 세기 변화입니다. 변경 전후를 비교하세요.",
+    "after": 0
+  },
+  "reference-35": {
+    "file": "AutomationGroup23.png",
+    "caption": "여러 레인을 함께 볼 때는 선택한 파라미터와 클립 범위를 먼저 확인하세요.",
+    "after": 0
+  },
+  "reference-36": {
+    "file": "ControlTracks-small.png",
+    "caption": "MIDI 컨트롤 트랙에서 신호가 전달될 대상과 채널을 확인하세요.",
+    "after": 0
+  },
+  "reference-38": {
+    "file": "TakeManager.png",
+    "caption": "녹음한 테이크를 골라 비교합니다. 원래 트랙과 적용할 범위를 먼저 확인하세요.",
+    "after": 0
+  },
+  "reference-39": {
+    "file": "AudioEditor-small.png",
+    "caption": "위쪽의 편집 도구와 아래쪽의 전체 파형을 비교하세요. 곡선은 소리가 커지거나 작아지는 모양입니다.",
+    "after": 0
+  },
+  "reference-41": {
+    "file": "Export-small.png",
+    "caption": "출력 대상, 구간, 파일 형식, 해상도를 위에서부터 차례로 확인하세요.",
+    "after": 0
+  },
+  "reference-46": {
+    "file": "Mixer-small.png",
+    "caption": "트랙마다 페이더와 Pan이 있습니다. 오른쪽 끝 Master에서 최종 출력을 확인하세요.",
+    "after": 0
+  },
+  "reference-47": {
+    "file": "PlaylistDrag.png",
+    "caption": "빈 공간에서 끌어 선택 영역을 만듭니다. 이미 놓인 파트 위에서 끌면 이동할 수 있습니다.",
+    "after": 0
+  },
+  "reference-48": {
+    "file": "PianoEvents.png",
+    "caption": "선택한 음표의 시작 위치와 길이, Pitch와 Velocity를 확인하세요.",
+    "after": 0
+  },
+  "reference-49": {
+    "file": "Recording-small.png",
+    "caption": "입력 채널과 녹음 방식을 먼저 고르세요. 장치가 연결되지 않았다면 오른쪽 위 오디오 설정을 여세요.",
+    "after": 0
+  },
+  "reference-50": {
+    "file": "TimePitch.png",
+    "caption": "길이와 음높이를 각각 조절하고 미리 듣기로 변경 전후를 비교하세요.",
+    "after": 0
+  },
+  "reference-51": {
+    "file": "VersionsSong.png",
+    "caption": "편곡 버전의 이름과 저장 시점을 확인한 뒤 불러오세요.",
+    "after": 0
+  },
+  "reference-52": {
+    "file": "SoundWrite.png",
+    "caption": "노브를 움직여 시간에 따른 변화를 기록하는 예입니다. 끝나면 Write를 해제하세요.",
+    "after": 0
+  },
+  "reference-54": {
+    "file": "PianoDense27.png",
+    "caption": "선택한 음표는 밝은 테두리로 보입니다. 아래의 밝은 막대가 같은 음표의 Velocity입니다.",
+    "after": 0
+  },
+  "reference-55": {
+    "file": "AutomationGroup23.png",
+    "caption": "여러 레인을 함께 볼 때는 선택한 파라미터와 클립 범위를 먼저 확인하세요.",
+    "after": 0
+  },
+  "reference-58": {
+    "file": "MasterTools-small.png",
+    "caption": "출력 보호와 미터는 위쪽에 있습니다. 아래의 MONITOR는 들어 볼 때만 적용됩니다.",
+    "after": 0
+  },
+  "reference-60": {
+    "file": "MidiLearn-small.png",
+    "caption": "MIDI Learn은 하드웨어 조작부와 화면의 기능을 연결합니다. 채널과 CC 번호를 확인하세요.",
+    "after": 0
+  },
+  "reference-61": {
+    "file": "CustomToolbar.png",
+    "caption": "둘째 줄의 버튼을 Mixer부터 배열한 화면입니다.",
+    "after": 0
+  },
+  "reference-64": {
+    "file": "SoundCurve25-small.png",
+    "caption": "Velocity 입력과 실제 반응의 관계를 그래프로 확인하세요.",
+    "after": 0
+  },
+  "reference-65": {
+    "file": "Transfer-small.png",
+    "caption": "다른 환경으로 옮기기 전 프로젝트가 참조하는 파일과 악기를 확인하세요.",
     "after": 0
   },
   "sound-1": {
@@ -199,219 +429,14 @@
     "caption": "A와 B를 비교할 때는 같은 구간을 같은 재생 위치부터 들으세요.",
     "after": 0
   },
-  "reference-1": {
-    "file": "SetupGuide.png",
-    "caption": "두 항목이 모두 연결돼 있으면 ‘화또루 시작’을 누르세요. 빠진 항목이 있으면 ‘필수 플러그인 한 번에 설치’를 누르세요.",
-    "after": 0
+  "sound-14": {
+    "file": "Monginst.png",
+    "caption": "왼쪽이 Monginst에 들어 있는 음색 목록입니다. 오른쪽에서 고른 음색의 음량과 Reverb를 조절합니다.",
+    "after": 1
   },
-  "reference-2": {
-    "file": "AudioDiagnostics-small.png",
-    "caption": "오디오 장치의 상태와 끊김 횟수를 확인합니다. 장치가 없을 때는 수치가 비어 있습니다.",
-    "after": 0
-  },
-  "reference-3": {
-    "file": "Small.png",
-    "caption": "메인 창 상단의 BPM과 박자, 왼쪽 트랙 이름, 오른쪽 파트의 위치를 찾으세요.",
-    "after": 0
-  },
-  "reference-4": {
-    "file": "LayerStart.png",
-    "caption": "Layer에서 한 트랙을 여러 음색으로 나눠 듣습니다. 선택한 음색과 전체 트랙을 구별하세요.",
-    "after": 0
-  },
-  "reference-5": {
-    "file": "CustomToolbar.png",
-    "caption": "첫 줄에서 재생과 녹음을, 둘째 줄에서 편집창을 엽니다.",
-    "after": 0
-  },
-  "reference-6": {
-    "file": "PlaylistCompact.png",
-    "caption": "한 줄이 한 트랙입니다. 파트를 열 때는 색이 있는 직사각형 안쪽을 더블클릭하세요.",
-    "after": 0
-  },
-  "reference-8": {
-    "file": "Arranger-small.png",
-    "caption": "이름을 붙인 구간과 순서를 확인하세요. 변경 전에는 버전을 저장해 두세요.",
-    "after": 0
-  },
-  "reference-9": {
-    "file": "PlaylistDrag.png",
-    "caption": "빈 공간에서 끌어 선택 영역을 만듭니다. 이미 놓인 파트 위에서 끌면 이동할 수 있습니다.",
-    "after": 0
-  },
-  "reference-11": {
-    "file": "ChannelRack-small.png",
-    "caption": "가로줄마다 악기가 다릅니다. 버튼의 상태와 현재 선택된 줄을 확인하세요.",
-    "after": 0
-  },
-  "reference-12": {
-    "file": "PianoRoll-small.png",
-    "caption": "왼쪽은 음높이, 오른쪽은 시간입니다. 상단에서 도구와 Snap을 고르고 아래에서 Velocity를 조절합니다.",
-    "after": 0
-  },
-  "reference-13": {
-    "file": "PianoDense27.png",
-    "caption": "선택한 음표는 밝은 테두리로 보입니다. 아래의 밝은 막대가 같은 음표의 Velocity입니다.",
-    "after": 0
-  },
-  "reference-16": {
-    "file": "PianoEvents.png",
-    "caption": "선택한 음표의 시작 위치와 길이, Pitch와 Velocity를 확인하세요.",
-    "after": 0
-  },
-  "reference-18": {
-    "file": "Browser-small.png",
-    "caption": "Browser에서 후보를 고른 뒤 선택 트랙에 적용할지, 새 트랙을 만들지 확인하세요.",
-    "after": 0
-  },
-  "reference-19": {
-    "file": "LayerStart.png",
-    "caption": "Layer에서 한 트랙을 여러 음색으로 나눠 듣습니다. 선택한 음색과 전체 트랙을 구별하세요.",
-    "after": 0
-  },
-  "reference-20": {
-    "file": "LayerVelocity.png",
-    "caption": "음색이 반응할 Velocity 구간과 경계 설정을 비교해 보세요.",
-    "after": 0
-  },
-  "reference-21": {
-    "file": "Chip-small.png",
-    "caption": "SANA 8BIT 편집 화면입니다. 한 번에 한 설정만 바꾸고 같은 건반을 눌러 보세요.",
-    "after": 0
-  },
-  "reference-24": {
-    "file": "Presets-small.png",
-    "caption": "왼쪽 목록에서 프리셋을 고르면 오른쪽에 저장된 설정이 보입니다.",
-    "after": 0
-  },
-  "reference-25": {
-    "file": "Mixer-small.png",
-    "caption": "트랙마다 페이더와 Pan이 있습니다. 오른쪽 끝 Master에서 최종 출력을 확인하세요.",
-    "after": 0
-  },
-  "reference-26": {
-    "file": "MixerCompare-small.png",
-    "caption": "A와 B를 비교할 때는 같은 구간을 같은 재생 위치부터 들으세요.",
-    "after": 0
-  },
-  "reference-27": {
-    "file": "SoundFX-small.png",
-    "caption": "Sound FX 설정을 원래 값과 비교하면서 소리가 시작되는 부분에 집중해 보세요.",
-    "after": 0
-  },
-  "reference-28": {
-    "file": "SpacePlot-small.png",
-    "caption": "첫 소리와 뒤따르는 잔향을 구분하고, 잔향이 얼마나 길게 남는지 살펴보세요.",
-    "after": 0
-  },
-  "reference-29": {
-    "file": "Delay-small.png",
-    "caption": "반복 간격과 반복되는 양은 서로 다른 설정입니다. 한 번에 하나씩 바꿔 보세요.",
-    "after": 0
-  },
-  "reference-31": {
-    "file": "MasterTools-small.png",
-    "caption": "출력 보호와 미터는 위쪽에 있습니다. 아래의 MONITOR는 들어 볼 때만 적용됩니다.",
-    "after": 0
-  },
-  "reference-33": {
-    "file": "EQ-small.png",
-    "caption": "가로 방향은 주파수, 세로 방향은 세기 변화입니다. 변경 전후를 비교하세요.",
-    "after": 0
-  },
-  "reference-34": {
-    "file": "AutomationGroup23.png",
-    "caption": "여러 레인을 함께 볼 때는 선택한 파라미터와 클립 범위를 먼저 확인하세요.",
-    "after": 0
-  },
-  "reference-35": {
-    "file": "ControlTracks-small.png",
-    "caption": "MIDI 컨트롤 트랙에서 신호가 전달될 대상과 채널을 확인하세요.",
-    "after": 0
-  },
-  "reference-37": {
-    "file": "TakeManager.png",
-    "caption": "녹음한 테이크를 골라 비교합니다. 원래 트랙과 적용할 범위를 먼저 확인하세요.",
-    "after": 0
-  },
-  "reference-38": {
-    "file": "AudioEditor-small.png",
-    "caption": "위쪽의 편집 도구와 아래쪽의 전체 파형을 비교하세요. 곡선은 소리가 커지거나 작아지는 모양입니다.",
-    "after": 0
-  },
-  "reference-40": {
-    "file": "Export-small.png",
-    "caption": "출력 대상, 구간, 파일 형식, 해상도를 위에서부터 차례로 확인하세요.",
-    "after": 0
-  },
-  "reference-45": {
-    "file": "Mixer-small.png",
-    "caption": "트랙마다 페이더와 Pan이 있습니다. 오른쪽 끝 Master에서 최종 출력을 확인하세요.",
-    "after": 0
-  },
-  "reference-46": {
-    "file": "PlaylistDrag.png",
-    "caption": "빈 공간에서 끌어 선택 영역을 만듭니다. 이미 놓인 파트 위에서 끌면 이동할 수 있습니다.",
-    "after": 0
-  },
-  "reference-47": {
-    "file": "PianoEvents.png",
-    "caption": "선택한 음표의 시작 위치와 길이, Pitch와 Velocity를 확인하세요.",
-    "after": 0
-  },
-  "reference-48": {
-    "file": "Recording-small.png",
-    "caption": "입력 채널과 녹음 방식을 먼저 고르세요. 장치가 연결되지 않았다면 오른쪽 위 오디오 설정을 여세요.",
-    "after": 0
-  },
-  "reference-49": {
-    "file": "TimePitch.png",
-    "caption": "길이와 음높이를 각각 조절하고 미리 듣기로 변경 전후를 비교하세요.",
-    "after": 0
-  },
-  "reference-50": {
-    "file": "VersionsSong.png",
-    "caption": "편곡 버전의 이름과 저장 시점을 확인한 뒤 불러오세요.",
-    "after": 0
-  },
-  "reference-51": {
-    "file": "SoundWrite.png",
-    "caption": "노브를 움직여 시간에 따른 변화를 기록하는 예입니다. 끝나면 Write를 해제하세요.",
-    "after": 0
-  },
-  "reference-53": {
-    "file": "PianoDense27.png",
-    "caption": "선택한 음표는 밝은 테두리로 보입니다. 아래의 밝은 막대가 같은 음표의 Velocity입니다.",
-    "after": 0
-  },
-  "reference-54": {
-    "file": "AutomationGroup23.png",
-    "caption": "여러 레인을 함께 볼 때는 선택한 파라미터와 클립 범위를 먼저 확인하세요.",
-    "after": 0
-  },
-  "reference-57": {
-    "file": "MasterTools-small.png",
-    "caption": "출력 보호와 미터는 위쪽에 있습니다. 아래의 MONITOR는 들어 볼 때만 적용됩니다.",
-    "after": 0
-  },
-  "reference-59": {
-    "file": "MidiLearn-small.png",
-    "caption": "MIDI Learn은 하드웨어 조작부와 화면의 기능을 연결합니다. 채널과 CC 번호를 확인하세요.",
-    "after": 0
-  },
-  "reference-60": {
-    "file": "CustomToolbar.png",
-    "caption": "둘째 줄의 버튼을 Mixer부터 배열한 화면입니다.",
-    "after": 0
-  },
-  "reference-63": {
-    "file": "SoundCurve25-small.png",
-    "caption": "Velocity 입력과 실제 반응의 관계를 그래프로 확인하세요.",
-    "after": 0
-  },
-  "reference-64": {
-    "file": "Transfer-small.png",
-    "caption": "다른 환경으로 옮기기 전 프로젝트가 참조하는 파일과 악기를 확인하세요.",
-    "after": 0
+  "sound-16": {
+    "file": "DrumSampler.png",
+    "caption": "음량, 팬, 음정과 재생 구간을 패드마다 따로 정합니다.",
+    "after": 1
   }
 }

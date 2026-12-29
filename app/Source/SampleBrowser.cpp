@@ -1,3 +1,4 @@
+#include "PixelIcons.h"
 #include "EditorStyle21.h"
 #include "SampleBrowser.h"
 #include "Studio.h"
@@ -339,7 +340,7 @@ class SampleBrowser final : public Component, public DragAndDropContainer, publi
     const File tagStorage=storage.getSiblingFile("sample-tags-v1.json");
     samples::Tags23 tags;
     TextEditor tagEdit;
-    TextButton saveTags,tagged,repeat,autoListen;
+    TextButton saveTags,tagged,repeat,autoListen,drumSampler{"Drum Sampler"};
     Slider previewLevel;
     int autoDelay=0;
     bool draggingCue=false,restartCue=false;
@@ -680,15 +681,13 @@ class SampleBrowser final : public Component, public DragAndDropContainer, publi
         if(!item)return;
         g.fillAll(selected?selection:row%2?editor21::surface:editor21::base);
         if(selected){g.setColour(accent);g.fillRect(0,0,3,height);}
-        Path star;
-        star.addStar({17.f,height*.5f},5,4.3f,8.6f);
-        if (favorites.contains(item->file)){g.setColour(warning);g.fillPath(star);}
-        else {g.setColour(keyWhite);g.strokePath(star,PathStrokeType(1.1f));}
+        const bool starred=favorites.contains(item->file);
+        g.setColour(starred?warning:keyWhite);
+        pixel::centred(g,starred?pixel::star:pixel::starOutline,17.f,height*.5f);
         const int type=width-155;
         const int size=width-85;
         if(item->directory){
-            g.setColour(accent);g.fillRoundedRectangle(38.f,13.f,17.f,11.f,2);
-            g.fillRoundedRectangle(38.f,10.f,8.f,6.f,2);
+            g.setColour(accent);pixel::centred(g,pixel::folder,46.f,height*.5f);
         } else {
             g.setColour(trackColour(4));
             for (int i=0;i<5;++i){
@@ -721,7 +720,10 @@ public:
                                                       &favorite,&query,&format,&recursive,&list})addAndMakeVisible(c);
         for(auto* b : {&choose,&up,&home,&saveFolder,&reload,&allStars,&clear,&play,&add,&favorite})
             b->setWantsKeyboardFocus(false);
-        for(auto* b:{&saveTags,&tagged,&autoListen,&repeat}){
+        drumSampler.setComponentID("sampleDrumKit");
+        drumSampler.setTooltip(ko("선택한 드럼 키트를 열거나 새 키트를 만듭니다. 목록의 파일을 패드로 끌어 놓으세요."));
+        drumSampler.onClick=[this]{stop();studio.openDrumSampler();};
+        for(auto* b:{&saveTags,&tagged,&autoListen,&repeat,&drumSampler}){
             editor21::style(*b,"field");b->setWantsKeyboardFocus(false);addAndMakeVisible(b);
         }
         addAndMakeVisible(tagEdit);addAndMakeVisible(previewLevel);
@@ -729,7 +731,7 @@ public:
         tagged.setComponentID("sampleTagList");repeat.setComponentID("sampleLoop");
         autoListen.setComponentID("sampleAuto");previewLevel.setComponentID("sampleLevel");
         editor21::style(tagEdit);tagEdit.setInputRestrictions(560);tagEdit.setTitle(ko("파일 태그"));
-        tagEdit.setFont(FontOptions(14));tagEdit.setJustification(Justification::centredLeft);
+        tagEdit.setFont(FontOptions(14));tagEdit.setJustification(Justification::centredLeft);tagEdit.setIndents(4,0);
         tagEdit.setTextToShowWhenEmpty(ko("태그를 공백으로 구분해 입력"),keyWhite);
         tagEdit.setTooltip(ko("Enter로 저장 · Esc로 취소\n태그를 모두 지운 뒤 저장하면 삭제됩니다."));
         tagEdit.onReturnKey=[this]{setTags();list.grabKeyboardFocus();};
@@ -815,9 +817,11 @@ public:
     }
     void resized() override {
         const int w=getWidth(),h=getHeight();
-        choose.setBounds(15,14,126,32);
-        up.setBounds(149,14,65,32);
-        home.setBounds(222,14,65,32);
+        const bool compact=w<802;
+        choose.setBounds(15,14,compact?100:126,32);
+        up.setBounds(compact?121:149,14,compact?47:65,32);
+        home.setBounds(compact?174:222,14,compact?47:65,32);
+        drumSampler.setBounds(compact?227:295,14,compact?124:139,32);
         saveFolder.setBounds(w-362,14,131,32);
         allStars.setBounds(w-223,14,106,32);
         reload.setBounds(w-109,14,94,32);
@@ -844,7 +848,7 @@ public:
         const auto k=key.getKeyCode();
         if (key.getModifiers().isCommandDown() && k=='F'){query.grabKeyboardFocus();query.selectAll();return true;}
         if(query.hasKeyboardFocus(true)||tagEdit.hasKeyboardFocus(true))return false;
-        if(k==KeyPress::escapeKey){stop();return true;}
+        if(k==KeyPress::escapeKey&&playing()){stop();return true;}
         if(k==KeyPress::spaceKey && !key.getModifiers().isAnyModifierKeyDown()){togglePlay();return true;}
         if(k==KeyPress::backspaceKey && up.isEnabled()){up.triggerClick();return true;}
         return false;
@@ -956,7 +960,7 @@ public:
             if(info->approximate) text(ko("파형 요약"),area.getX()+7,area.getY(),110,ink,13);
         } else {
             const String prompt=mediaError.isNotEmpty()?mediaError:infoJob?ko("파형을 읽는 중…"):
-                selectedFolder?ko("더블클릭으로 폴더 열기"):ko("파일을 선택하면 파형과 길이를 확인할 수 있습니다.");
+                selectedFolder?ko("더블클릭으로 폴더 열기"):String();
             text(prompt,area.getX()+12,area.getCentreY()-12,area.getWidth()-24,mediaError.isEmpty()?keyWhite:warning,14,Justification::centred);
         }
         const String region=info?samples::clockText(cue*info->duration)+"  –  "+samples::clockText(cue*info->duration+length()):ko("파형 드래그로 구간 선택");

@@ -82,11 +82,14 @@ const $=sel=>document.querySelector(sel);
 const {tabs,chapters,pictures,downloads,credit,preview}=JSON.parse($('#data').textContent);
 const article=$('article'),main=$('main'),toc=$('#toc'),input=$('#q'),modal=$('dialog');
 const clean=s=>s.normalize('NFKC').toLowerCase().replace(/[\s_.-]/g,'');
-const aliases=new Map(Object.entries({미디:'MIDI',믹서:'Mixer',믹서창:'Mixer',오토메이션:'Automation',오토메이션편집:'Automation',레이어:'Layer',벨로시티:'Velocity',리버브:'Reverb',딜레이:'Delay',플레이리스트:'Playlist',템포:'BPM',파미신스:'FAMISYNTH',사나:'SANA',바이얼:'Vial',몽인스트:'Monginst',팝컷:'Pop Cut',팝컷그랜드:'Pop Cut Grand',익스포트:'내보내기',피아노롤:'Piano Roll',피아노롤편집:'Piano Roll',솔로:'Solo',뮤트:'Mute',플러그인검사:'플러그인 점검'}));
+const aliases=new Map(Object.entries({미디:'MIDI',믹서:'Mixer',믹서창:'Mixer',오토메이션:'Automation',오토메이션편집:'Automation',레이어:'Layer',벨로시티:'Velocity',리버브:'Reverb',딜레이:'Delay',플레이리스트:'Playlist',템포:'BPM',파미신스:'FAMISYNTH',사나:'SANA',바이얼:'Vial',몽인스트:'Monginst',히카리:'Hikari Grand',히카리그랜드:'Hikari Grand',팝컷:'Hikari Grand',팝컷그랜드:'Hikari Grand',popcut:'Hikari Grand',popcutgrand:'Hikari Grand',익스포트:'내보내기',피아노롤:'Piano Roll',피아노롤편집:'Piano Roll',스텝그리드:'Step Grid',스텝시퀀서:'Step Grid',채널랙:'Step Grid',드럼샘플러:'Drum Sampler',솔로:'Solo',뮤트:'Mute',플러그인검사:'플러그인 점검'}));
 const alias=s=>aliases.get(clean(s))||s;
 const previewLink=URL.createObjectURL(new Blob([Uint8Array.from(atob(preview.split(',')[1]),ch=>ch.charCodeAt(0))],{type:'audio/mpeg'}));
 const byId=id=>chapters.find(c=>c.id===id);
-const index=chapters.map(c=>clean([c.title,c.intro,c.fig?.caption,...c.sections.flatMap(s=>[s.heading,s.body])].join(' ')));
+const index=chapters.map(c=>{
+  const text=clean([c.title,c.intro,c.fig?.caption,...c.sections.flatMap(s=>[s.heading,s.body])].join(' '));
+  return text.includes('hikarigrand')?text+clean('히카리그랜드 팝컷그랜드 PopCutGrand'):text;
+});
 const last=tabs.map((_,i)=>chapters.find(c=>c.tab===i)), offsets=new Map();
 let active=0,current=null,results=[],words=[],scale=17;
 function node(parent,name,txt,css){
@@ -118,7 +121,7 @@ function draw(c){
   }
   if(c.id==='lab-1'){
     const box=node(article,'div','','callout');
-    node(box,'p','기존 작업을 저장하고 ‘빈 실습’을 내려받으세요. 화또루에서 열어 Cmd/Ctrl+Shift+S로 다른 이름으로 저장합니다. 소리가 나지 않으면 도움말 → 업데이트…에서 소리 라이브러리를 받으세요. Piano 01을 더블클릭하고 ‘기본’ 도구와 Snap을 켠 뒤 격자를 1/4로 맞춰 2단계부터 시작하세요. 앱에서 바로 연습하려면 작업 화면에서 F1 → 작곡 입문 → 실습 바로가기를 누르세요.');
+    node(box,'p','기존 작업을 저장하고 ‘빈 실습’을 내려받으세요. 화또루에서 열어 Cmd/Ctrl+Shift+S로 다른 이름으로 저장합니다. 두 실습 파일은 내장 GM 피아노로 연주됩니다. Piano 01을 더블클릭하고 ‘기본’ 도구와 Snap을 켠 뒤 격자를 1/4로 맞춰 2단계부터 시작하세요. 앱에서 바로 연습하려면 작업 화면에서 F1 → 작곡 입문 → 실습 바로가기를 누르세요.');
     node(box,'p','완성 예시 미리 듣기  ·  Salamander Grand Piano  ·  10초');
     const player=node(box,'audio');player.controls=true;player.preload='metadata';player.src=previewLink;
     player.setAttribute('aria-label','작은별 여덟 마디 미리 듣기');
@@ -187,7 +190,7 @@ function step(n){if(!current)return;const c=results[results.indexOf(current)+n];
 function size(d){scale=Math.min(24,Math.max(14,scale+d));document.documentElement.style.setProperty('--size',scale+'px');$('#up').disabled=scale===24;$('#down').disabled=scale===14;}
 tabs.forEach((label,i)=>{node($('nav'),'button',label).onclick=()=>go(last[i].id);});
 $('#menu').onclick=()=>menu(!document.body.classList.contains('open'));
-$('#jump').onclick=()=>words.length?reset():go(['lab-1','manual-12','sound-8'][active]);
+$('#jump').onclick=()=>words.length?reset():go(active===0?'lab-1':chapters.find(c=>active===1?c.group==='용어집':c.title==='Piano와 8BIT 겹치기').id);
 $('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);
 $('#up').onclick=()=>size(1);$('#down').onclick=()=>size(-1);
 $('#zoom').onclick=$('#close').onclick=()=>modal.close();

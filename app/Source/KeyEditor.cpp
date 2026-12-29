@@ -84,7 +84,7 @@ public:
         undo.getProperties().set("hwTool","undo");
         redo.getProperties().set("hwTool","redo");
         for(auto* tab:{&smart,&pen})tab->getProperties().set("hwTool","nav");
-        for(auto* action:{&ghost,&multi,&follow,&more,&midiToggle,&minus,&plus,&fit,&copy,&remove,&findNotes,&noteActions})
+        for(auto* action:{&snap,&quantize,&ghost,&multi,&follow,&more,&midiToggle,&minus,&plus,&fit,&copy,&remove,&findNotes,&noteActions})
             action->getProperties().set("hwTool","text");
         undo.setTooltip(ko("실행 취소   Cmd/Ctrl+Z"));
         redo.setTooltip(ko("다시 실행   Cmd/Ctrl+Shift+Z"));
@@ -98,7 +98,7 @@ public:
         pen.setTooltip(ko("그리기   2\n빈 곳에서 오른쪽으로 끌어 음표 길이 지정"));
         smart.onClick = [this] { choose(PianoRoll::Smart); };
         pen.onClick = [this] { choose(PianoRoll::Draw); };
-        tool.setTitle(ko("다른 도구"));
+        tool.setTitle(ko("다른 도구"));editor21::style(tool);editor21::style(grid);
         tool.setComponentID("pianoTools");
         tool.setTooltip(ko("선택   1   음표 위에서도 영역 드래그\n지우기   3\n나누기   4\n브러시   5\n마우스와 표시 설정"));
         for(int i : {1,3,4,5})tool.addItem(toolName(i,false),i+1);
@@ -186,13 +186,13 @@ public:
         velocityDown.onClick = [this] { piano.adjustVelocity(-5); };
         velocityUp.onClick = [this] { piano.adjustVelocity(5); };
         percentage.setTitle(ko("선택 음표 배율"));
-        percentage.setFont(FontOptions(14));
+        percentage.setFont(FontOptions(14));percentage.setJustification(Justification::centred);percentage.setIndents(4,0);
         percentage.setInputRestrictions(3,"0123456789");
         percentage.setText("80",false);
         percentage.setSelectAllWhenFocused(true);
         percentage.onReturnKey = [this] { piano.grabKeyboardFocus(); };
         percentage.onEscapeKey = [this] { piano.grabKeyboardFocus(); };
-        percentage.setTooltip(ko("1~400%\n길이 또는 강약 버튼을 눌러 적용"));
+        percentage.setTooltip(ko("1~400%\n‘길이’ 또는 ‘Velocity’ 버튼을 눌러 적용"));
         auto apply = [this](bool toVelocity) {
             const auto factor=jlimit(1,400,percentage.getText().getIntValue());
             if (percentage.getText().isEmpty()) return;
@@ -214,7 +214,7 @@ public:
             title.setFont(FontOptions(13));
             field.setTitle(titles[i]);
             field.setComponentID("note"+titles[i]);
-            field.setFont(FontOptions(14));
+            field.setFont(FontOptions(14));field.setJustification(Justification::centredLeft);field.setIndents(4,0);
             field.setInputRestrictions(i==4?4:10, i == 4 ? "-0123456789" : i >= 2 ? "0123456789" : "0123456789.");
             field.setSelectAllWhenFocused(true);
             field.onEscapeKey = [this] { piano.grabKeyboardFocus(); };
@@ -229,8 +229,8 @@ public:
         values[0].setTooltip(ko("파트 시작부터의 위치 · beat"));
         values[1].setTooltip(ko("음표 길이 · beat"));
         values[2].setTooltip(ko("MIDI 음높이 · 0~127"));
-        values[3].setTooltip(ko("강약 · 1~127"));
-        values[4].setTooltip(ko("Note Pan   N\n왼쪽 -100 · 가운데 0 · 오른쪽 100\nSalamander, VCSL, VSCO 2 CE, GM 전용"));
+        values[3].setTooltip(ko("Velocity · 1~127"));
+        values[4].setTooltip(ko("Note Pan   N\n왼쪽 -100 · 가운데 0 · 오른쪽 100\nSalamander, VCSL, VSCO 2 CE, GM, Drum Sampler 전용"));
         addAndMakeVisible(findNotes);
         findNotes.setComponentID("findNotes");
         findNotes.setWantsKeyboardFocus(false);
@@ -674,7 +674,7 @@ private:
         fit{ko("전체")}, legato{"Legato"}, human{"Humanize"}, scaleApply{ko("Scale 적용")},
         insert{ko("코드 삽입")}, glue{ko("잇기")}, trim{ko("겹침 정리")}, velocityDown{ko("Vel −5")},
         velocityUp{"Vel +5"};
-    TextButton part, multi{"Multi"}, lengthScale{ko("길이")}, velocityScale{ko("강약")};
+    TextButton part, multi{"Multi"}, lengthScale{ko("길이")}, velocityScale{"Velocity"};
     TextEditor percentage;
     Slider strength, swing;
     Label info, strengthTitle, swingTitle;

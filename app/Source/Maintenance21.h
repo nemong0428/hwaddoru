@@ -3,12 +3,13 @@
 #include "EditorStyle21.h"
 #include "LocalBuild21.h"
 #include "SampleLibrary.h"
+#include "Update.h"
 
 namespace hw::local21 {
 class Settings final:public Component {
     static String tr21(const char* s){return String::fromUTF8(s);}
     Studio& studio;
-    File data,config,flag,active=activeSamples21(),chosen;
+    File data,flag,chosen;
     std::vector<Build> builds;
     TextButton browse{tr21("폴더 연결…")},reset{tr21("기본값")},reveal{tr21("폴더 열기")},
                recovery{tr21("자동 저장 폴더")},protect{tr21("보호 모드")},change{tr21("버전 전환…")},locate{tr21("위치 보기")};
@@ -18,17 +19,26 @@ class Settings final:public Component {
     bool warning=false;
     void tell(String message,bool problem=false){status=message;warning=problem;repaint();}
     void inspect(){
-        const auto info=inspectBanks21(chosen);
-        summary=info.banks?String(info.patches)+tr21("개 음색    ")+String(info.banks)+tr21("개 뱅크    ")+File::descriptionOfSizeInBytes(info.bytes):tr21("연결된 샘플을 찾을 수 없습니다.");
-        if(chosen!=active)summary+=tr21("    ·    재시작 후 적용");
-        reset.setEnabled(config.existsAsFile());reveal.setEnabled(chosen.isDirectory());
+        int count=0,banks=0;
+        int64 bytes=0;
+        chosen=defaultSamples21();
+        bool first=true;
+        for(const auto* id:{"vcsl","salamander","vsco2"}){
+            const auto info=sampleInfo21(id);
+            if(!info.banks)continue;
+            count+=info.patches;banks+=info.banks;bytes+=info.bytes;
+            if(first){chosen=info.folder;first=false;}
+        }
+        summary=banks?String(count)+tr21("개 음색    ")+String(banks)+tr21("개 뱅크    ")+File::descriptionOfSizeInBytes(bytes):tr21("창 → 소리 라이브러리에서 설치하거나 기존 폴더를 연결하세요.");
+        reset.setEnabled(linkedSamples21());reveal.setEnabled(chosen.isDirectory());
+        reveal.setTooltip(tr21("아래에 표시된 첫 번째 라이브러리 위치를 엽니다."));
     }
     void link(File folder,bool useDefault){
-        if(!inspectBanks21(folder).banks){tell(tr21("Salamander, VCSL, VSCO 2가 모두 들어 있는 SampleLibraries 폴더를 선택하세요."),true);return;}
-        if(!(useDefault?config.deleteFile():config.replaceWithText(folder.getFullPathName()))){
-            tell(tr21("샘플 경로를 저장하지 못했습니다."),true);return;
+        if(update::service().state().task==update::State::Task::samples){tell(tr21("진행 중인 라이브러리 설치가 끝난 뒤 연결하세요."));return;}
+        if(!linkSamples21(useDefault?File():folder)){
+            tell(tr21("온전한 음색과 뱅크가 있는 폴더인지, 설정을 저장할 수 있는지 확인하세요."),true);return;
         }
-        chosen=folder;inspect();tell(tr21("경로 저장 완료 · 앱을 다시 연 뒤 새 위치의 샘플을 사용합니다."));
+        inspect();tell(tr21("새 위치를 저장했습니다. 사용 중인 음색은 프로젝트를 다시 열면 바뀝니다."));
     }
     void selectBuild(){
         int n=versions.getSelectedItemIndex();
@@ -53,8 +63,8 @@ class Settings final:public Component {
             });
     }
 public:
-    Settings(Studio& owner,File directory):studio(owner),data(directory),config(data.getChildFile("sample-path.txt")),
-        flag(data.getChildFile("safe-vst.flag")),chosen(active),builds(available(File::getSpecialLocation(File::currentExecutableFile))){
+    Settings(Studio& owner,File directory):studio(owner),data(directory),
+        flag(data.getChildFile("safe-vst.flag")),builds(available(File::getSpecialLocation(File::currentExecutableFile))){
         for(auto* b:{&browse,&reset,&reveal,&recovery,&protect,&change,&locate}){
             addAndMakeVisible(b);editor21::style(*b,(b==&browse||b==&change||b==&protect)?"field":"text");
         }
@@ -88,29 +98,22 @@ public:
         };
         protect.setClickingTogglesState(true);
         protect.setToggleState(flag.existsAsFile(),dontSendNotification);
-        protect.setButtonText(tr21("다음 실행 보호"));
-        protect.setTooltip(tr21("다음에 화또루를 열 때 VST3 악기와 FX를 불러오지 않음"));
+        protect.setButtonText(tr21("다음 실행도 보호 모드"));
+        protect.setTooltip(tr21("다음에 화또루를 열 때 외부 VST3 악기와 FX를 불러오지 않음"));
         protect.onClick=[this]{
             bool enabled=protect.getToggleState();
             if(!(enabled?flag.replaceWithText("1"):flag.deleteFile())){
                 protect.setToggleState(!enabled,dontSendNotification);tell(tr21("보호 모드 설정 저장 실패"),true);return;
             }
-            tell(enabled?tr21("다음 실행부터 외부 플러그인과 내장 VST3를 끕니다."):tr21("다음 실행부터 플러그인을 다시 불러옵니다."));
+            tell(enabled?tr21("다음 실행부터 외부 플러그인을 끕니다."):tr21("다음 실행부터 플러그인을 다시 불러옵니다."));
         };
         inspect();
-        if(config.existsAsFile()){
-            auto path=config.loadFileAsString().trim();
-            if(File::isAbsolutePath(path)&&File(path)!=active){
-                if(inspectBanks21(File(path)).banks){chosen=File(path);inspect();}
-                else tell(tr21("지정한 샘플 위치를 읽을 수 없어 기본 위치를 사용합니다."),true);
-            }
-        }
         if(status.isEmpty())tell(tr21("프로젝트와 샘플 파일은 이 화면에서 복사하거나 삭제하지 않습니다."));
         setSize(742,504);
     }
     void resized()override{
         browse.setBounds(24,147,124,30);reveal.setBounds(152,147,102,30);reset.setBounds(258,147,80,30);
-        protect.setBounds(24,267,124,30);recovery.setBounds(152,267,156,30);
+        protect.setBounds(24,267,164,30);recovery.setBounds(192,267,156,30);
         versions.setBounds(24,357,getWidth()-292,32);
         change.setBounds(getWidth()-256,357,122,32);locate.setBounds(getWidth()-126,357,104,32);
     }
@@ -124,12 +127,12 @@ public:
             g.drawText(text,24,y,w-48,24,Justification::centredLeft,true);
         };
         label("HWADDORU    "+String(JUCE_APPLICATION_VERSION_STRING),12,studio_ui::accent,true);
-        label(tr21("샘플 라이브러리"),61,studio_ui::ink,true);
-        label(summary,89,studio_ui::accent);label(chosen.getFullPathName(),114,secondary);
+        label(tr21("소리 라이브러리"),61,studio_ui::ink,true);
+        label(summary,89,studio_ui::accent);label(tr21("첫 번째 위치  ")+chosen.getFullPathName(),114,secondary);
         line(193);
         label(tr21("자동 저장과 복구"),207,studio_ui::ink,true);
-        label(studio.audio.safePlugins?tr21("현재 보호 모드입니다. 다음 실행에도 유지하려면 아래 버튼을 켜세요."):
-              tr21("45초마다 변경 사항을 확인합니다. 다음 실행 보호를 켜면 VST3를 불러오지 않습니다."),235,secondary);
+        label(studio.audio.safePlugins?tr21("지금은 보호 모드입니다. 아래 버튼을 끄고 화또루를 다시 열면 외부 플러그인을 불러옵니다."):
+              tr21("45초마다 변경 사항을 확인합니다. 보호 모드로 열면 외부 VST3를 불러오지 않습니다."),235,secondary);
         line(313);label(tr21("이 컴퓨터의 다른 버전"),322,studio_ui::ink,true);
         label(versionNote,399,secondary);
         label(status,getHeight()-34,warning?Colour(0xffffa9b5):studio_ui::accent);

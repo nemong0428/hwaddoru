@@ -11,6 +11,7 @@ inline Shortcut shortcutFor(const juce::KeyPress& key,bool editingText=false){
     if(command&&!alt){
         if(k=='S')return shift?Shortcut::saveAs:Shortcut::save;
         if(k=='Z')return shift?Shortcut::redo:Shortcut::undo;
+        if(k=='Y'&&!shift)return Shortcut::redo;
         if(k=='E')return shift?Shortcut::exportMidi:Shortcut::split;
         if(shift&&k=='T')return Shortcut::addTrack;
         if(shift&&(k==juce::KeyPress::backspaceKey||k==juce::KeyPress::deleteKey))return Shortcut::deleteTrack;

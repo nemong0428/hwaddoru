@@ -40,7 +40,8 @@ static String route(const Track& t){
 static String voice(const Track& t){
     String s=instrumentLabel(t);
     if(t.instrument=="vst3") {
-        if(auto xml=parseXML(t.pluginXml))s=xml->getStringAttribute("name",s);
+        if(isMonginst(t))s=soundLabel(t);
+        else if(auto xml=parseXML(t.pluginXml))s=xml->getStringAttribute("name",s);
     }else if(t.instrument=="gm"){
         s=t.midiChannel==10?String("GM Drum Kit"):String(MidiMessage::getGMInstrumentName(jlimit(0,127,t.gmProgram)));
     }else if(isSampleLibrary(t.instrument)&&t.samplePatch.isNotEmpty())s=samplePatchName(t.instrument,t.samplePatch);

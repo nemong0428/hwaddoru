@@ -99,7 +99,30 @@
     check(legacy&&repeat(),"Ten Save As transfers and in-place saves retain relative media names, bytes and Freeze signatures");
     const auto before=newFile.loadFileAsString();
     source.tracks.front().pluginXml=sandbox.getChildFile("unavailable.sf2").getFullPathName();
-    check(moved&&writeProject(newFile,source).failed()&&newFile.loadFileAsString()==before,
-          "An unavailable external SF2 leaves the last saved project unchanged");
+    // Losing one file must not keep the rest of the work from being saved.
+    source.title="Edited after the loss";
+    Project partly;
+    check(moved&&writeProject(newFile,source).wasOk()&&newFile.loadFileAsString()!=before&&readProject(newFile,partly).wasOk()&&
+          partly.title==source.title&&partly.tracks.front().pluginXml==source.tracks.front().pluginXml,
+          "A project with an unavailable SF2 saves and keeps its reference");
+    const auto lostMedia=File(partly.tracks.front().audioClips.empty()?String():partly.tracks.front().audioClips[0].file);
+    const auto away=sandbox.getChildFile("elsewhere.hwaddoru");
+    Project later;
+    check(lostMedia.existsAsFile()&&lostMedia.deleteFile()&&writeProject(newFile,partly).wasOk()&&
+          !newFile.loadFileAsString().contains(lostMedia.getParentDirectory().getFullPathName())&&
+          readProject(newFile,later).wasOk()&&later.tracks.front().audioClips[0].file==lostMedia.getFullPathName()&&
+          writeProject(away,later).wasOk()&&readProject(away,later).wasOk()&&
+          later.tracks.front().audioClips[0].file==lostMedia.getFullPathName(),
+          "Lost media stays relative beside its project and absolute after Save As");
+   #if JUCE_WINDOWS
+    const String foreign="/Volumes/USB/kick.wav";
+   #else
+    const String foreign="D:/Samples/kick.wav";
+   #endif
+    later.tracks.front().audioClips[0].file=foreign;
+    check(writeProject(away,later).wasOk()&&readProject(away,later).wasOk()&&writeProject(away,later).wasOk()&&
+          readProject(away,later).wasOk()&&later.tracks.front().audioClips[0].file==foreign&&
+          File(foreign).getFileName()=="kick.wav",
+          "A path from the other OS survives saving here");
     sandbox.deleteRecursively();
 }

@@ -27,7 +27,7 @@ class OutputPanel final : public Component, private Timer {
     int meterY()const{return row(3)+8;}
     int modeY()const{return getHeight()-65;}
     static String level(float linear){
-        return linear>1.e-5f?String(Decibels::gainToDecibels(linear),1):text("−∞");
+        return linear>1.e-5f?String(Decibels::gainToDecibels(linear),1):String("--");
     }
     void button(TextButton& b,const char* id,const String& tip) {
         b.setComponentID(id);b.setWantsKeyboardFocus(false);b.setTooltip(tip);addAndMakeVisible(b);
@@ -115,7 +115,7 @@ class OutputPanel final : public Component, private Timer {
         auto c=gr?warning:trackColour(i==0?0:4);
         g.setFont(FontOptions(14.f));
         g.setColour(ink);g.drawText(gr?"Gain Reduction":i?"Output":"Input",left,y,width-97,21,Justification::centredLeft);
-        String s=gr?String(held[i],1)+" dB":(held[i]>0?String(held[i]-60.f,1):text("−∞"))+" dBFS";
+        String s=gr?String(held[i]<=-.05f?held[i]:0.f,1)+" dB":(held[i]>0?String(held[i]-60.f,1):String("--"))+" dBFS";
         g.setColour(!gr&&held[i]>60?trackColour(5):c);
         g.drawText(s,left,y,width,21,Justification::centredRight);
         y+=25;
@@ -174,7 +174,7 @@ public:
     ~OutputPanel()override{stopTimer();studio.audio.setMasterListenMode(0);}
     void visibilityChanged()override{if(!isShowing()&&studio.audio.masterListenMode()!=0)setMode(0);}
     bool keyPressed(const KeyPress& key)override{
-        if(key==KeyPress::escapeKey){setMode(0);return true;}
+        if(key==KeyPress::escapeKey&&modes[0].isVisible()&&!modes[0].getToggleState()){setMode(0);return true;}
         if(key==KeyPress::spaceKey&&!locked()){studio.togglePlayback();sync();return true;}
         if(key.getModifiers().isCommandDown()&&key.getKeyCode()=='Z'&&!locked()){
             if(key.getModifiers().isShiftDown())studio.redo();else studio.undo();
@@ -207,7 +207,7 @@ public:
         }
         int y=meterY();
         label(text("통합 음량"),22,y,84,42,muted);
-        label((std::isfinite(integrated)?String(integrated,1):text("−∞"))+" LUFS",107,y,117,42,ink,15);
+        label((std::isfinite(integrated)?String(integrated,1):String("--"))+" LUFS",107,y,117,42,ink,15);
         label("True Peak",235,y,88,42,muted);
         label(level(truePeak)+" dBTP",326,y,w-465,42,truePeak>1?warning:ink,15);
         const int my=modeY();

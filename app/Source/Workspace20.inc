@@ -47,7 +47,7 @@ void Studio::setupWorkspace(){
     positionLabel.setColour(Label::backgroundColourId,Colour(0xff252432));
     positionLabel.setJustificationType(Justification::centred);
     for(auto* l:{&tempoLabel,&snapLabel})l->setColour(Label::textColourId,Colour(0xffc9c5da));
-    for(auto* c:{&meter,&snapBox,&instrument}){
+    for(ComboBox* c:std::initializer_list<ComboBox*>{&meter,&snapBox,&instrument}){
         c->setColour(ComboBox::backgroundColourId,Colour(0xff3e3b50));
         c->setColour(ComboBox::outlineColourId,Colour(0xff4a465a));
     }
@@ -76,8 +76,8 @@ void Studio::resetWorkspace(){
     centre(editorWindow.get(),1100,720);centre(mixerWindow.get(),1100,720);
     centre(browserWindow.get(),830,620);centre(rackWindow.get(),1000,580);
     centre(helpWindow.get(),940,660);
-    if(auto* w=settingsWindow.get())
-        if(w&&!dynamic_cast<AudioProcessorEditor*>(w->getContentComponent()))centre(w,w->getWidth(),w->getHeight());
+    for(auto& w:settingsWindow)
+        if(!dynamic_cast<AudioProcessorEditor*>(w->getContentComponent()))centre(w.get(),w->getWidth(),w->getHeight());
     showStatus(String::fromUTF8("창 배치 초기화됨"));
 }
 void Studio::historyMenu(bool forward){
@@ -123,9 +123,17 @@ void Studio::historyReady27(bool forward,int count){
         piano.clearSelection();
     selectedTrack=state.track;selectedClip=state.clip;selectedAudio=state.audio;
     state.materialize();
+    // Undo edits the music. Rows stay unfolded and the chosen key stays chosen.
+    state.data.gridDivision=project.gridDivision;state.data.gridBars=project.gridBars;
+    for(auto& t:state.data.tracks)
+        for(const auto& now:project.tracks)if(now.id==t.id){
+            if(now.instrument==t.instrument){t.grid.expanded=now.grid.expanded;t.grid.pitch=now.grid.pitch;}
+            break;
+        }
     // Replace the message of the edit being undone, but let loading errors show.
     showStatus((forward?tr("Redo"):tr("Undo"))+(count>1?"   "+String(count)+String::fromUTF8("단계"):String()));
-    applyProject(std::move(state.data),true,true);
+    // A file or plug-in that was missing before is no reason for a message box on undo.
+    if(const auto trouble=applyProject(std::move(state.data),true,true);trouble.isNotEmpty())showStatus(trouble);
     dirty=true;
 }
 void Studio::undo(){moveHistory(false,1);}
@@ -203,7 +211,7 @@ class Panel final:public Component {
         name.setText(selected?shelf.items[(size_t)i].name:String(),false);
         applyLayout.setEnabled(selected);renameLayout.setEnabled(selected);deleteLayout.setEnabled(selected);
         if(selected)message(ko("저장한 배치 · 창 ")+String((int)shelf.items[(size_t)i].windows.size())+ko("개 · 트랙 높이 ")+String(shelf.items[(size_t)i].height));
-        else message(ko("현재 창의 크기와 위치, 트랙 높이, 트랙 설정 표시와 툴바를 함께 저장합니다."));
+        else message({});
     }
     void fill(int index){
         presets.clear(dontSendNotification);
@@ -221,7 +229,7 @@ class Panel final:public Component {
     }
     void update(Toolbar23 next){
         unarm();
-        if(studio.applyToolbar23(next))message(ko("툴바 변경됨 · 숨긴 버튼의 단축키도 사용할 수 있습니다."));
+        if(studio.applyToolbar23(next))message(ko("툴바 변경됨"));
         else message(ko("툴바를 저장하지 못했습니다."),true);
         sync();
     }
@@ -276,6 +284,7 @@ public:
         }
         setup(standard,"기본 툴바","wsDefault");
         setup(saveLayout,"현재 배치 저장","wsSave");
+        saveLayout.setTooltip(ko("창 크기와 위치, 트랙 높이, 트랙 설정 표시, 툴바 저장"));
         setup(applyLayout,"적용","wsApply");setup(renameLayout,"이름 변경","wsRename");setup(deleteLayout,"삭제","wsDelete");
         applyLayout.setColour(TextButton::buttonColourId,studio_ui::accent);
         applyLayout.setColour(TextButton::textColourOffId,studio_ui::bg);
@@ -321,7 +330,6 @@ public:
             g.setFont(FontOptions((float)size));g.setColour(c);g.drawText(t,x,y,width,24,Justification::centredLeft,true);
         };
         label(ko("툴바"),21,14,76,accent,17);
-        label(ko("버튼을 숨기거나 표시 순서를 바꿀 수 있습니다."),98,14,w-246,keyWhite,13);
         const int row=step();
         for(int i=0;i<Toolbar23::count;++i){
             int y=52+i*row;
@@ -330,7 +338,6 @@ public:
         }
         g.setColour(editor21::divider);g.drawHorizontalLine(h-194,18.f,(float)w-18);
         label(ko("창 배치"),21,h-180,85,accent,17);
-        label(ko("닫힌 창은 다음에 열 때 저장한 위치를 사용합니다."),106,h-180,w-134,keyWhite,13);
         label(status,20,h-48,w-40,failed?warning:accent,13);
     }
 };

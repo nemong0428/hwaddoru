@@ -1,4 +1,5 @@
 #pragma once
+#include "PixelIcons.h"
 #include "Appearance.h"
 
 namespace hw::editor21 {
@@ -19,6 +20,7 @@ inline void style(juce::Slider& slider){
     slider.setColour(juce::Slider::backgroundColourId,divider);
 }
 inline void style(juce::TextEditor& editor){
+    editor.setJustification(juce::Justification::centredLeft);editor.setIndents(4,0);
     editor.setColour(juce::TextEditor::backgroundColourId,inset);
     editor.setColour(juce::TextEditor::outlineColourId,divider);
     editor.setColour(juce::TextEditor::focusedOutlineColourId,studio_ui::accent);
@@ -27,10 +29,8 @@ struct SearchField final:juce::TextEditor {
     SearchField(){style(*this);setIndents(30,0);}
     void paintOverChildren(juce::Graphics& g) override {
         juce::TextEditor::paintOverChildren(g);
-        const float x=13.f,y=getHeight()*.5f-1;
         g.setColour(hasKeyboardFocus(true)?studio_ui::accent:secondary);
-        g.drawEllipse(x-5,y-5,10,10,1.5f);
-        g.drawLine(x+3.5f,y+3.5f,x+7.5f,y+7.5f,1.6f);
+        hw::pixel::centred(g,hw::pixel::search,15.f,getHeight()*.5f);
     }
 };
 }

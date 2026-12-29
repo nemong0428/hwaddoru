@@ -7,6 +7,19 @@ umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 unset CDPATH TAR_OPTIONS ZIPINFO ZIPINFOOPT
 exec </dev/null
+
+# The app removes its session file on cancel. Let EXIT traps clean up;
+# killing a shell with a mounted installer could leave the image attached.
+session=''
+if [[ ${1:-} == --session ]]; then
+    [[ $# -ge 2 && "$2" == /* ]] || exit 1
+    session=$2
+    shift 2
+fi
+check_session() {
+    [[ -z "$session" || ( -f "$session" && ! -L "$session" ) ]] || exit 1
+}
+check_session
 [[ $# == 0 && "$HOME" == /* && "$HOME" != / ]] || exit 1
 
 url='https://kilohearts.com/data/install/_/mac'
@@ -24,6 +37,7 @@ verify() {
 }
 
 launch() {
+    check_session
     /usr/bin/open "$1" || exit 1
     exit 0
 }
@@ -36,8 +50,11 @@ done
 /bin/mkdir -p "$cache" || exit 1
 [[ -O "$cache" && -w "$cache" ]] || exit 1
 if [[ -e "$cache/$name" || -L "$cache/$name" ]]; then
-    verify "$cache/$name" || exit 3
-    launch "$cache/$name"
+    if verify "$cache/$name"; then launch "$cache/$name"; fi
+    # A damaged copy in our own cache would fail every retry. Fetch it again.
+    [[ -d "$cache/$name" && ! -L "$cache/$name" && -O "$cache/$name" ]] || exit 3
+    check_session
+    /bin/rm -rf "$cache/$name" || exit 1
 fi
 
 stage=$(/usr/bin/mktemp -d "$cache/.fetch.XXXXXXXX") || exit 1
@@ -64,6 +81,7 @@ trap 'exit 1' HUP INT TERM PIPE
 /usr/bin/curl -q --fail --silent --show-error --location --max-redirs 5 \
     --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
     --max-filesize 134217728 --output "$archive" "$url" || exit 2
+check_session
 bytes=$(/usr/bin/stat -f %z "$archive") || exit 3
 (( bytes > 0 && bytes <= 134217728 )) || exit 3
 
@@ -78,15 +96,24 @@ elif [[ "$(/usr/bin/tail -c 512 "$archive" | /usr/bin/head -c 4)" == koly ]]; th
     /bin/mkdir "$mount_point" || exit 1
     /usr/bin/hdiutil attach -quiet -readonly -nobrowse -noautoopen -noautofsck \
         -mountpoint "$mount_point" "$archive" || exit 3
-    verify "$mount_point/$name" || exit 3
+    [[ -d "$mount_point/$name" && ! -L "$mount_point/$name" ]] || exit 3
+    size=$(/usr/bin/du -skx "$mount_point/$name" | /usr/bin/cut -f 1) || exit 3
+    [[ "$size" =~ ^[0-9]+$ ]] && (( size <= 262144 )) || exit 3
     /usr/bin/ditto -X "$mount_point/$name" "$stage/$name" || exit 1
     detach_image || exit 1
 else
     exit 3
 fi
 
+# The vendor's image carries Finder display data on the app, which a strict
+# signature check refuses. It is not signed content. Drop it from our copy
+# only, then verify everything before the app is opened.
+for attribute in com.apple.FinderInfo com.apple.ResourceFork; do
+    /usr/bin/xattr -drs "$attribute" "$stage/$name" 2>/dev/null
+done
 verify "$stage/$name" || exit 3
 # Keep the verified app alive after this script returns to Hwaddoru.
+check_session
 /bin/mv -n "$stage/$name" "$cache/" || exit 1
 [[ ! -e "$stage/$name" ]] || exit 1
 verify "$cache/$name" || exit 3

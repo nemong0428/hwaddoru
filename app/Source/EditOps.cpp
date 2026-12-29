@@ -230,7 +230,7 @@ void PianoLayers::load(const Project& p, int ti, int ci, bool multi) {
         const auto& t = p.tracks[track];
         const auto& notes = t.clips[part].notes;
         owners.insert(owners.end(), notes.size(), (int)rows.size());
-        rows.push_back({track, part, t.id, t.instrument == "gm" || isSampleLibrary(t.instrument)});
+        rows.push_back({track, part, t.id, t.instrument == "gm" || t.instrument == "drumsampler" || isSampleLibrary(t.instrument)});
         flat.notes.insert(flat.notes.end(), notes.begin(), notes.end());
     };
     const auto& focus = p.tracks[ti].clips[ci];

@@ -52,8 +52,8 @@
     // submitted job before reusing this storage in the next channel phase.
     auto queue=std::make_unique<NativePool22>();
     queue->prepare();
-    std::array<std::atomic<int>,limits21::tracks> seen{};
-    const int sizes[]={1,2,3,4,7,15,96,257,512};
+    std::array<std::atomic<int>,NativePool22::capacity> seen{};
+    const int sizes[]={1,2,3,4,7,15,96,512,NativePool22::capacity};
     bool exact=true;
     if(queue->threads()>0){
         for(int pass=0;pass<900&&exact;++pass){
@@ -65,7 +65,7 @@
                 seen[k].fetch_add(1,std::memory_order_relaxed);
             };
             for(int i=0;i<count;i++)exact&=queue->channel(mark,i);
-            if(count==limits21::tracks)exact&=!queue->channel(mark,0);
+            if(count==NativePool22::capacity)exact&=!queue->channel(mark,0);
             exact&=queue->render()==count;
             exact&=queue->render()==0;
             for(size_t i=0;i<seen.size();++i)exact&=seen[i].load()==int(i<(size_t)count);

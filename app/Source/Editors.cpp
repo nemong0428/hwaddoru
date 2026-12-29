@@ -1,6 +1,8 @@
 #include "Editors.h"
 #include "VelocityControl25.h"
 #include "SampleLibrary.h"
+#include "InstrumentLabel.h"
+#include "SetupScan.h"
 namespace hw {
 using namespace juce;
 namespace {
@@ -67,10 +69,9 @@ private:
 
 class SampleEditor final : public Component, private ListBoxModel, private MidiKeyboardState::Listener, private Timer {
 public:
-    explicit SampleEditor(Studio& owner)
-        : studio(owner), trackId(owner.track()->id), library(owner.track()->instrument),
-          patches(samplePatches(library)), current(owner.track()->samplePatch) {
-        if (current.isEmpty() && !patches.isEmpty()) current=patches[0];
+    SampleEditor(Studio& owner,const String& kind)
+        : studio(owner), trackId(owner.track()->id), library(kind), monginst(kind=="monginst"),
+          patches(monginst?monginstSounds():samplePatches(kind)), current(playing(*owner.track())) {
         for (auto* component : std::initializer_list<Component*>{&keyboard,&audition,&velocity,&level,&pan,&reverb,&curve,&suggest})
             addAndMakeVisible(component);
 
@@ -83,7 +84,7 @@ public:
             group.setTitle(String::fromUTF8("악기군"));
             group.addItem(String::fromUTF8("전체 악기군"),1);
             for (const auto& id : patches) {
-                const auto category=samplePatchGroup(library,id);
+                const auto category=groupOf(id);
                 if (category.isNotEmpty()) groups.addIfNotAlreadyThere(category);
             }
             groups.sortNatural();
@@ -92,7 +93,7 @@ public:
             group.onChange=[this]{ filter(); };
             search.setTitle(String::fromUTF8("음색 검색"));
             search.setTextToShowWhenEmpty(String::fromUTF8("음색 검색"),muted);
-            search.setFont(FontOptions(15));search.setJustification(Justification::centredLeft);
+            search.setFont(FontOptions(15));search.setJustification(Justification::centredLeft);search.setIndents(4,0);
             search.onTextChange=[this]{ filter(); };
             search.onEscapeKey=[this]{ search.clear(); results.grabKeyboardFocus(); };
             search.onReturnKey=[this]{
@@ -110,11 +111,17 @@ public:
         setupTrackSlider(reverb,&Track::space,0,1,0,"Reverb");
         setupTrackSlider(curve,&Track::velocityCurve25,.25,4,1,"Curve");
         sound25::setupCurve(curve);
-        suggest.setComponentID("sampleGain25");
-        suggest.setTooltip(String::fromUTF8("이 음색의 권장 Level을 트랙에 적용합니다.\nCmd/Ctrl+Z로 되돌릴 수 있습니다."));
+        suggest.setComponentID(monginst?"monginstEditor":"sampleGain25");
+        suggest.setTooltip(monginst?String::fromUTF8("프리셋과 노브가 있는 Monginst 창 열기"):
+            String::fromUTF8("이 음색의 권장 Level을 트랙에 적용합니다.\nCmd/Ctrl+Z로 되돌릴 수 있습니다."));
         suggest.onClick=[this]{
             const int index=trackIndex();
             if(index<0||studio.busy())return;
+            if(monginst){
+                if(studio.selectedTrack!=index)studio.select(index,0);
+                studio.openInstrument();
+                return;
+            }
             auto& t=studio.project.tracks[(size_t)index];
             const auto gain=sampleGain25(library,t.samplePatch);
             if(t.gain==gain)return;
@@ -127,7 +134,7 @@ public:
         velocity.onValueChange();
         audition.onClick=[this]{
             const int strength=roundToInt(velocity.getValue());
-            const int target=samplePreviewNote(library,current,articulation.getSelectedId()-1,
+            const int target=monginst?60:samplePreviewNote(library,current,articulation.getSelectedId()-1,
                                                 sound25::velocity(strength,(float)curve.getValue()));
             preview(target,(float)strength/127.f);
         };
@@ -200,14 +207,14 @@ public:
         g.drawHorizontalLine(42,0,(float)getWidth());
         g.setColour(ink);
         g.setFont(FontOptions(18,Font::bold));
-        g.drawText(sampleLibraryName(library),heading.translated(0,-4),Justification::centredLeft,true);
+        g.drawText(monginst?String("Monginst"):sampleLibraryName(library),heading.translated(0,-4),Justification::centredLeft,true);
         g.setColour(muted);
         g.setFont(FontOptions(14));
         g.drawText(name,trackTitle.translated(0,-4),Justification::centredRight,true);
         g.setColour(accent);
         g.setFont(FontOptions(16,Font::bold));
-        g.drawFittedText(samplePatchName(library,current),patchTitle,Justification::centredLeft,2,.85f);
-        if (!hasFilters() && hasBrowser()) label(g,samplePatchGroup(library,current),bankTitle,muted,16);
+        g.drawFittedText(current.isEmpty()?String::fromUTF8("왼쪽에서 음색을 고르세요"):titleOf(current),patchTitle,Justification::centredLeft,2,.85f);
+        if (!hasFilters() && hasBrowser()) label(g,monginst?String::fromUTF8("음색"):groupOf(current),bankTitle,muted,16);
         for (auto* slider : {&level,&pan,&reverb})
             label(g,slider->getTitle(),{patchTitle.getX(),slider->getY(),65,28});
         label(g,"Curve",{patchTitle.getX(),curve.getY(),59,curve.getHeight()});
@@ -233,6 +240,7 @@ public:
 private:
     Studio& studio;
     const String trackId,library;
+    const bool monginst;
     const StringArray patches;
     String current,name,rangeText;
     StringArray groups,matches;
@@ -247,12 +255,20 @@ private:
     Rectangle<int> heading,trackTitle,patchTitle,rangeTitle,velocityTitle,bankTitle;
     bool filtering=false;
 
-    bool hasBrowser() const { return patches.size()>1; }
+    String titleOf(const String& id) const { return monginst?id:samplePatchName(library,id); }
+    String groupOf(const String& id) const { return monginst?String("Piano"):samplePatchGroup(library,id); }
+    bool owns(const Track& t) const { return (monginst?isMonginst(t):t.instrument==library) && t.frozenFile.isEmpty(); }
+    // Empty while the track still plays another instrument.
+    String playing(const Track& t) const {
+        if (monginst) return isMonginst(t)?patches[0]:String();
+        return t.samplePatch.isEmpty()&&!patches.isEmpty()?patches[0]:t.samplePatch;
+    }
+    bool hasBrowser() const { return monginst || patches.size()>1; }
     bool hasFilters() const { return patches.size()>2; }
     int trackIndex() const {
         for (size_t i=0;i<studio.project.tracks.size();++i) {
             const auto& t=studio.project.tracks[i];
-            if (t.id==trackId && t.instrument==library && t.frozenFile.isEmpty()) return (int)i;
+            if (t.id==trackId && owns(t)) return (int)i;
         }
         return -1;
     }
@@ -274,14 +290,19 @@ private:
 
     void timerCallback() override {
         const int index=trackIndex();
-        setEnabled(index>=0);
-        if (index<0) return;
-        const auto& track=studio.project.tracks[(size_t)index];
+        if (monginst) {
+            // The list stays usable, so a sound can be picked before the track has one.
+            for (auto* c : std::initializer_list<Component*>{&keyboard,&audition,&velocity,&level,&pan,&reverb,&curve,&suggest})
+                c->setEnabled(index>=0);
+        } else setEnabled(index>=0);
+        const auto found=std::find_if(studio.project.tracks.begin(),studio.project.tracks.end(),[&](const Track& t){ return t.id==trackId; });
+        if (found==studio.project.tracks.end() || (index<0 && !monginst)) return;
+        const auto& track=*found;
         if (name!=track.name) { name=track.name; repaint(); }
         auto sync=[](Slider& slider,float value){
             if (!slider.isMouseButtonDown() && !slider.hasKeyboardFocus(true)) slider.setValue(value,dontSendNotification);
         };
-        const String actual=track.samplePatch.isEmpty()&&!patches.isEmpty()?patches[0]:track.samplePatch;
+        const String actual=playing(track);
         if(actual!=current){current=actual;updateRange();if(hasBrowser())filter();}
         if(!curve.isMouseButtonDown()&&!curve.hasKeyboardFocus(true)&&std::abs(curve.getValue()-track.velocityCurve25)>.00001){
             curve.setValue(track.velocityCurve25,dontSendNotification);repaint();
@@ -292,8 +313,8 @@ private:
     }
 
     void updateRange() {
-        suggest.setButtonText(String::fromUTF8("권장 ")+Decibels::toString(Decibels::gainToDecibels(sampleGain25(library,current)),1));
-        const auto range=sampleNoteRange(library,current);
+        suggest.setButtonText(monginst?String::fromUTF8("악기 편집"):String::fromUTF8("권장 ")+Decibels::toString(Decibels::gainToDecibels(sampleGain25(library,current)),1));
+        const auto range=monginst?Range<int>(21,109):sampleNoteRange(library,current);
         const auto switches=sampleSwitchMap(library,current);
         rangeText.clear();
         if (!range.isEmpty()) {
@@ -347,9 +368,9 @@ private:
         auto words=StringArray::fromTokens(search.getText().trim()," \t","");
         words.removeEmptyStrings();
         for (const auto& id : patches) {
-            const auto category=samplePatchGroup(library,id);
+            const auto category=groupOf(id);
             if (group.getSelectedId()>1 && category!=group.getText()) continue;
-            const auto text=samplePatchName(library,id)+" "+category+" "+id;
+            const auto text=titleOf(id)+" "+category+" "+id;
             if (std::all_of(words.begin(),words.end(),[&](const String& word){ return text.containsIgnoreCase(word); }))
                 matches.add(id);
         }
@@ -362,7 +383,7 @@ private:
     }
     int getNumRows() override { return matches.size(); }
     String getNameForRow(int row) override {
-        return isPositiveAndBelow(row,matches.size()) ? samplePatchName(library,matches[row]) : String();
+        return isPositiveAndBelow(row,matches.size()) ? titleOf(matches[row]) : String();
     }
     String getTooltipForRow(int row) override { return getNameForRow(row); }
     void paintListBoxItem(int row,Graphics& g,int width,int height,bool selected) override {
@@ -373,10 +394,18 @@ private:
             g.fillRect(0,6,3,height-12);
         }
         label(g,getNameForRow(row),{12,1,width-20,19},selected?accent:ink,15);
-        label(g,samplePatchGroup(library,matches[row]),{12,20,width-20,16},muted,13);
+        label(g,groupOf(matches[row]),{12,20,width-20,16},muted,13);
     }
     void selectedRowsChanged(int row) override {
-        if (filtering || !isPositiveAndBelow(row,matches.size()) || matches[row]==current || trackIndex()<0) return;
+        if (filtering || !isPositiveAndBelow(row,matches.size()) || matches[row]==current || (trackIndex()<0 && !monginst)) return;
+        if (monginst) {
+            const Component::SafePointer<SampleEditor> safe(this);
+            const bool loaded=studio.setInstrumentPlugin(setup::monginst(),trackId);
+            if (!safe) return;
+            if (!loaded) { filter(); return; }
+            timerCallback();
+            return;
+        }
         if (!studio.setSamplePatch(trackId,library,matches[row])) { filter(); return; }
         current=matches[row];
         updateRange();
@@ -386,5 +415,5 @@ private:
 };
 
 }
-Component* makeSampleEditor(Studio& s){return new SampleEditor(s);}
+Component* makeSampleEditor(Studio& s,const String& library){return new SampleEditor(s,library);}
 }

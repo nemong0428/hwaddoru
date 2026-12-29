@@ -12,129 +12,272 @@ extern "C" __declspec(dllimport) int __stdcall ReadProcessMemory(void*, const vo
 
 namespace hw {
 using namespace juce;
-File defaultSamples21() {
-    auto parent = File::getSpecialLocation(File::currentExecutableFile).getParentDirectory();
-#if JUCE_MAC
-    const auto resources = parent.getSiblingFile("Resources");
-    const auto bundled = resources.getChildFile("SampleLibraries");
-    // Only local development bundles opt into the shared, read-only banks.
-    // Keep the signed app free of links that point outside its bundle.
-    if (!bundled.isDirectory() && resources.getChildFile("SharedSamples.local").existsAsFile()) {
-        auto workspace = parent;
-        for (int i = 0; i < 5; ++i) workspace = workspace.getParentDirectory();
-        return workspace.getChildFile("work/sampler-040/SampleLibraries");
-    }
-    if (bundled.isDirectory()) return bundled;
-    // The public app is delivered without the banks, which stay outside its signature.
-    return File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Hwaddoru/SampleLibraries");
-#else
-    return parent.getChildFile("Instruments/SampleLibraries");
-#endif
-}
+namespace {
+constexpr const char* libraryIds[]{"vcsl","salamander","vsco2"};
+using Bank = std::shared_ptr<MemoryMappedFile>;
+struct PatchMap;
+String bankName(const String& instrument, int number) { return instrument + "-" + String(number) + ".pcm"; }
 
-SampleInfo21 inspectBanks21(const File& folder){
+// A loader holds one snapshot from catalog lookup through mapping and read-ahead.
+// Detached catalogs can die immediately, playing tracks retain their own PCM mappings.
+struct Library {
+    struct Patch { var item; std::bitset<128> keys; };
     SampleInfo21 info;
-    const auto catalog=folder.getChildFile("catalog.json");
-    if(!catalog.existsAsFile()||catalog.getSize()>16*1024*1024)return info;
-    const auto root=JSON::parse(catalog);
-    std::map<String,int64> sizes;
-    for(auto id:{"salamander","vcsl","vsco2"}){
-        const auto* entries=root[id].getArray();
-        if(!entries||entries->isEmpty())return info;
-        std::set<String> ids;
+    StringArray ids;
+    std::map<String,Patch> patches;
+    mutable CriticalSection guard;
+    mutable std::map<int,std::weak_ptr<MemoryMappedFile>> mappings;
+    mutable std::map<String,std::weak_ptr<const PatchMap>> compiled;
+
+    const Patch* find(const String& key)const{
+        if(ids.isEmpty())return nullptr;
+        const auto it=patches.find(key.isEmpty()?ids[0]:key);
+        return it==patches.end()?nullptr:&it->second;
+    }
+    bool load(const File& folder,const String& id,const var& root){
+        const auto* entries=root[Identifier(id)].getArray();
+        const int count=id=="vcsl"?183:id=="salamander"?2:75;
+        const int banks=id=="vcsl"?12:id=="salamander"?3:5;
+        if(!entries||entries->size()!=count)return false;
+        std::vector<int64> ends((size_t)banks);
         for(const auto& patch:*entries){
             const auto key=patch["id"].toString();
-            auto* regions=patch["regions"].getArray();
-            if(key.isEmpty()||!ids.insert(key).second||!regions||regions->isEmpty())return info;
+            const auto* regions=patch["regions"].getArray();
+            if(key.isEmpty()||patches.contains(key)||!regions||regions->isEmpty()||regions->size()>4096)return false;
+            auto& entry=patches[key];
+            entry.item=patch;
+            ids.add(key);
             for(const auto& r:*regions){
-                int bank=r["bank"],channels=r["channels"],bits=r["bits"],frames=r["frames"],rate=r["rate"];
-                int64 pos=r["start"];
-                if(!r.hasProperty("bank")||!r.hasProperty("start")||!isPositiveAndBelow(bank,4096)||
+                const int bank=r["bank"],channels=r["channels"],bits=r["bits"],frames=r["frames"],rate=r["rate"];
+                const int64 pos=r["start"];
+                const int lo=r["lokey"],hi=r["hikey"],seq=r.getProperty("seq_length",1),step=r.getProperty("seq_position",1);
+                const bool pedal=(int)r.getProperty("on_locc64",-1)>=0;
+                if(!r.hasProperty("bank")||!r.hasProperty("start")||!isPositiveAndBelow(bank,banks)||
                    (channels!=1&&channels!=2)||(bits!=16&&bits!=24)||frames<2||rate<8000||rate>192000||
-                   !isPositiveAndBelow((int)r["offset"],frames)||pos<0)return info;
-                auto name=String(id)+"-"+String(bank)+".pcm";
-                if(!sizes.contains(name)){
-                    auto f=folder.getChildFile(name);
-                    if(!f.existsAsFile())return info;
-                    sizes[name]=f.getSize();info.bytes+=sizes[name];
-                }
-                if(pos>sizes[name]||int64(frames)*channels*(bits/8)>sizes[name]-pos)return info;
-            }
-            ++info.patches;
-        }
-    }
-    info.banks=(int)sizes.size();
-    return info;
-}
-File activeSamples21(){
-    // Pin one catalog and its PCM files together for the lifetime of the process.
-    static const auto path=[]{
-        const auto config=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Hwaddoru/sample-path.txt");
-        if(config.existsAsFile()&&config.getSize()<32768){
-            const auto text=config.loadFileAsString().trim();
-            if(File::isAbsolutePath(text)&&inspectBanks21(File(text)).banks>0)return File(text);
-        }
-        return defaultSamples21();
-    }();
-    return path;
-}
-namespace {
-File libraryFolder(){return activeSamples21();}
-
-struct Catalog {
-    struct Library {
-        StringArray ids;
-        std::map<String, var> patches;
-    };
-    std::map<String, Library> libraries;
-    Catalog() {
-        const auto file = libraryFolder().getChildFile("catalog.json");
-        if (file.getSize() > 16 * 1024 * 1024)
-            return;
-        const auto root = JSON::parse(file);
-        for (auto id : {"salamander", "vcsl", "vsco2"}) {
-            if (const auto* entries = root[id].getArray()) {
-                auto& library = libraries[id];
-                for (const auto& patch : *entries) {
-                    auto key = patch["id"].toString();
-                    if (key.isNotEmpty() && patch["regions"].isArray()) {
-                        library.patches.emplace(key, patch);
-                        library.ids.add(key);
-                    }
-                }
+                   !isPositiveAndBelow((int)r["offset"],frames)||pos<0||pos>(int64(1)<<32)||
+                   step<1||step>seq||(!pedal&&(lo<0||lo>hi||hi>127)))return false;
+                auto& end=ends[(size_t)bank];
+                end=jmax(end,pos+int64(frames)*channels*(bits/8));
+                if(!pedal&&!(bool)r["release"])
+                    for(int n=lo;n<=hi;++n)entry.keys.set((size_t)n);
             }
         }
+        // The packer writes each bank exactly through its last region. Detect
+        // missing, truncated or oversized banks without hashing gigabytes at launch.
+        int64 bytes=0;
+        for(int index=0;index<banks;++index){
+            const auto file=folder.getChildFile(bankName(id,index));
+            const auto expected=ends[(size_t)index];
+            if(!expected||!file.existsAsFile()||file.getSize()!=expected)return false;
+            bytes+=expected;
+        }
+        info={count,banks,bytes,folder,false};
+        return true;
     }
 };
 
-const Catalog::Library* libraryFor(const String& instrument) {
-    static const Catalog catalog;
-    auto it = catalog.libraries.find(instrument);
-    return it == catalog.libraries.end() ? nullptr : &it->second;
+using LibraryPtr=std::shared_ptr<const Library>;
+using Links=std::map<String,File>;
+struct CatalogScan {
+    // Parse a legacy combined catalog once even when resolving three libraries.
+    std::map<String,var> roots;
+    LibraryPtr resolve(const std::vector<File>& locations,const String& id){
+        auto missing=std::make_shared<Library>();
+        for(const auto& location:locations){
+            if(location==File()||!location.isDirectory())continue;
+            for(const auto& dir:{location.getChildFile(id),location}){
+                if(!dir.isDirectory())continue;
+                const auto file=dir.getChildFile("catalog.json");
+                const bool catalog=file.existsAsFile();
+                auto [it,fresh]=roots.try_emplace(file.getFullPathName());
+                if(fresh&&catalog&&file.getSize()<=16*1024*1024)it->second=JSON::parse(file);
+                if(it->second.hasProperty(Identifier(id))){
+                    auto library=std::make_shared<Library>();
+                    if(library->load(dir,id,it->second))return library;
+                }
+                // A combined catalog can legitimately accompany only the VCSL banks.
+                if(!missing->info.damaged&&((dir.getFileName()==id&&catalog)||
+                   dir.getNumberOfChildFiles(File::findFiles,id+"-*.pcm")>0)){
+                    missing->info.damaged=true;
+                    missing->info.folder=dir;
+                }
+            }
+        }
+        return missing;
+    }
+};
+
+struct Catalog {
+    Links links;
+    std::map<String,LibraryPtr> libraries;
+    int64 revision=0;
+};
+struct Registry {
+    CriticalSection writer,reader;
+    File testRoot;
+    std::shared_ptr<const Catalog> current;
+};
+Registry& registry(){static Registry r;return r;}
+
+File oldLocation(){
+    auto parent=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory();
+   #if JUCE_MAC
+    const auto resources=parent.getSiblingFile("Resources");
+    const auto bundled=resources.getChildFile("SampleLibraries");
+    if(!bundled.isDirectory()&&resources.getChildFile("SharedSamples.local").existsAsFile()){
+        for(int i=0;i<5;++i)parent=parent.getParentDirectory();
+        return parent.getChildFile("work/sampler-040/SampleLibraries");
+    }
+    return bundled;
+   #else
+    return parent.getChildFile("Instruments/SampleLibraries");
+   #endif
 }
 
-var findPatch(const String& instrument, const String& patch) {
-    auto* library = libraryFor(instrument);
-    if (!library || library->ids.isEmpty())
-        return {};
-    auto it = library->patches.find(patch.isEmpty() ? library->ids[0] : patch);
-    return it == library->patches.end() ? var() : it->second;
+Links readLinks(){
+    const auto data=sampleData21(),config=data.getChildFile("sample-paths.json");
+    Links links;
+    if(config.existsAsFile()){
+        if(config.getSize()>256*1024)return {};
+        const auto json=JSON::parse(config);
+        for(auto id:libraryIds){
+            const auto path=json[id].toString();
+            if(File::isAbsolutePath(path))links[id]=File(path);
+        }
+    }else{
+        // Keep the previous single-folder setting intact for older builds.
+        const auto old=data.getChildFile("sample-path.txt");
+        if(old.existsAsFile()&&old.getSize()<32768){
+            const auto path=old.loadFileAsString().trim();
+            if(File::isAbsolutePath(path))for(auto id:libraryIds)links[id]=File(path);
+        }
+    }
+    return links;
 }
 
-// Only map banks used by the current patch. All tracks share read-only sample pages.
-using Bank = std::shared_ptr<MemoryMappedFile>;
-String bankName(const String& instrument, int number) { return instrument + "-" + String(number) + ".pcm"; }
-Bank loadBank(const String& instrument, int number) {
-    static CriticalSection guard;
-    static std::map<String, std::weak_ptr<MemoryMappedFile>> cache;
-    const ScopedLock lock(guard);
-    const auto name = bankName(instrument, number);
-    if (auto existing = cache[name].lock())
-        return existing;
-    auto mapped = std::make_shared<MemoryMappedFile>(libraryFolder().getChildFile(name), MemoryMappedFile::readOnly);
-    if (!mapped->getData())
-        return {};
-    cache[name] = mapped;
+std::shared_ptr<const Catalog> snapshot(){
+    auto& r=registry();
+    {
+        const ScopedLock lock(r.reader);
+        if(r.current)return r.current;
+    }
+    const ScopedLock writer(r.writer);
+    if(!r.current)refreshSamples21();
+    return r.current;
+}
+LibraryPtr libraryFor(const String& instrument){
+    const auto catalog=snapshot();
+    const auto it=catalog->libraries.find(instrument);
+    return it==catalog->libraries.end()?nullptr:it->second;
+}
+} // namespace
+
+File sampleData21(){
+    auto& r=registry();
+    const ScopedLock lock(r.writer);
+    if(r.testRoot!=File())return r.testRoot;
+    return File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Hwaddoru");
+}
+File defaultSamples21(){return sampleData21().getChildFile("SampleLibraries");}
+
+SampleInfo21 inspectBanks21(const File& folder,const String& id){
+    CatalogScan scan;
+    if(id.isNotEmpty())return isSampleLibrary(id)?scan.resolve({folder},id)->info:SampleInfo21{};
+    SampleInfo21 total;
+    total.folder=folder;
+    for(auto key:libraryIds){
+        const auto info=scan.resolve({folder},key)->info;
+        total.patches+=info.patches;
+        total.banks+=info.banks;
+        total.bytes+=info.bytes;
+        total.damaged|=info.damaged;
+    }
+    return total;
+}
+
+void refreshSamples21(){
+    auto& r=registry();
+    const ScopedLock writer(r.writer);
+    auto next=std::make_shared<Catalog>();
+    next->links=readLinks();
+    const auto standard=defaultSamples21(),legacy=r.testRoot==File()?oldLocation():File();
+    CatalogScan scan;
+    for(auto id:libraryIds){
+        const auto manual=next->links.find(id);
+        next->libraries[id]=scan.resolve({manual!=next->links.end()?manual->second:File(),standard,legacy},id);
+    }
+    // Publish all three searches together. No disk I/O while serving cached lookups.
+    auto previous=r.current;
+    next->revision=previous?previous->revision+1:1;
+    const ScopedLock lock(r.reader);
+    r.current=std::move(next);
+}
+void setSampleTestRoot21(File folder){
+    auto& r=registry();
+    const ScopedLock writer(r.writer);
+    r.testRoot=std::move(folder);
+    refreshSamples21();
+}
+int64 sampleSources21(){return snapshot()->revision;}
+SampleInfo21 sampleInfo21(const String& id){
+    const auto library=libraryFor(id);
+    return library?library->info:SampleInfo21{};
+}
+File activeSamples21(const String& id){
+    const auto folder=sampleInfo21(id).folder;
+    return folder!=File()?folder:defaultSamples21();
+}
+bool linkedSamples21(const String& id){
+    const auto catalog=snapshot();
+    return id.isEmpty()?!catalog->links.empty():catalog->links.contains(id);
+}
+bool linkSamples21(const File& folder,const String& id){
+    auto& r=registry();
+    const ScopedLock writer(r.writer);
+    if(id.isNotEmpty()&&!isSampleLibrary(id))return false;
+    auto links=readLinks();
+    if(folder==File()){
+        if(id.isEmpty())links.clear();else links.erase(id);
+    }else{
+        CatalogScan scan;
+        bool found=false;
+        for(auto key:libraryIds){
+            if(id.isNotEmpty()&&id!=key)continue;
+            const auto info=scan.resolve({folder},key)->info;
+            if(!info.banks)continue;
+            found=true;
+            if(info.folder==defaultSamples21().getChildFile(key))links.erase(key);
+            else links[key]=info.folder;
+        }
+        if(!found)return false;
+    }
+    auto json=var(new DynamicObject());
+    for(const auto& [key,value]:links)json.getDynamicObject()->setProperty(Identifier(key),value.getFullPathName());
+    const auto data=sampleData21(),config=data.getChildFile("sample-paths.json");
+    if(data.createDirectory().failed()||config.isSymbolicLink())return false;
+    const auto text=JSON::toString(json,true);
+    TemporaryFile tmp(config);
+    if(!tmp.getFile().appendText(text)||tmp.getFile().loadFileAsString()!=text||
+       !tmp.overwriteTargetFileWithTemporary())return false;
+    refreshSamples21();
+    return true;
+}
+
+namespace {
+var findPatch(const String& instrument,const String& patch){
+    const auto library=libraryFor(instrument);
+    const auto* entry=library?library->find(patch):nullptr;
+    return entry?entry->item:var();
+}
+
+// Only map banks used by the current patch. The weak cache belongs to the
+// catalog that supplied its offsets, never to another copy of the same bank.
+Bank loadBank(const Library& source,const String& instrument,int number){
+    auto& weak=source.mappings[number];
+    if(auto existing=weak.lock())return existing;
+    auto mapped=std::make_shared<MemoryMappedFile>(source.info.folder.getChildFile(bankName(instrument,number)),MemoryMappedFile::readOnly);
+    if(!mapped->getData())return {};
+    weak=mapped;
     return mapped;
 }
 
@@ -345,7 +488,7 @@ struct PatchMap {
         ready = std::make_unique<std::atomic<int>[]>(regions.size());
         for (size_t i = 0; i < regions.size(); ++i) ready[i] = regions[i].offset;
     }
-    bool load(const String& library,const var& patch) {
+    bool load(const Library& source,const String& library,const var& patch) {
         auto* items = patch["regions"].getArray();
         if (!items || items->isEmpty() || items->size() > 4096)
             return false;
@@ -357,7 +500,7 @@ struct PatchMap {
                 return false;
             auto& bank = banks[bankIndex];
             if (!bank)
-                bank = loadBank(library, bankIndex);
+                bank = loadBank(source,library,bankIndex);
             auto& r = regions.emplace_back();
             if (!bank || !r.init(item, *bank))
                 return false;
@@ -373,19 +516,13 @@ struct PatchMap {
         return true;
     }
 };
-std::shared_ptr<const PatchMap> compiledPatch(const String& library,const var& patch) {
-    static CriticalSection guard;
-    static std::map<String,std::weak_ptr<const PatchMap>> cache;
-    const auto key=library+"|"+patch["id"].toString();
-    {
-        const ScopedLock lock(guard);
-        if(auto existing=cache[key].lock())return existing;
-    }
+std::shared_ptr<const PatchMap> compiledPatch(const Library& source,const String& library,const var& patch) {
+    const ScopedLock lock(source.guard);
+    auto& weak=source.compiled[patch["id"].toString()];
+    if(auto existing=weak.lock())return existing;
     auto result=std::make_shared<PatchMap>();
-    if(!result->load(library,patch))return {};
-    const ScopedLock lock(guard);
-    if(auto existing=cache[key].lock())return existing;
-    cache[key]=result;
+    if(!result->load(source,library,patch))return {};
+    weak=result;
     return result;
 }
 
@@ -583,12 +720,12 @@ class SampleProcessor final : public AudioProcessor {
         : AudioProcessor(BusesProperties().withOutput("Output", AudioChannelSet::stereo(), true)),
           library(id), trim(id == "salamander" ? .65f : .32f) {}
 
-    bool load(const var& patch,int selectedSwitch) {
-        map=compiledPatch(library,patch);
+    bool load(const Library& source,const var& patch,int selectedSwitch) {
+        map=compiledPatch(source,library,patch);
         if(!map)return false;
         defaultSwitch=isPositiveAndBelow(selectedSwitch,128) && map->switches[(size_t)selectedSwitch]
                         ?selectedSwitch:map->defaultSwitch;
-        feed=std::make_shared<SampleFeed>(map,library,libraryFolder());
+        feed=std::make_shared<SampleFeed>(map,library,source.info.folder);
         reader.emplace();(*reader)->add(feed);
         return true;
     }
@@ -1039,14 +1176,103 @@ bool SampleProcessor::verifyHeld(const File& folder){
 }
 } // namespace
 
+// Tiny banks with the release catalog dimensions exercise path migration,
+// independently damaged packs and cache changes even in a bank-free build.
+bool verifyLibraryFolders21(const File& testOutput){
+    auto& r=registry();
+    const ScopedLock writer(r.writer);
+    struct Restore {
+        Registry& r;
+        File root;
+        std::shared_ptr<const Catalog> catalog;
+        ~Restore(){
+            r.testRoot=root;
+            const ScopedLock lock(r.reader);
+            r.current=std::move(catalog);
+        }
+    } restore{r,r.testRoot,r.current};
+    const auto root=testOutput.getChildFile("library-check-"+Uuid().toString());
+    if(root.exists()||root.isSymbolicLink()||root.createDirectory().failed())return false;
+    setSampleTestRoot21(root);
+    auto write=[](const File& folder,const String& only,int key){
+        if(folder.createDirectory().failed())return false;
+        auto json=var(new DynamicObject());
+        for(auto id:libraryIds){
+            if(only.isNotEmpty()&&only!=id)continue;
+            const int count=String(id)=="vcsl"?183:String(id)=="salamander"?2:75;
+            const int banks=String(id)=="vcsl"?12:String(id)=="salamander"?3:5;
+            const uint8 data[]{0,(uint8)key,0,0};
+            for(int n=0;n<banks;++n)
+                if(!folder.getChildFile(bankName(id,n)).replaceWithData(data,sizeof(data)))return false;
+            Array<var> patches;
+            for(int i=0;i<count;++i){
+                auto patch=var(new DynamicObject()),region=var(new DynamicObject());
+                auto* item=region.getDynamicObject();
+                item->setProperty("bank",i%banks);
+                item->setProperty("start",0);
+                item->setProperty("frames",2);
+                item->setProperty("rate",44100);
+                item->setProperty("channels",1);
+                item->setProperty("bits",16);
+                item->setProperty("lokey",key);
+                item->setProperty("hikey",key);
+                patch.getDynamicObject()->setProperty("id",String(i));
+                Array<var> regions{region};
+                if(i+count<banks){
+                    auto extra=region.clone();
+                    extra.getDynamicObject()->setProperty("bank",i+count);
+                    regions.add(extra);
+                }
+                patch.getDynamicObject()->setProperty("regions",regions);
+                patches.add(patch);
+            }
+            json.getDynamicObject()->setProperty(id,patches);
+        }
+        return folder.getChildFile("catalog.json").replaceWithText(JSON::toString(json,true));
+    };
+    const auto base=defaultSamples21(),vcsl=base.getChildFile("vcsl"),piano=base.getChildFile("salamander");
+    const auto legacy=root.getChildFile("legacy"),external=root.getChildFile(String::fromUTF8("외부 악기"));
+    const auto counts=[](int v,int p,int o){
+        return samplePatches("vcsl").size()==v&&samplePatches("salamander").size()==p&&samplePatches("vsco2").size()==o;
+    };
+    if(!counts(0,0,0)||!write(vcsl,"vcsl",60))return false;
+    refreshSamples21();
+    if(!counts(183,0,0)||!write(piano,"salamander",61))return false;
+    refreshSamples21();
+    if(!counts(183,2,0)||!write(external,"vsco2",62)||!linkSamples21(external))return false;
+    if(!counts(183,2,75)||activeSamples21("vcsl")!=vcsl||!linkedSamples21("vsco2"))return false;
+    const auto bad=piano.getChildFile("salamander-2.pcm");
+    if(!bad.replaceWithData("x",1))return false;
+    refreshSamples21();
+    if(!counts(183,0,75)||!sampleInfo21("salamander").damaged||inspectBanks21(base).banks!=12)return false;
+    const auto revision=sampleSources21();
+    if(linkSamples21(piano,"salamander")||sampleSources21()!=revision||activeSamples21("vsco2")!=external)return false;
+    // Simulate a user of a previous release with one custom combined folder.
+    if(!write(legacy,{},64)||inspectBanks21(legacy).patches!=260||
+       !root.getChildFile("sample-paths.json").deleteFile()||
+       !root.getChildFile("sample-path.txt").replaceWithText(legacy.getFullPathName()))return false;
+    refreshSamples21();
+    if(!counts(183,2,75)||!sampleMappedKeys("vcsl","0").test(64)||!linkSamples21(external,"vsco2"))return false;
+    const auto original=assumeSamplesRead("vcsl","0");
+    if(!original||!linkSamples21(vcsl,"vcsl")||activeSamples21("salamander")!=legacy||
+       activeSamples21("vsco2")!=external||!sampleMappedKeys("vcsl","0").test(60))return false;
+    const auto changed=assumeSamplesRead("vcsl","0");
+    if(!changed||changed==original||!legacy.getChildFile("salamander-1.pcm").deleteFile())return false;
+    refreshSamples21();
+    if(!counts(183,0,75)||!write(piano,"salamander",65)||!linkSamples21(piano,"salamander")||
+       !counts(183,2,75)||linkedSamples21("salamander")||activeSamples21("vsco2")!=external)return false;
+    return linkSamples21({})&&!linkedSamples21()&&counts(183,2,0);
+}
+
 bool verifySampleVoices12(){return SampleProcessor::verifyActivity();}
 bool verifySampleReading(const File& folder){return SampleProcessor::verifyReading(folder);}
 bool verifyLateSamples(){return SampleProcessor::verifyLateData();}
 std::unique_ptr<AudioProcessor> makeUnreadSampler(std::function<void()>& arrive){return SampleProcessor::makeUnread(arrive);}
 unsigned sampleGaps() noexcept{return SampleProcessor::gaps.load(std::memory_order_relaxed);}
 std::shared_ptr<const void> assumeSamplesRead(const String& instrument,const String& patch){
-    const auto item=findPatch(instrument,patch);
-    const auto map=item.isObject()?compiledPatch(instrument,item):nullptr;
+    const auto source=libraryFor(instrument);
+    const auto* entry=source?source->find(patch):nullptr;
+    const auto map=entry?compiledPatch(*source,instrument,entry->item):nullptr;
     if(map){
         for(size_t i=0;i<map->regions.size();++i)map->ready[i]=map->regions[i].frames;
         map->headsDone=true;
@@ -1071,7 +1297,7 @@ String sampleLibraryName(const String& instrument) {
     return {};
 }
 StringArray samplePatches(const String& instrument) {
-    auto* library = libraryFor(instrument);
+    const auto library = libraryFor(instrument);
     return library ? library->ids : StringArray{};
 }
 String samplePatchName(const String& id, const String& patch) {
@@ -1084,6 +1310,11 @@ String samplePatchGroup(const String& id, const String& patch) {
 Range<int> sampleNoteRange(const String& id, const String& patch) {
     const auto item = findPatch(id, patch);
     return item.isObject() ? Range<int>((int)item["low"], (int)item["high"] + 1) : Range<int>{};
+}
+std::bitset<128> sampleMappedKeys(const String& id, const String& patch) {
+    const auto source=libraryFor(id);
+    const auto* entry=source?source->find(patch):nullptr;
+    return entry?entry->keys:std::bitset<128>{};
 }
 float sampleGain25(const String& id,const String& patch) {
     static const std::map<String,float> db=[]{
@@ -1133,11 +1364,12 @@ std::map<int, String> sampleSwitchMap(const String& id, const String& patch) {
     return result;
 }
 std::unique_ptr<AudioProcessor> makeSampleInstrument(const Track& t, String& error) {
-    const auto patch = findPatch(t.instrument, t.samplePatch);
+    const auto source=libraryFor(t.instrument);
+    const auto* entry=source?source->find(t.samplePatch):nullptr;
     auto processor = std::make_unique<SampleProcessor>(t.instrument);
-    if (patch.isObject() && processor->load(patch, t.sampleSwitch))
+    if (entry && processor->load(*source,entry->item,t.sampleSwitch))
         return processor;
-    error = sampleLibraryName(t.instrument) + String::fromUTF8(" 음색을 열 수 없습니다. 도움말 → 업데이트…에서 소리 라이브러리를 확인하세요.");
+    error = sampleLibraryName(t.instrument) + String::fromUTF8(" 음색을 열 수 없습니다. 창 → 소리 라이브러리에서 설치 상태를 확인하세요.");
     return {};
 }
 } // namespace hw

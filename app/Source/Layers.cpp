@@ -47,7 +47,7 @@ class LayerPanel final:public Component,private Timer{
     TextButton browse{"Browser"},add{ko("+ 음색")},calibrate{ko("레벨 맞춤")},headroom{"Headroom"},
                reset{ko("초기화")},play{ko("미리 듣기")},edit{ko("악기 편집")},presets{ko("프리셋")},
                keyMode{"Key"},velMode{"Velocity"},a{"A"},b{"B"},copy{"A > B"},
-               patch{ko("음색 변경")},remove{ko("삭제")},chip{"SANA"},clearRange{ko("리셋")};
+               patch{ko("음색 변경")},remove{ko("삭제")},chip{"SANA"},clearRange{ko("초기화")};
     std::array<LayerRow,4> rows;
     std::array<TextButton,4> quick;
     int quickY()const{return top(2)+(rowHeight-29)/2;}
@@ -114,7 +114,8 @@ class LayerPanel final:public Component,private Timer{
             if(t&&isSampleLibrary(t->instrument)){
                 const int key=samplePreviewNote(t->instrument,t->samplePatch,t->sampleSwitch,96);
                 if(isPositiveAndBelow(key,128))keys.pitch=key;
-            }else if(t&&t->instrument=="gm"&&t->midiChannel==10)keys.pitch=36;
+            }else if(t&&t->instrument=="drumsampler")keys.pitch=t->drumPads.empty()?36:t->drumPads.begin()->first;
+            else if(t&&t->instrument=="gm"&&t->midiChannel==10)keys.pitch=36;
         }
         // Undo/Redo can restore the other side of a comparison from project history.
         if(active&&!selecting&&seen!=displayRevision&&other&&displayed&&other->matches(*t)&&!displayed->matches(*t)){
@@ -294,7 +295,7 @@ class LayerPanel final:public Component,private Timer{
     }
     void setupRow(int i){
         auto& r=rows[i];button(r.mute,true);button(r.solo,true);
-        r.mute.setTooltip("Mute");r.solo.setTooltip("Solo");
+        r.mute.setTooltip("Mute");r.solo.setTooltip("Solo");styleMute(r.mute);styleSolo(r.solo);
         slider(r.db,"level"+String(i),-48,12,.1,0,51);
         slider(r.pan,"pan"+String(i),-100,100,1,0,44);
         r.pan.textFromValueFunction=[](double n){return n==0?String("C"):String(n<0?"L":"R")+String(std::abs((int)n));};
@@ -410,7 +411,7 @@ class LayerPanel final:public Component,private Timer{
     void addMenu(){
         if(!target())return;
         PopupMenu m;m.addItem(1,"SANA 8BIT");m.addItem(2,"Salamander Grand Piano");
-        m.addItem(3,"GM   ·   Music Box");m.addItem(4,"GM   ·   Warm Pad");
+        m.addItem(3,String::fromUTF8("GM   ·   Music Box"));m.addItem(4,String::fromUTF8("GM   ·   Warm Pad"));
         m.addSeparator();m.addItem(5,ko("Browser에서 찾기…"));
         StringArray ids;int count=0;
         for(const auto& t:studio.project.tracks){
@@ -491,7 +492,7 @@ public:
         macro[3].setTooltip(ko("트랙 Reverb"));
         for(auto* btn:{&presets,&keyMode,&velMode,&a,&b,&copy,&patch,&remove,&chip,&clearRange})button(*btn);
         presets.onClick=[this]{studio.openPresets();};
-        presets.setTooltip(ko("프리셋 라이브러리 열기\nLayer 창의 A/B 비교는 종료"));
+        presets.setTooltip(ko("프리셋 라이브러리 열기"));
         a.setComponentID("layerA");b.setComponentID("layerB");copy.setComponentID("layerCopy");
         a.onClick=[this]{swapSound(false);};b.onClick=[this]{swapSound(true);};
         copy.onClick=[this]{if(auto* t=target()){
@@ -527,7 +528,7 @@ public:
     ~LayerPanel()override{stopTimer();setMonitor(-1);hideChip();}
     void visibilityChanged()override{updateMeters();}
     bool keyPressed(const KeyPress& key)override{
-        if(synth){if(key==KeyPress::escapeKey)hideChip();return true;}
+        if(synth){if(key==KeyPress::escapeKey)hideChip();return !(key.getModifiers().isCommandDown()&&key.getKeyCode()=='S');}
         if(key==KeyPress::spaceKey){studio.togglePlayback();return true;}
         if(key==KeyPress::returnKey){hear(keys.pitch);return true;}
         if(!key.getModifiers().isAnyModifierKeyDown()&&key.getKeyCode()=='A'){swapSound(false);return true;}
@@ -651,19 +652,20 @@ public:
         }
         label(pitchName(keys.pitch),20,keyTop(),58,details()-keyTop()-7,ink,15,true);
         label("Velocity",lx-70,keyTop(),70,details()-keyTop()-7,muted,14);
-        const int y=details();g.setColour(panel);g.fillRoundedRectangle(12.f,(float)y,(float)w-24,(float)macroY()-y-5,4);
-        if(focus>0&&focus<=count){
+        const int y=details();
+        const bool layerSelected=focus>0&&focus<=count;
+        if(layerSelected||chip.isVisible()){
+            g.setColour(panel);g.fillRoundedRectangle(12.f,(float)y,(float)w-24,(float)macroY()-y-5,4);
+        }
+        if(layerSelected){
             const char* fields[]{"Pitch","Key Min","Key Max","Vel Min","Vel Max","Fade","Curve","Time ms"};
             int dx=19;
             for(int k=0;k<8;++k){
                 label(fields[k],dx+1,y+(small()?1:4),step()-2,28,trackColour(focus),13);
                 dx+=step()+(k==6?4:0);
             }
-        }else{
-            auto hint=chip.isVisible()?ko("MAIN · SANA 8BIT    파형 및 Envelope 편집"):
-                      count?ko("추가한 음색을 선택하면 음역과 강약을 조절할 수 있습니다."):
-                            ko("음색을 추가하면 음역과 강약을 따로 조절할 수 있습니다.");
-            label(hint,22,y,w-134,macroY()-y-5,muted);
+        }else if(chip.isVisible()){
+            label(ko("MAIN · SANA 8BIT"),22,y,w-134,macroY()-y-5,muted);
         }
         const int width=(w-30)/4;
         const char* titles[]{"Brightness","Texture","Length","Space"};

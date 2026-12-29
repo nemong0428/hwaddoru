@@ -5,6 +5,7 @@
 #include "SoundFont.h"
 #include "PluginProcessor.h"
 #include "SetupScan.h"
+#include "InstrumentLabel.h"
 
 namespace hw {
 using namespace juce;
@@ -22,10 +23,8 @@ std::unique_ptr<AudioProcessor> createVoice(const InstrumentLayer& l, AudioEngin
         *chip->chipOscParameters.Attack=.003f;*chip->chipOscParameters.Release=.04f;
         p=std::move(chip);
     }else if(l.instrument=="monginst"){
-        if(engine.safePlugins){error=String::fromUTF8("보호 모드 · Monginst 중지");return {};}
         p=isolate22::open(setup::monginst(),sr,block,error);
     }else if(l.instrument=="vial"){
-        if(engine.safePlugins){error=String::fromUTF8("보호 모드 · Vial 중지");return {};}
         PluginDescription d;
         d.name="Vial";d.pluginFormatName="VST3";d.manufacturerName="Vial Audio";
         d.uniqueId=0x436dbb48;d.isInstrument=true;d.numOutputChannels=2;
@@ -194,23 +193,23 @@ String layerName(const InstrumentLayer& l){
         auto n=samplePatchName(l.instrument,l.samplePatch);
         return n.isEmpty()||l.instrument=="salamander"?sampleLibraryName(l.instrument):n;
     }
-    if(l.instrument=="monginst")return "Pop Cut Grand";
+    if(l.instrument=="monginst")return monginstSounds()[0];
     if(l.instrument=="vial")return "Vial";
     if(l.instrument=="gm")return l.drums?String("GM Drums"):String(MidiMessage::getGMInstrumentName(l.gmProgram));
     return instrumentName(l.instrument);
 }
 LayerEngine::Voice::~Voice(){try{if(processor)processor->releaseResources();}catch(...){}}
 bool LayerEngine::matches(const Track& t) const {
-    if(!ready||voices.size()!=t.layers.size())return false;
+    if((!ready&&!missing28)||voices.size()!=t.layers.size())return false;
     for(size_t i=0;i<voices.size();++i)if(!voices[i].patch.sameVoice(t.layers[i]))return false;
     return true;
 }
 void LayerEngine::build(const Track& t,AudioEngine& engine,double sr,int block,StringArray& errors){
-    scratch.setSize(2,block);sum.setSize(2,block);filtered.ensureSize(65536);
+    sum.setSize(2,block);filtered.ensureSize(65536);
     for(const auto& layer:t.layers){
         if(voices.size()>=3){ready=false;break;}
         auto& voice=voices.emplace_back();
-        voice.patch=layer;voice.midi.ensureSize(65536);
+        voice.patch=layer;voice.midi.ensureSize(65536);voice.sound.setSize(2,block);
         voice.response->prepare(sr,layer);
         native|=sampler(layer);hasVial|=layer.instrument=="vial";
         if(isSampleLibrary(layer.instrument))
@@ -222,11 +221,13 @@ void LayerEngine::build(const Track& t,AudioEngine& engine,double sr,int block,S
             ready=false;errors.add(t.name+" · "+layerName(layer)+" · "+(error.isEmpty()?String::fromUTF8("Layer 로드 실패"):error));
         }
     }
+    if(!ready)missing28=engine.sources28();
     for(auto& pair:gains)for(auto& v:pair)v.reset(sr,.008);
     update(t,true);
 }
 void LayerEngine::prepare(double sr,int block,bool offline){
-    scratch.setSize(2,block);sum.setSize(2,block);sync.clear();
+    sum.setSize(2,block);sync.clear();
+    for(auto& v:voices)v.sound.setSize(2,block);
     for(auto& pair:gains)for(auto& v:pair)v.reset(sr,.008);
     for(auto& v:voices)if(auto* p=v.processor.get())try{
         v.response->prepare(sr,v.patch);
@@ -255,20 +256,20 @@ void LayerEngine::update(const Track& t,bool initial){
         for(int ch=0;ch<2;++ch)setRamp(gains[i][ch],gainFor(t,l.mix,ch),initial);
     }
 }
-void LayerEngine::sparing(MidiBuffer& midi,MidiBuffer& spare,bool keepTails,bool live,bool& sounded){
+// True when the plug-in gets All Sound Off. Its next block may still hold the fade of the
+// old sound, which must not count as a new one.
+bool LayerEngine::sparing(MidiBuffer& midi,MidiBuffer& spare,bool keepTails,bool live,bool& sounded){
     bool cut=false,note=false;
     for(const auto e:midi){const auto m=e.getMessage();cut|=m.isAllSoundOff();note|=m.isNoteOn();}
     if(cut&&(keepTails||(live&&!sounded))){
         spare.clear();
         for(const auto e:midi)spare.addEvent(softCut(e.getMessage()),e.samplePosition);
-        midi.swapWith(spare);
+        midi.swapWith(spare);cut=false;
     }else if(cut)sounded=false;
     sounded|=note;
+    return cut;
 }
-void LayerEngine::render(MidiBuffer& input,const std::bitset<128>& mainKeys,bool mainNative,int samples,int latency,float* peaks){
-    AudioBuffer<float> result(sum.getArrayOfWritePointers(),2,samples);
-    AudioBuffer<float> block(scratch.getArrayOfWritePointers(),2,samples);
-    result.clear();
+void LayerEngine::begin(MidiBuffer& input,const std::bitset<128>& mainKeys,bool mainNative){
     for(size_t i=0;i<voices.size();++i){
         auto& v=voices[i];if(!v.processor)continue;
         const auto& patch=v.patch;
@@ -291,11 +292,33 @@ void LayerEngine::render(MidiBuffer& input,const std::bitset<128>& mainKeys,bool
             else if(m.isController())v.response->map(m);
             v.midi.addEvent(m,pos);
         }
-        if(patch.instrument=="vial")sparing(v.midi,filtered,keepTails,live,v.sounded);
-        block.clear();
-        if(!guardedProcess(*v.processor,block,v.midi,*v.failed,v.meter25.get()))continue;
-        if(patch.instrument=="vial"&&!v.sounded)v.sounded=audible(block,samples);
-        v.response->delay(block);
+        v.fading=patch.instrument=="vial"&&sparing(v.midi,filtered,keepTails,live,v.sounded);
+    }
+    if((native&&!mainNative)||tagReleases){
+        filtered.clear();notePan::Next ignore;
+        for(auto e:input){
+            const auto m=e.getMessage();
+            if(notePan::releaseTag(m)||(!mainNative&&ignore.marker(m,e.samplePosition)))continue;
+            filtered.addEvent(e.data,e.numBytes,e.samplePosition);
+        }
+        input.swapWith(filtered);
+    }
+}
+void LayerEngine::renderVoice(size_t index,int samples) noexcept{
+    auto& v=voices[index];v.sounding=false;if(!v.processor)return;
+    AudioBuffer<float> block(v.sound.getArrayOfWritePointers(),2,samples);
+    block.clear();
+    if(!guardedProcess(*v.processor,block,v.midi,*v.failed,v.meter25.get()))return;
+    if(v.patch.instrument=="vial"&&!v.sounded&&!v.fading)v.sounded=audible(block,samples);
+    v.response->delay(block);
+    v.sounding=true;
+}
+void LayerEngine::finish(int samples,int latency,float* peaks){
+    AudioBuffer<float> result(sum.getArrayOfWritePointers(),2,samples);
+    result.clear();
+    for(size_t i=0;i<voices.size();++i){
+        auto& v=voices[i];if(!v.sounding)continue;
+        const AudioBuffer<float> block(v.sound.getArrayOfWritePointers(),2,samples);
         for(int ch=0;ch<2;++ch){
             auto& gain=gains[i][ch];auto* d=result.getWritePointer(ch);auto* s=block.getReadPointer(ch);
             if(gain.isSmoothing()){
@@ -311,15 +334,6 @@ void LayerEngine::render(MidiBuffer& input,const std::bitset<128>& mainKeys,bool
                 FloatVectorOperations::addWithMultiply(d,s,value,samples);
             }
         }
-    }
-    if((native&&!mainNative)||tagReleases){
-        filtered.clear();notePan::Next ignore;
-        for(auto e:input){
-            const auto m=e.getMessage();
-            if(notePan::releaseTag(m)||(!mainNative&&ignore.marker(m,e.samplePosition)))continue;
-            filtered.addEvent(e.data,e.numBytes,e.samplePosition);
-        }
-        input.swapWith(filtered);
     }
     pdc::alignStereo(sync,result,latency);
 }

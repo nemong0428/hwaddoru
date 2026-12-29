@@ -510,7 +510,9 @@ Result writeMidi(const File& target, const Project& project) {
         }
         const auto& track=prepared?*prepared:source;
         int channel=10;
-        if(track.midiChannel!=10) {channel=melodic++%15+1;if(channel>=10)++channel;}
+        // Keep the user's explicit channel. New sampled kits use percussion
+        // channel 10 when the track is set to automatic routing.
+        if(track.midiChannel!=10 && track.instrument!="drumsampler") {channel=melodic++%15+1;if(channel>=10)++channel;}
         if(track.midiChannel>0)channel=track.midiChannel;
         std::vector<MidiMessage> events;
         if(expressive){
@@ -629,7 +631,7 @@ bool verifyControlTracks19(const File& dir){
     const File smf=dir.getChildFile(Uuid().toString()+".mid");
     const File session=smf.withFileExtension(".hwaddoru");
     const ScopeGuard cleanup{[&]{smf.deleteFile();session.deleteFile();}};
-    auto source=emptyProject();
+    auto source=emptyProject("gm");
     source.tracks.resize(2);
     auto& t=source.tracks[0];
     t.midiChannel=3;t.name="A";t.instrument="gm";

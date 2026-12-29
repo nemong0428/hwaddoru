@@ -44,7 +44,7 @@ String Report::copyText() const {
     lines.add(summary());
     for(const auto& row:items)
         lines.add((row.attention?"! ":"")+row.kind+"   "+row.name+"   "+row.detail);
-    lines.add(ko("두 컴퓨터에서 각각 셋업을 완료하세요. 외부 플러그인과 라이선스는 별도로 준비하세요."));
+    lines.add(ko("다른 컴퓨터에서도 이 프로젝트에 쓰인 외부 플러그인과 라이선스만 준비하세요."));
     return lines.joinIntoString("\n");
 }
 Report inspect(const Project& p,const Source& state) {
@@ -73,13 +73,14 @@ Report inspect(const Project& p,const Source& state) {
         const auto f=absolute?File(path):File();
         const bool lost=!absolute||!f.existsAsFile();
         const bool local=!lost&&!noFile&&(r.embedded||f.getParentDirectory()==folder);
+        const bool foreign=path.endsWithIgnoreCase(".m4a"); // only macOS can decode it
         if(lost)++r.missingCount;
         else{
             r.bytes+=f.getSize();
             if(!local)outside=true;
         }
         media.push_back({type,absolute?oneLine(f.getFileName()):leaf(path),
-            usage(index)+(lost?ko(" · 누락"):local?" · "+project25::size(f.getSize()):ko(" · 저장 필요")),!local});
+            usage(index)+(lost?ko(" · 누락"):!local?ko(" · 저장 필요"):foreign?ko(" · Windows에서 열 수 없음"):" · "+project25::size(f.getSize())),!local||foreign});
     };
     auto plugin=[&](const String& xml,int index,int slot){
         auto node=parseXML(xml);
@@ -113,6 +114,7 @@ Report inspect(const Project& p,const Source& state) {
     for(size_t i=0;i<p.tracks.size();++i){
         const auto& t=p.tracks[i];
         for(const auto& c:t.audioClips)asset(c.file, t.reference?ko("레퍼런스"):"Audio",(int)i);
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)asset(pad.file,"Drum Sampler",(int)i);
         if(t.frozenFile.isNotEmpty())asset(t.frozenFile,"Freeze",(int)i);
         if(t.instrument=="gm"&&t.pluginXml.isNotEmpty())asset(t.pluginXml,"SF2",(int)i);
         if(t.instrument=="vst3")plugin(t.pluginXml,(int)i,-1);
@@ -138,11 +140,11 @@ Report inspect(const Project& p,const Source& state) {
         r.items.push_back({ko("폴더 전체"),oneLine(folder.getFileName()),project25::size(r.folderBytes)+ko(" · 보관함 포함"),false});
     for(const auto& label:instruments)
         r.items.push_back({ko("내장 악기"),label,ko("대상 기기에서 준비"),false});
-    if(hasMonginst)r.items.push_back({ko("내장"),"Monginst · Pop Cut Grand",ko("양쪽 앱에 포함"),false});
+    if(hasMonginst)r.items.push_back({ko("내장"),"Monginst",ko("양쪽 앱에 포함"),false});
     if(hasVial)r.items.push_back({ko("내장"),"Vial",ko("양쪽 앱에 포함"),false});
     if(hasFami){
         ++r.externalCount;
-        r.items.push_back({ko("악기"),"FAMISYNTH-II",ko("Windows 셋업 확인"),false});
+        r.items.push_back({ko("악기"),"FAMISYNTH-II",ko("Windows 추천 설정 확인"),false});
     }
     r.items.insert(r.items.end(),plugins.begin(),plugins.end());
     std::stable_partition(media.begin(),media.end(),[](const Item& item){return item.attention;});

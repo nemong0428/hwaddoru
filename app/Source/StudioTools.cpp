@@ -23,6 +23,13 @@ namespace hw {
 using namespace juce;
 namespace {
 String ko(const char *text) { return String::fromUTF8(text); }
+// Keys that mean the same in every window: files, undo and the window shortcuts.
+bool forStudio(const KeyPress& key){
+    const auto mods=key.getModifiers();const int code=key.getKeyCode();
+    if(mods.isCommandDown())return code=='S'||code=='O'||code=='N'||code=='Z'||code=='Y';
+    return !mods.isAltDown()&&(code==KeyPress::F1Key||code==KeyPress::F4Key||code==KeyPress::F5Key||code==KeyPress::F6Key||
+        code==KeyPress::F7Key||code==KeyPress::F8Key||code==KeyPress::F9Key||code==KeyPress::F10Key||code==KeyPress::F11Key||code==KeyPress::F12Key);
+}
 class UtilityWindow : public ViewWindow {
   public:
     Workspace20* state=nullptr;
@@ -43,8 +50,10 @@ class UtilityWindow : public ViewWindow {
     }
     std::function<void()> close;
     bool escapeCloses=false;
+    std::function<bool(const KeyPress&)> fallback;
     bool keyPressed(const KeyPress& key)override{
         if(escapeCloses&&key==KeyPress::escapeKey){closeButtonPressed();return true;}
+        if(fallback&&forStudio(key)&&fallback(key))return true;
         return ViewWindow::keyPressed(key);
     }
     UtilityWindow(String name, Component *c) : ViewWindow(name, studio_ui::panel, closeButton) {
@@ -52,7 +61,6 @@ class UtilityWindow : public ViewWindow {
         setContentOwned(c, true);
         setResizable(true, false);
         centreWithSize(c->getWidth(), c->getHeight());
-        setVisible(true);
     }
     void closeButtonPressed() override {
         setVisible(false);
@@ -236,7 +244,7 @@ File Studio::studioData(String name) const {
 namespace {
 void mergeSetupPlugins(KnownPluginList& destination) {
     KnownPluginList installed;
-    if (!setup::load(installed)) return;
+    setup::load(installed); // Merge each verified entry, even after a partial scan.
     for (const auto& d:installed.getTypes()) {
         for (const auto& old:destination.getTypes())
             if(old.pluginFormatName==d.pluginFormatName && old.uniqueId==d.uniqueId &&
@@ -275,19 +283,11 @@ void Studio::showCredits(){
 void Studio::openUpdates(){
     if(busy())return;
     openUtility(ko("업데이트"),update::makePanel(*this));
-    settingsWindow->setResizeLimits(560,372,1100,520);
+    settingsWindow->setResizeLimits(550,400,1200,900);
 }
 String Studio::updateLabel()const{
     const auto state=update::service().state();
     return state.newer()?state.release->version+ko("로 업데이트…"):ko("업데이트…");
-}
-bool Studio::offerSamples(){
-    // Shown once. Afterwards the same window is under Help.
-    const auto seen=studioData("samples-offered.flag");
-    if(seen.exists()||!update::samplesMissing())return false;
-    seen.replaceWithText("1");
-    openUpdates();
-    return true;
 }
 void Studio::beginUpdates(){
     if(const auto text=update::takeResult();text.isNotEmpty())showStatus(text);
@@ -298,18 +298,132 @@ void Studio::openAudioDiagnostics() {
     openUtility(ko("오디오 진단"),makeAudioDiagnostics(*this));
     settingsWindow->setResizeLimits(620,500,1800,1100);
 }
-void Studio::openSetup() {
-    if(busy())return;
-    openUtility(ko("플러그인 셋업"),makeFirstRun([safe=Component::SafePointer<Studio>(this)]{
+void Studio::openSetup(setup::Selection focus) {
+    // Keep an existing download or installer watch alive if the user opens the menu again.
+    if(busy()||raiseUtility(ko("추천 설정")))return;
+    openUtility(ko("추천 설정"),makeFirstRun([owner=Component::SafePointer<Studio>(this)](bool close){
+        const auto safe=owner; // Closing the window may destroy this function.
         if(!safe)return;
-        mergeSetupPlugins(safe->audio.plugins);
-        if(!safe->audio.safePlugins)setup::preferBundledInstruments(safe->audio.formats,safe->audio.plugins);
-        safe->settingsWindow.reset();
-        safe->browserWindow.reset();
-        safe->refreshInspector();
-        safe->showStatus(ko("플러그인 셋업 완료"));
-    },false));
+        if(close)safe->settingsWindow.close(ko("추천 설정"));
+        safe->applySetup28(close);
+    },std::move(focus)));
     settingsWindow->setResizable(false,false);
+}
+void Studio::applySetup28(bool retry){
+    setupRetry28|=retry;setupDue28=true;
+    if(busy())return; // timerCallback() comes back to it.
+    setupDue28=false;retry=std::exchange(setupRetry28,false);
+    mergeSetupPlugins(audio.plugins);
+    if(!audio.safePlugins)setup::preferBundledInstruments(audio.formats,audio.plugins);
+    ++pluginRevision28; // An open Browser refreshes its list and keeps the search.
+    refreshInspector();
+    showStatus(ko("플러그인 설정 적용됨"));
+    if(retry&&missingPlugins&&missingPlugins->isVisible())retryProjectPlugins();
+}
+void Studio::openPluginManager(){
+    if(busy()||raiseUtility(ko("플러그인 관리")))return;
+    auto* panel=new PluginListComponent(audio.formats,audio.plugins,studioData("scan.txt"),nullptr);
+    panel->setNumberOfThreadsForScanning(1);
+    panel->setSize(780,520);
+    openUtility(ko("플러그인 관리"),panel);
+}
+namespace {
+// Inspect only the processors of the live document. Never consult a URL,
+// installer or executable supplied in a project file.
+struct MissingProducts {
+    StringArray names;
+    setup::Selection products;
+    explicit MissingProducts(Studio& owner){
+        if(owner.audio.safePlugins)return;
+        auto add=[&](const String& text){
+            PluginDescription d;
+            auto xml=parseXML(text);
+            if(!xml||!d.loadFromXml(*xml)||d.name.isEmpty()||setup::bundledMonginst(d)||setup::bundledVial(d))return;
+            names.addIfNotAlreadyThere(displayText(d.name));
+            if(auto item=setup::suggestion(d))products.insert(*item);
+        };
+        auto inspect=[&](int i,const Track& t){
+            if(i>=0&&t.frozenFile.isEmpty()&&!owner.audio.processor(i)){
+                if(t.instrument=="vst3")add(t.pluginXml);
+                if(t.instrument=="fami"){
+                    names.addIfNotAlreadyThere("FAMISYNTH-II");
+                    products.insert(setup::AddOn::famisynth);
+                }
+            }
+            for(int k=0;k<(int)t.inserts.size();++k)
+                if(!owner.audio.effect(i,k))add(t.inserts[(size_t)k].xml);
+        };
+        inspect(-1,owner.project.master);
+        for(int i=0;i<(int)owner.project.tracks.size();++i)inspect(i,owner.project.tracks[(size_t)i]);
+    }
+};
+// An inline notice leaves the transport and editors usable. Show it once on
+// open, then only on an explicit retry. The original slots and states stay put.
+struct MissingPanel final:Component {
+    TextButton details{ko("상세")},install{ko("설치하기")},retry{ko("다시 검색")},dismiss{ko("설치하지 않고 계속하기")};
+    String names;
+    MissingPanel(Studio& owner,const MissingProducts& missing,const String& report)
+        : names(missing.names.joinIntoString(", ")){
+        for(auto* button:{&details,&install,&retry,&dismiss})addAndMakeVisible(button);
+        details.onClick=[this,report]{notice(MessageBoxIconType::InfoIcon,ko("프로젝트 확인"),report,ko("닫기"),this);};
+        install.setTooltip(missing.products.empty()?ko("제작사에서 설치한 뒤 플러그인 관리에서 검색하세요."):
+            ko("이 프로젝트에 필요한 플러그인만 추천 설정에서 확인합니다."));
+        install.onClick=[this,&owner]{
+            MissingProducts now(owner);
+            if(now.names.isEmpty()){setVisible(false);return;}
+            if(now.products.empty()){
+                owner.showStatus(ko("제작사에서 설치한 후 플러그인 관리에서 검색하세요."));
+                owner.openPluginManager();
+            }else owner.openSetup(std::move(now.products));
+        };
+        retry.onClick=[this,safe=SafePointer<Studio>(&owner)]{
+            MessageManager::callAsync([panel=SafePointer<MissingPanel>(this),safe]{
+                if(panel&&safe&&panel->isVisible())safe->retryProjectPlugins();
+            });
+        };
+        dismiss.onClick=[this]{setVisible(false);};
+    }
+    void resized()override{
+        auto row=getLocalBounds().reduced(12,19);
+        dismiss.setBounds(row.removeFromRight(186));
+        retry.setBounds(row.removeFromRight(108).reduced(6,0));
+        install.setBounds(row.removeFromRight(96));
+        details.setBounds(row.removeFromRight(74).reduced(6,0));
+    }
+    void paint(Graphics& g)override{
+        using namespace studio_ui;
+        g.fillAll(panel);g.setColour(line);g.drawRect(getLocalBounds());
+        g.setColour(ink);g.setFont(FontOptions(15));
+        g.drawText(ko("열지 못한 플러그인  ·  ")+names,16,10,getWidth()-510,25,Justification::centredLeft,true);
+        g.setColour(muted);g.setFont(FontOptions(13));
+        g.drawText(ko("설치하지 않아도 음표와 플러그인 설정은 유지됩니다."),16,36,getWidth()-510,24,Justification::centredLeft,true);
+    }
+};
+}
+void Studio::reportProjectErrors(const String& error){
+    auto report=error;
+    if(mediaMissing())report+=ko("\n프로젝트 메뉴의 ‘누락된 미디어 다시 연결’에서 파일을 다시 지정할 수 있습니다.");
+    MissingProducts missing(*this);
+    if(missing.names.isEmpty()){showError(report);return;}
+    missingPlugins=std::make_unique<MissingPanel>(*this,missing,report);
+    addAndMakeVisible(*missingPlugins);
+    missingPlugins->setBounds(12,getHeight()-108,jmin(1020,getWidth()-24),72);
+    missingPlugins->toFront(false);
+}
+void Studio::retryProjectPlugins(){
+    if(audio.safePlugins){showStatus(ko("보호 모드 · 외부 플러그인 중지"));return;}
+    if(busy()||audio.isRecording()||audio.midiRecording()){
+        showStatus(ko("녹음이나 현재 작업이 끝난 뒤 다시 검색하세요."));return;
+    }
+    finishAutomation();audio.setPlaying(false);
+    if(!audio.captureStates(project)){showStatus(ko("플러그인 창에서 작업을 마친 뒤 다시 검색하세요."));return;}
+    const ScopedValueSetter<bool> attempt(audio.retryFaults22,true);
+    const auto error=audio.setProject(project,false);
+    pruneInstrumentViews();logFaults25();
+    missingPlugins.reset();
+    if(audio.faultCount22()||error.isNotEmpty())reportProjectErrors(error.isEmpty()?ko("다시 열지 못한 플러그인이 있습니다."):error);
+    else showStatus(ko("중단된 플러그인 복구 완료"));
+    refreshInspector();
 }
 void Studio::setupRecovery() {
     if (auto list = parseXML(studioData("plugins.xml")))
@@ -320,9 +434,11 @@ void Studio::setupRecovery() {
     audio.parallelSamples22=!studioData("serial-samples.flag").existsAsFile();
     sessionMarker=studioData("running.lock");
     auto recovery = studioData("recovery.hwaddoru");
-    if(sessionMarker.existsAsFile() || recovery.existsAsFile() || studioData("safe-vst.flag").existsAsFile()){
+    const bool chosen=studioData("safe-vst.flag").existsAsFile();
+    if(chosen || sessionMarker.existsAsFile() || recovery.existsAsFile()){
         audio.safePlugins=true;
-        showStatus(ko("보호 모드 · 외부 플러그인 일시 중지 · 도구에서 작업 환경 관리 열기"));
+        showStatus(chosen?ko("보호 모드 · 외부 플러그인 중지 · 도움말 → 작업 환경 관리에서 해제")
+                         :ko("보호 모드 · 지난번 비정상 종료로 외부 플러그인 중지 · 다시 열면 해제"));
     }
     if(!sessionMarker.isSymbolicLink())sessionMarker.replaceWithText(String(Time::currentTimeMillis()));
     if(!audio.safePlugins)setup::preferBundledInstruments(audio.formats,audio.plugins);
@@ -343,7 +459,7 @@ void Studio::setupRecovery() {
     const auto stamp=dateText(preserved.getLastModificationTime(),"%Y-%m-%d  %H:%M");
     AlertWindow::showAsync(MessageBoxOptions()
                                .withTitle(ko("자동 저장 복구"))
-                               .withMessage(stamp+ko("  자동 저장본\n외부 플러그인을 멈춘 상태로 복구할까요? 원본은 그대로 유지합니다. 나중에 프로젝트 메뉴의 자동 저장 기록에서도 열 수 있습니다."))
+                               .withMessage(stamp+ko("  자동 저장본\n외부 플러그인을 멈춘 상태로 복구할까요? 원본은 그대로 유지합니다. 나중에 ‘프로젝트’ 메뉴의 ‘자동 저장 기록’에서도 열 수 있습니다."))
                                .withButton(ko("복구"))
                                .withButton(ko("나중에")),
                            [safe = Component::SafePointer<Studio>(this), preserved, rev=revision()](int r) {
@@ -419,39 +535,47 @@ void Studio::autosave() {
 }
 void Studio::openEq(bool master){
     if(busy()||(!master&&!track()))return;
+    if(raiseUtility(ko(master?"Master · Parametric EQ":"Parametric EQ")))return;
     openUtility(ko(master?"Master · Parametric EQ":"Parametric EQ"),createEqPanel(*this,master).release());
     settingsWindow->setResizeLimits(680,410,2200,1400);
 }
 void Studio::openRecording(){
     if(busy())return;
+    if(raiseUtility(ko("녹음 설정")))return;
     openUtility(ko("녹음 설정"),makeRecordingPanel(*this));settingsWindow->setResizeLimits(630,426,1600,1100);
 }
 void Studio::openRoutingMatrix(){
     if(busy())return;
+    if(raiseUtility(ko("그룹 · Send")))return;
     openUtility(ko("그룹 · Send"),makeRoutingMatrix(*this));settingsWindow->setResizeLimits(816,320,2400,1500);
 }
 void Studio::openAnalysis(){
     if(busy())return;
+    if(raiseUtility(ko("출력 분석")))return;
     openUtility(ko("출력 분석"),makeAnalysis(*this));settingsWindow->setResizeLimits(720,440,2400,1400);
 }
 void Studio::openSoundFx(){
-    if(busy()||!track())return;
+    if(busy()||!track()||raiseUtility("Sound FX"))return;
     openUtility("Sound FX",makeSoundFx14(*this));settingsWindow->setResizeLimits(780,512,1600,1080);
 }
 void Studio::openMasterTools(){
     if(busy())return;
+    if(raiseUtility(ko("출력 설정")))return;
     openUtility(ko("출력 설정"),makeMasterTools14(*this));settingsWindow->setResizeLimits(620,410,1400,1000);
 }
 void Studio::openLayers(){
     if(busy())return;
+    if(raiseUtility(ko("Layer")))return;
     openUtility("Layer",makeLayers(*this));settingsWindow->setResizeLimits(760,474,2200,1400);
 }
 void Studio::openSampleBrowser(){
     if(busy())return;
+    if(raiseUtility(ko("샘플 브라우저")))return;
     openUtility(ko("샘플 브라우저"),makeSampleBrowser(*this));settingsWindow->setResizeLimits(720,490,2200,1400);
 }
 void Studio::openReference(){
     if(busy())return;
+    if(raiseUtility(ko("레퍼런스 비교")))return;
     openUtility(ko("레퍼런스 비교"),makeReferencePanel(*this));settingsWindow->setResizeLimits(680,420,2200,1400);
 }
 void Studio::openPresets(bool master,bool sound){
@@ -461,6 +585,7 @@ void Studio::openPresets(bool master,bool sound){
 }
 void Studio::openPartAutomation() {
     if (clip()) openUtility("Automation",new AutomationView(*this));
+    else showStatus(ko("MIDI 파트를 먼저 선택하세요."));
 }
 void Studio::openUtility(String name, Component *c,std::shared_ptr<AudioPluginInstance> owner) {
     if(owner&&dynamic_cast<AudioProcessorEditor*>(c)){
@@ -468,7 +593,8 @@ void Studio::openUtility(String name, Component *c,std::shared_ptr<AudioPluginIn
         if(auto it=fxViews23.find(key);it!=fxViews23.end()){
             auto& w=*it->second;
             if(w.getContentComponent()!=c)delete c;
-            w.setMinimised(false);w.setVisible(true);w.toFront(true);isolate22::showEditor(key);return;
+            if(isolate22::remote23(key)){isolate22::showEditor(key,w.getName(),externalViews());return;}
+            w.setMinimised(false);w.setVisible(true);w.toFront(true);return;
         }
         auto label=[&](int row,const Track& t){
             for(int i=0;i<(int)t.inserts.size();++i)if(audio.effect(row,i)==key){
@@ -485,28 +611,46 @@ void Studio::openUtility(String name, Component *c,std::shared_ptr<AudioPluginIn
             if(!safe||!target||target->isVisible())return;
             auto it=safe->fxViews23.find(key);
             if(it==safe->fxViews23.end()||it->second.get()!=target.getComponent())return;
+            if(isolate22::editorOpen(key))return; // opened again meanwhile
             safe->pollEdits25(true);safe->fxViews23.erase(it);
         };
+        if(isolate22::remote23(key))isolate22::showEditor(key,win->getName(),externalViews());
+        else win->setVisible(true);
         watch25(win->processorOwner);fxViews23.emplace(key,std::move(win));return;
     }
-    if (settingsWindow && settingsWindow->getContentComponent() == c) {
-        settingsWindow->toFront(true);
+    // Both EQ windows measure through the same analyser.
+    for(auto* pair:{"Parametric EQ","Master · Parametric EQ"})
+        if(name.endsWith("Parametric EQ")&&name!=ko(pair))settingsWindow.close(ko(pair));
+    // The same tool for another target replaces the content and leaves the window in place.
+    if(auto* open=dynamic_cast<UtilityWindow*>(settingsWindow.find(name));open&&!owner){
+        const auto bounds=open->getBounds();
+        open->setContentOwned(c,false);open->setBounds(bounds);
+        connectEditorShortcuts(*open);settingsWindow.use(open);
+        open->setMinimised(false);open->setVisible(true);open->toFront(true);
         return;
     }
-    settingsWindow.reset();
     auto win = std::make_unique<UtilityWindow>(name, c);
     win->processorOwner=std::move(owner);
     win->setLookAndFeel(&theme);
     if(!dynamic_cast<AudioProcessorEditor*>(c))connectEditorShortcuts(*win);
-    if(name!=ko("플러그인 셋업"))win->attach(workspace);
-    // JUCE's device settings do not use Esc. Every other panel decides for itself.
-    win->escapeCloses=dynamic_cast<AudioDeviceSelectorComponent*>(c)!=nullptr;
+    if(name!=ko("추천 설정"))win->attach(workspace);
+    // A panel that uses Esc itself, for example to cancel a drag, handles the key first.
+    const bool dialog=name==ko("추천 설정");
+    win->escapeCloses=!dialog&&!dynamic_cast<AudioProcessorEditor*>(c);
+    if(!dialog)win->fallback=[safe=Component::SafePointer<Studio>(this)](const KeyPress& k){return safe&&safe->keyPressed(k);};
     if(name=="Automation")win->setResizeLimits(650,250,2200,1400);
     win->close = [safe = Component::SafePointer<Studio>(this), expected = win.get()] {
-        if (safe && safe->settingsWindow.get() == expected)
-            safe->settingsWindow.reset();
+        if (safe) safe->settingsWindow.close(expected);
     };
-    settingsWindow = std::move(win);
+    win->setVisible(true);
+    settingsWindow.add(std::move(win));
+}
+bool Studio::raiseUtility(const String& name){
+    auto* window=settingsWindow.find(name);
+    if(!window)return false;
+    settingsWindow.use(window);
+    window->setMinimised(false);window->setVisible(true);window->toFront(true);
+    return true;
 }
 void Studio::inputValue(String title, String label, String initial, std::function<void(String)> action) {
     auto *prompt = new AlertWindow(title, {}, MessageBoxIconType::NoIcon, this);
@@ -624,21 +768,12 @@ void Studio::toolsMenu() {
     add(menu,ko("즐겨찾기    Shift+F8"),[this]{favoriteMenu();});
     add(menu,ko("단축키 설정…"),[this]{editShortcuts();});
     if(const auto n=audio.faultCount22();n&&!audio.safePlugins){
-        add(menu,ko("중단된 플러그인 다시 시작  ·  ")+String(n),[this]{
-            if(busy()||audio.isRecording()||audio.midiRecording())return;
-            finishAutomation();audio.setPlaying(false);
-            audio.captureStates(project);
-            const ScopedValueSetter<bool> attempt(audio.retryFaults22,true);
-            auto error=audio.setProject(project,false);
-            pruneInstrumentViews();logFaults25();
-            if(audio.faultCount22()||error.isNotEmpty())showError(error.isEmpty()?ko("다시 열지 못한 플러그인이 있습니다."):error);
-            else showStatus(ko("중단된 플러그인 복구 완료"));
-            refreshInspector();
-        });
+        add(menu,ko("중단된 플러그인 다시 시작  ·  ")+String(n),[this]{retryProjectPlugins();});
     }
     add(menu,ko("화면 모드 · 배율…"),[this]{displayMenu25();});
     add(menu,ko("툴바 · 창 배치…"),[this]{openWorkspace23();});
     add(menu,ko("작업 환경 관리…"),[this]{openMaintenance();});
+    add(menu,ko("소리 라이브러리…"),[this]{openUpdates();});
     add(menu,updateLabel(),[this]{openUpdates();});
     add(menu,ko("화또루 정보 · 라이선스…"),[this]{showCredits();});
     add(menu,ko("악기 · FX 멀티코어"),[this]{
@@ -658,8 +793,10 @@ void Studio::toolsMenu() {
     add(timeline, ko("현재 위치에 BPM 설정…"), [this, at] {
         inputValue("BPM", "30-300", String(project.tempoAt(at), 2), [this, at](String s) {
             auto v = s.getDoubleValue();
-            if (v < 30 || v > 300)
+            if (v < 30 || v > 300) {
+                showStatus(ko("BPM은 30~300 사이로 입력하세요."));
                 return;
+            }
             if (audio.isRecording() || audio.midiRecording()) {
                 showStatus(ko("녹음을 마친 뒤 BPM을 바꿀 수 있습니다."));
                 return;
@@ -671,11 +808,13 @@ void Studio::toolsMenu() {
         });
     });
     add(timeline, ko("현재 위치에 박자 설정…"), [this, at] {
-        inputValue(ko("박자"), "4/4, 6/8, 12/8…", "4/4", [this, at](String s) {
+        inputValue(ko("박자"), ko("4/4, 6/8, 12/8…"), "4/4", [this, at](String s) {
             int n = s.upToFirstOccurrenceOf("/", false, false).getIntValue(),
                 d = s.fromFirstOccurrenceOf("/", false, false).getIntValue();
-            if (n < 1 || n > 64 || d < 1 || d > 64 || (d & (d - 1)))
+            if (n < 1 || n > 64 || d < 1 || d > 64 || (d & (d - 1))) {
+                showStatus(ko("박자는 4/4, 6/8처럼 입력하세요. 아래 숫자는 1, 2, 4, 8, 16, 32, 64만 쓸 수 있습니다."));
                 return;
+            }
             if (audio.isRecording() || audio.midiRecording()) {
                 showStatus(ko("녹음을 마친 뒤 박자를 바꿀 수 있습니다."));
                 return;
@@ -710,14 +849,9 @@ void Studio::toolsMenu() {
         automation, audio.midiRecording() ? ko("MIDI 녹음 마치기") : ko("MIDI 키보드 녹음"),
         [this] { toggleMidiTake(); }, has);
     add(presets,ko("프리셋 라이브러리…"),[this]{openPresets();});
-    add(plugins, ko("플러그인 셋업…"), [this]{openSetup();});
+    add(plugins, ko("추천 설정…"), [this]{openSetup();});
     add(plugins, ko("플러그인 점검…"), [this]{openPluginDiagnostics();});
-    add(plugins, ko("플러그인 검색 및 관리…"), [this] {
-        auto *panel = new PluginListComponent(audio.formats, audio.plugins, studioData("scan.txt"), nullptr);
-        panel->setNumberOfThreadsForScanning(1);
-        panel->setSize(780, 520);
-        openUtility(ko("플러그인 관리"), panel);
-    });
+    add(plugins, ko("플러그인 관리…"), [this]{openPluginManager();});
     add(
         plugins, ko("SF2 파일 열기…"),
         [this] {
@@ -726,8 +860,9 @@ void Studio::toolsMenu() {
                 if (!track() || track()->id != id)
                     return;
                 checkpoint();
-                closeEditors();
+                closeTrackEditor23(track()->id);
                 auto old = *track();
+                track()->grid={};track()->drumPads.clear();
                 track()->instrument = "gm";
                 track()->samplePatch.clear();
                 track()->sampleSwitch = -1;
@@ -749,8 +884,10 @@ void Studio::toolsMenu() {
                 if (!clip())
                     return;
                 int pc = value.getIntValue();
-                if (pc < 0 || pc > 127)
+                if (value.trim().isEmpty() || !value.trim().containsOnly("0123456789") || pc > 127) {
+                    showStatus(ko("Program 번호는 0~127 사이로 입력하세요."));
                     return;
+                }
                 auto *c = clip();
                 auto beat = jlimit(0., jmax(0., c->length - .001), audio.position() - c->start);
                 checkpoint();
@@ -787,7 +924,7 @@ void Studio::toolsMenu() {
                 if (auto x = parseXML(rack[i].xml))
                     d.loadFromXml(*x);
                 PopupMenu fx;
-                add(fx,"FX Automation…",[this,i,master]{openFxAutomation(i,master);},audio.effect(ti,i)!=nullptr);
+                add(fx,ko("FX Automation…"),[this,i,master]{openFxAutomation(i,master);},audio.effect(ti,i)!=nullptr);
                 add(fx, ko("편집창 열기"), [this, i, ti] {
                     if (auto p = audio.effectHandle(ti, i))
                         if (auto *editor = p->getActiveEditor() ? p->getActiveEditor() : p->createEditorAndMakeActive())
@@ -816,8 +953,10 @@ void Studio::toolsMenu() {
                 m.addSubMenu(String(i + 1) + "  " + d.name, fx);
             }
         }
-        if (m.getNumItems() == 0)
-            m.addItem(-1, ko("플러그인 관리에서 FX를 먼저 검색하세요"), false);
+        if (m.getNumItems() == 0) {
+            add(m,ko("추천 플러그인…"),[this]{openSetup({setup::AddOn::essentials,setup::AddOn::supermassive,setup::AddOn::ott});});
+            add(m,ko("플러그인 관리…"),[this]{openPluginManager();});
+        }
         return m;
     };
     plugins.addSubMenu(ko("트랙 FX"), rackMenu(false), has);
@@ -825,7 +964,9 @@ void Studio::toolsMenu() {
     PopupMenu instruments;
     for (auto d : audio.plugins.getTypes())
         if (d.isInstrument)
-            add(instruments, d.name, [this, d] { setInstrumentPlugin(d); }, has);
+            add(instruments, d.name, [this, d] {
+                if (setup::bundledMonginst(d)) openMonginst(); else setInstrumentPlugin(d);
+            }, has);
     plugins.addSubMenu(ko("검색된 악기"), instruments, has && instruments.getNumItems() > 0);
 #if JUCE_MAC
     add(plugins, ko("FAMISYNTH-II 엔진 점검…"), [this] {
@@ -873,7 +1014,7 @@ void Studio::toolsMenu() {
         },
         has && track()->bus > 0);
     add(
-        route, "Reverb Send…",
+        route, ko("Reverb Send…"),
         [this] {
             inputValue("Reverb Send", "0-100 %", String(roundToInt(track()->send * 100)), [this](String s) {
                 if (track()) {
@@ -902,7 +1043,7 @@ void Studio::toolsMenu() {
         tracks, ko("A/B · 레퍼런스 듣기"),
         [this] {
             if(audio.referenceMeter().enabled){
-                if(settingsWindow)settingsWindow->toFront(true);
+                raiseUtility(ko("레퍼런스 비교"));
                 return;
             }
             checkpoint();
@@ -924,7 +1065,7 @@ void Studio::toolsMenu() {
         has);
     add(tracks, ko("트랙 Bounce"), [this] { beginRender("bounce"); }, has && project.tracks.size() < limits21::tracks);
     add(
-        tracks, "Time Stretch…",
+        tracks, ko("Time Stretch…"),
         [this] {
             inputValue("Time Stretch", ko("맞출 길이 (beat) · 0은 원본 속도"),
                        String(project.audioLength(*audioClip()), 2),
@@ -1045,10 +1186,14 @@ void Studio::toolsMenu() {
             chooseAsset(ko("트랙 프리셋 열기"), "*.hwtrack", false, [this](File f) {
                 Project p;
                 auto r = readProject(f, p);
-                if (r.failed() || p.tracks.size() != 1 || !track())
+                if (!track())
                     return;
+                if (r.failed() || p.tracks.size() != 1) {
+                    showError(r.failed() ? r.getErrorMessage() : ko("트랙 프리셋 파일을 선택하세요."));
+                    return;
+                }
                 checkpoint();
-                closeEditors();
+                closeTrackEditor23(track()->id);
                 auto t = p.tracks.front();
                 t.id = track()->id;
                 t.reference = track()->reference;
@@ -1060,7 +1205,13 @@ void Studio::toolsMenu() {
                         track()->inserts[i].uid:Uuid().toString();
                 t.clips = track()->clips;
                 t.audioClips = track()->audioClips;
+                // Connections to other tracks belong to this project, not to the preset.
+                t.sidechainId=track()->sidechainId;t.sidechainExtra=track()->sidechainExtra;
+                t.outputSourceId=track()->outputSourceId;t.outputPair=track()->outputPair;
+                for(size_t i=0;i<t.inserts.size();++i)
+                    t.inserts[i].sidechain=i<track()->inserts.size()&&track()->inserts[i].xml==t.inserts[i].xml&&track()->inserts[i].sidechain;
                 *track() = std::move(t);
+                project.busCount=jmax(project.busCount,minimumBusCount22(project));
                 audio.setProject(project, true);
                 changed(true);
             });
@@ -1071,7 +1222,7 @@ void Studio::toolsMenu() {
     menu.addSubMenu(ko("플러그인 · FX"), plugins);
     menu.addSubMenu(ko("트랙 · 라우팅"), tracks);
     menu.addSubMenu("Master", meters);
-    menu.addSubMenu(ko("렌더 설정"), render);
+    menu.addSubMenu(ko("내보내기 설정"), render);
     menu.addSubMenu(ko("템플릿 · 프리셋"), presets);
     menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&toolsButton),
                        [safe = Component::SafePointer<Studio>(this), actions](int i) {

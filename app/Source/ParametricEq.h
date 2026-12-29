@@ -23,6 +23,8 @@ private:
         int count=0;
         void configure(const EqSettings&, double rate) noexcept;
         void run(float*, float*, int samples) noexcept;
+        bool settled() const noexcept;
+        void settle() noexcept;
     } banks[2];
     std::array<float,512> scratchL{}, scratchR{};
     double rate=0;

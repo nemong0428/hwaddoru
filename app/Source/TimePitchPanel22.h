@@ -186,10 +186,12 @@ public:
         beats.onEscapeKey=[this]{sync();if(isShowing())grabKeyboardFocus();};
         addAndMakeVisible(mode);editor21::style(mode);mode.setComponentID("stretchMode");
         mode.addItemList({"Balanced","Percussion","Sustained"},1);mode.setScrollWheelEnabled(false);
+        mode.setTooltip(tr22("Balanced · 기본\nPercussion · 타격음\nSustained · 지속음"));
         mode.onChange=[this]{change();};
         for(auto* b:{&preserve,&natural,&reset,&apply,&cancel,&dry,&preview}){
             addAndMakeVisible(b);b->setWantsKeyboardFocus(false);editor21::style(*b,b==&reset||b==&cancel?"text":"field");
         }
+        apply.getProperties().remove("hwTool");apply.setColour(TextButton::buttonColourId,studio_ui::accent);apply.setColour(TextButton::textColourOffId,studio_ui::keyBlack);
         apply.setComponentID("stretchApply");cancel.setComponentID("stretchCancel");
         preserve.setComponentID("stretchPreserve");preserve.setClickingTogglesState(true);
         preserve.setTooltip(tr22("Pitch를 바꿀 때 원래 공명 대역 유지\nFormant 값으로 추가 조절"));
@@ -251,10 +253,6 @@ public:
         label("Beats",x,h-251,78,editor21::secondary);
         label(tr22("분석 모드"),x,h-199,78,editor21::secondary);
         label(tr22("공명"),x,h-147,78,editor21::secondary);
-        const char* descriptions[]={"Balanced    일반적인 오디오에 알맞습니다.",
-            "Percussion    짧은 분석 구간으로 타격음의 어택을 살립니다.",
-            "Sustained    긴 분석 구간으로 지속음의 주파수를 세밀하게 분리합니다."};
-        label(tr22(descriptions[jlimit(0,2,draft.stretchMode)]),26,h-103,w-52,editor21::secondary);
         label(status.isEmpty()?tr22("파형을 클릭해 미리 듣기 위치를 정하세요."):status,26,h-48,w-360,status.isEmpty()?editor21::secondary:accent);
     }
     void mouseDown(const MouseEvent& e)override{

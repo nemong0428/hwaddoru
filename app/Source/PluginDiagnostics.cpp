@@ -253,7 +253,7 @@ class CheckPanel final : public Component, private ListBoxModel, private Timer {
     int next=0,active=-1;
     ListBox list;
     TextButton go{ko("선택 점검")},all{ko("전체 점검")},stopButton{ko("중지")},
-        copy{ko("보고서 복사")},back{ko("셋업으로")};
+        copy{ko("보고서 복사")},back{ko("돌아가기")};
     bool running() const {return active>=0;}
     bool valid(int index) const {return isPositiveAndBelow(index,(int)rows.size());}
     int getNumRows() override{return (int)rows.size();}

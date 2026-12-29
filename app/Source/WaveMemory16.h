@@ -317,7 +317,7 @@ public:
         add(remove,"chipWaveDelete",391,372,108,32);
         add(empty,"chipWaveEmpty",328,163,290,80);
         name.setTextToShowWhenEmpty(ko("파형 이름"),keyWhite);
-        name.setTitle(ko("파형 이름"));name.setInputRestrictions(32);name.setFont(FontOptions(14));name.setJustification(Justification::centredLeft);
+        name.setTitle(ko("파형 이름"));name.setInputRestrictions(32);name.setFont(FontOptions(14));name.setJustification(Justification::centredLeft);name.setIndents(4,0);
         name.onReturnKey=[this]{store();};
         name.onEscapeKey=[this]{escape();};
         name.onTextChange=[this]{if(confirming)updateSelection();};

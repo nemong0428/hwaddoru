@@ -2,8 +2,11 @@
 #include "Isolated22.h"
 #include "SampleBrowser.h"
 #include "SetupScan.h"
+#include "InstrumentLabel.h"
 #include "AudioEdits.h"
+#include "AudioSettings28.h"
 #include "ChannelRack.h"
+#include "DrumSamplerEditor.h"
 #include "Patterns.h"
 #include "Browser.h"
 #include "Studio.h"
@@ -18,7 +21,7 @@ namespace {
 using studio_ui::bg; using studio_ui::panel; using studio_ui::line;
 using studio_ui::ink; using studio_ui::muted; using studio_ui::accent;
 constexpr std::array<double,8> grids{1,.5,.25,.125,.0625,1./3,1./6,1./12};
-const StringArray instrumentIds{"salamander","vcsl","vsco2","gm","sana","fami","vst3","audio"};
+const StringArray instrumentIds{"salamander","vcsl","vsco2","gm","drumsampler","sana","fami","vst3","audio"};
 void text(Graphics& g,const String& s,Rectangle<int> r,float size,Colour colour=ink,Justification j=Justification::centredLeft,bool bold=false) {
     g.setColour(colour); g.setFont(FontOptions(jmax(13.f,size),bold?Font::bold:Font::plain)); g.drawText(displayText(s),r,j,true);
 }
@@ -27,7 +30,7 @@ struct ToolWindow : ViewWindow {
     ToolWindow(const String& name,Component* content,bool owns):ViewWindow(name,panel,DocumentWindow::closeButton) {
         setUsingNativeTitleBar(true); setContentOwned(owns?content:nullptr,true);
         if(!owns) setContentNonOwned(content,true);
-        setResizable(true,false); const auto* display=Desktop::getInstance().getDisplays().getPrimaryDisplay();auto area=display?display->userBounds.toNearestInt():Rectangle<int>(0,0,1320,870);centreWithSize(jmin(1100,content->getWidth(),area.getWidth()-24),jmin(800,content->getHeight(),area.getHeight()-64)); setVisible(true);
+        setResizable(true,false); const auto* display=Desktop::getInstance().getDisplays().getPrimaryDisplay();auto area=display?display->userBounds.toNearestInt():Rectangle<int>(0,0,1320,870);centreWithSize(jmin(1100,content->getWidth(),area.getWidth()-24),jmin(800,content->getHeight(),area.getHeight()-64));
     }
     Workspace20* state=nullptr;
     String layoutKey;
@@ -46,17 +49,52 @@ struct ToolWindow : ViewWindow {
 }
 void Studio::openChannelRack(){
     if(rackWindow){rackWindow->setVisible(true);rackWindow->toFront(true);return;}
-    auto w=std::make_unique<ToolWindow>("Channel Rack",makeChannelRack(*this),true);
+    auto w=std::make_unique<ToolWindow>("Step Grid",makeChannelRack(*this),true);
     w->setLookAndFeel(&theme);w->setResizeLimits(760,380,2400,1700);w->attach(workspace,"rack");
     w->onClose=[safe=Component::SafePointer<Studio>(this),expected=w.get()]{if(safe&&safe->rackWindow.get()==expected)safe->rackWindow.reset();};
-    connectEditorShortcuts(*w);rackWindow=std::move(w);
+    connectEditorShortcuts(*w);w->setVisible(true);rackWindow=std::move(w);
+}
+// Plus buttons always create a new MIDI track. Reopening the editor from
+// the inspector, the grid or the Window menu never duplicates an existing kit.
+void Studio::openDrumSampler(bool createNew){
+    if(busy()||audio.isRecording()||audio.midiRecording()){
+        showStatus(String::fromUTF8("녹음이나 파일 작업을 마친 후 Drum Sampler를 열어 주세요."));return;
+    }
+    if(createNew||!track()||track()->instrument!="drumsampler"){
+        if(project.tracks.size()>=limits21::tracks){
+            showStatus(String::fromUTF8("트랙은 최대 512개까지 추가할 수 있습니다."));return;
+        }
+        Track t;
+        t.name="Drum Kit "+String(1+std::count_if(project.tracks.begin(),project.tracks.end(),
+            [](const Track& item){return item.instrument=="drumsampler";}));
+        t.instrument="drumsampler";t.space=0;
+        t.grid.pitch=36;t.grid.expanded=1;
+        t.colour=studio_ui::trackColour((int)project.tracks.size());
+        Clip c;
+        if(const auto* source=clip();inPatternMode()&&source){
+            c.name=source->name;c.start=source->start;c.length=source->length;
+        }else{
+            c.name=t.name+" 01";
+            c.start=project.barStart(jlimit(0.,65532.,audio.position()));
+            c.length=jmin(65536.,project.beatForBar(project.barNumber(c.start)+3))-c.start;
+        }
+        t.clips.push_back(std::move(c));
+        checkpoint();arrangement.clearSelection();
+        project.tracks.push_back(std::move(t));
+        arrangement.resized();select((int)project.tracks.size()-1,0);
+        changed(true);
+    }
+    if(track()->frozenFile.isNotEmpty()){
+        showStatus(String::fromUTF8("패드를 편집하려면 먼저 Freeze를 해제하세요."));return;
+    }
+    showSampleView(*track(),"drumsampler","Drum Sampler");
 }
 void Studio::openBrowser(){
     if(browserWindow){browserWindow->setVisible(true);browserWindow->toFront(true);return;}
     auto w=std::make_unique<ToolWindow>("Browser",makeBrowser(*this),true);
     w->setLookAndFeel(&theme);w->setResizeLimits(590,430,1800,1200);w->attach(workspace,"browser");
     w->onClose=[safe=Component::SafePointer<Studio>(this),expected=w.get()]{if(safe&&safe->browserWindow.get()==expected)safe->browserWindow.reset();};
-    connectEditorShortcuts(*w);browserWindow=std::move(w);
+    connectEditorShortcuts(*w);w->setVisible(true);browserWindow=std::move(w);
 }
 void Studio::syncPatternMode(){
     auto* c=clip();
@@ -203,15 +241,29 @@ Studio::Studio():arrangement(*this),piano(*this) {
     addAndMakeVisible(inspectorView);inspectorView.setViewedComponent(&inspectorContent,false);inspectorView.setScrollBarsShown(true,false);
     addAndMakeVisible(recordOptions);recordOptions.setWantsKeyboardFocus(false);
     recordOptions.setButtonText("v");
-    recordOptions.setTitle(String::fromUTF8("녹음 설정"));
-    recordOptions.setTooltip(String::fromUTF8("녹음 설정 · 입력, Count-in, 루프 테이크"));
-    recordOptions.onClick=[this]{openRecording();};
+    recordOptions.setTitle(String::fromUTF8("녹음 방식"));
+    recordOptions.setTooltip(String::fromUTF8("녹음 방식 선택 · 오디오, MIDI 키보드"));
+    recordOptions.onClick=[this]{
+        PopupMenu choices;
+        const bool idle=!busy()&&!audio.isRecording()&&!audio.midiRecording();
+        choices.addItem(1,String::fromUTF8("오디오 녹음"),idle);
+        choices.addItem(2,String::fromUTF8("MIDI 키보드 녹음"),idle&&track()&&track()->instrument!="audio");
+        choices.addSeparator();
+        choices.addItem(3,String::fromUTF8("오디오 녹음 설정…"),idle);
+        choices.showMenuAsync(PopupMenu::Options().withTargetComponent(&recordOptions),[safe=Component::SafePointer<Studio>(this)](int id){
+            if(!safe)return;
+            if(id==1)safe->toggleRecord();
+            if(id==2)safe->toggleMidiTake();
+            if(id==3)safe->openRecording();
+        });
+    };
     addAndMakeVisible(searchButton);searchButton.setComponentID("projectFind");
     searchButton.setWantsKeyboardFocus(false);
     searchButton.setTooltip(String::fromUTF8("프로젝트 검색   Cmd/Ctrl+F"));
     searchButton.onClick=[this]{openProjectSearch();};
     addAndMakeVisible(toolsButton);toolsButton.onClick=[this]{toolsMenu();};
     trackName.setFont(FontOptions(16));
+    for(auto* field:{&trackName,&partLength}){field->setJustification(Justification::centredLeft);field->setIndents(4,0);}
     for(Component* c:std::initializer_list<Component*>{&deleteTrackButton,&midiImportButton,&editPartButton,&mixerButton,&importButton,&recordButton,&clickButton,&menu,&save,&undoButton,&redoButton,&exportButton,&audioButton,&about,&play,&stop,&loop,&add,&tempoLabel,&meterLabel,&positionLabel,&titleLabel,&editorLabel,&snapLabel,&statusLabel,&trackLabel,&instrumentLabel,&gainLabel,&panLabel,&spaceLabel,&partLabel,&tempo,&gain,&pan,&space,&meter,&snapBox,&instrument,&partLength,&trackName,&layerButton,&pluginButton,&editSound,&mute,&solo,&duplicatePart,&quantizeButton,&duplicateNotes,&removeNotes,&zoomOut,&zoomIn,&arrangement}) addAndMakeVisible(c);
     for(Component* c:std::initializer_list<Component*>{&trackLabel,&deleteTrackButton,&trackName,&instrumentLabel,&instrument,&editSound,&layerButton,&pluginButton,&gainLabel,&gain,&panLabel,&pan,&spaceLabel,&space,&mute,&solo,&partLabel,&partLength,&editPartButton,&duplicatePart,&importButton,&midiImportButton})inspectorContent.addAndMakeVisible(c);
     for(auto* b:{&menu,&save,&exportButton,&audioButton,&about,&play,&stop,&loop,&add,&layerButton,&pluginButton,&editSound,&mute,&solo,&duplicatePart,&quantizeButton,&duplicateNotes,&removeNotes,&zoomOut,&zoomIn}) b->setWantsKeyboardFocus(false);
@@ -255,7 +307,7 @@ Studio::Studio():arrangement(*this),piano(*this) {
     songButton.onClick=[this]{setPatternMode(false);};
     patternButton.onClick=[this]{setPatternMode(true);};
     patternButton.setTooltip(String::fromUTF8("선택한 파트 구간을 모든 트랙에서 반복"));
-    rackButton.onClick=[this]{openChannelRack();};rackButton.setTooltip(String::fromUTF8("Channel Rack · F6"));
+    rackButton.onClick=[this]{openChannelRack();};rackButton.setTooltip(String::fromUTF8("Step Grid · F6"));
     browserButton.onClick=[this]{openBrowser();};browserButton.setTooltip(String::fromUTF8("Browser · F8"));
     pianoButton.onClick=[this]{openEditor();};pianoButton.setTooltip(String::fromUTF8("선택한 파트 편집 · F7"));
     mixerButton.setTooltip(String::fromUTF8("Mixer · F9"));
@@ -288,21 +340,21 @@ Studio::Studio():arrangement(*this),piano(*this) {
         if (kind=="sana" || kind=="gm" || kind=="vst3") instrument.addSeparator();
         instrument.addItem(kind=="vst3" ? tr("External VST3...") : instrumentName(kind), instrumentIds.indexOf(kind)+1);
     }
-    instrument.addItem(String::fromUTF8("Monginst · Pop Cut Grand"),102);
+    instrument.addItem("Monginst",102);
     instrument.addItem("Vial",101);
     partLength.setInputRestrictions(12,"0123456789.");partLength.setSelectAllWhenFocused(true);
     trackLabel.setText(tr("SELECTED TRACK"),dontSendNotification);instrumentLabel.setText(tr("INSTRUMENT"),dontSendNotification);
     gainLabel.setText(tr("LEVEL"),dontSendNotification);panLabel.setText(tr("PAN"),dontSendNotification);spaceLabel.setText(tr("REVERB"),dontSendNotification);partLabel.setText(String::fromUTF8("파트 길이 (마디)"),dontSendNotification);
-    menu.onClick=[this]{projectMenu();};save.onClick=[this]{saveProject();};undoButton.onClick=[this]{undo();};redoButton.onClick=[this]{redo();};exportButton.onClick=[this]{PopupMenu choices;choices.addItem(1,juce::String::fromUTF8("오디오 파일…"));choices.addItem(2,juce::String::fromUTF8("MIDI 파일..."));choices.showMenuAsync(PopupMenu::Options().withTargetComponent(&exportButton),[safe=Component::SafePointer<Studio>(this)](int id){if(!safe)return;if(id==1)safe->exportAudio();if(id==2)safe->exportMidi();});};audioButton.onClick=[this]{audioSettings();};
+    menu.onClick=[this]{projectMenu();};save.onClick=[this]{saveProject();};undoButton.onClick=[this]{undo();};redoButton.onClick=[this]{redo();};exportButton.onClick=[this]{PopupMenu choices;choices.addItem(1,juce::String::fromUTF8("오디오 파일…"));choices.addItem(2,juce::String::fromUTF8("MIDI 파일…"));choices.showMenuAsync(PopupMenu::Options().withTargetComponent(&exportButton),[safe=Component::SafePointer<Studio>(this)](int id){if(!safe)return;if(id==1)safe->exportAudio();if(id==2)safe->exportMidi();});};audioButton.onClick=[this]{audioSettings();};
     play.onClick=[this]{togglePlayback();};stop.onClick=[this]{finishAutomation();if(audio.midiRecording())toggleMidiTake();if(audio.isRecording())finishRecording();audio.setPlaying(false);audio.seek(patternMode&&clip()?clip()->start:0);};
     loop.setClickingTogglesState(true);loop.onClick=[this]{checkpoint();project.loop=loop.getToggleState();changed();};add.onClick=[this]{addTrack();};
     mute.setClickingTogglesState(true);solo.setClickingTogglesState(true);mute.onClick=[this]{toggleTrackMute();};solo.onClick=[this]{toggleTrackSolo();};
-    mute.setTooltip("Mute (M)");solo.setTooltip("Solo (S)");
+    styleMute(mute);styleSolo(solo);mute.setTooltip("Mute (M)");solo.setTooltip("Solo (S)");
     tempo.onDragStart=[this]{tempoGesture=true;tempoCheckpoint=false;};
     tempo.onDragEnd=[this]{tempoGesture=tempoCheckpoint=false;};
     tempo.onValueChange=[this]{if(!updating){
         if(!tempoGesture||!tempoCheckpoint){checkpoint();tempoCheckpoint=true;}
-        auto it=std::upper_bound(project.tempos.begin(),project.tempos.end(),audio.position(),[](double b,const TempoChange& e){return b<e.beat;});if(it==project.tempos.begin())project.bpm=tempo.getValue();else std::prev(it)->bpm=tempo.getValue();project.rebuildTimeline();changed();}};
+        auto it=std::upper_bound(project.tempos.begin(),project.tempos.end(),audio.position(),[](double b,const TempoChange& e){return b<e.beat;});if(it==project.tempos.begin())project.bpm=tempo.getValue();else std::prev(it)->bpm=tempo.getValue();project.rebuildTimeline();tempoChanged28();}};
     meter.onChange=[this]{if(!updating){checkpoint();auto m=project.meterAt(audio.position());project.meters.push_back({m.beat,meter.getSelectedId()/100,meter.getSelectedId()%100});project.rebuildTimeline();changed(true);}};
     snapBox.onChange=[this]{piano.setGrid(grids[jlimit(0,7,snapBox.getSelectedId()-1)]);};
     for(auto* slider:{&gain,&pan,&space}){
@@ -335,12 +387,12 @@ Studio::Studio():arrangement(*this),piano(*this) {
     instrument.onChange=[this]{
         if (updating || !track()) return;
         if(instrument.getSelectedId()==102){
-            setInstrumentPlugin(setup::monginst());
+            // Nothing changes until a sound is picked in the window.
             refreshInspector();
+            openMonginst();
             return;
         }
         if(instrument.getSelectedId()==101){
-            if(audio.safePlugins){refreshInspector();showStatus(String::fromUTF8("보호 모드 · Vial 중지"));return;}
             const auto vst=setup::bundledFolder().getChildFile("Vial.vst3");
             KnownPluginList synth;
             for(const auto& d:audio.plugins.getTypes())
@@ -358,18 +410,26 @@ Studio::Studio():arrangement(*this),piano(*this) {
         const auto kind=instrumentIds[index];
         if (kind.isEmpty() || kind=="audio") { refreshInspector(); return; }
         if (kind=="vst3") { loadPlugin(); return; }
+        if (kind=="fami"&&!setup::famisynthInstalled()) {
+            refreshInspector();openSetup({setup::AddOn::famisynth});return;
+        }
         if (isSampleLibrary(kind)) {
             const auto patches=samplePatches(kind);
             if (patches.isEmpty()) {
                 refreshInspector();
-                showError(sampleLibraryName(kind)+String::fromUTF8(" 음원 파일을 찾을 수 없습니다. 도움말 → 업데이트…에서 소리 라이브러리를 받거나 작업 환경 관리에서 기존 폴더를 연결하세요."));
+                showStatus(sampleLibraryName(kind)+String::fromUTF8(" · 창 → 소리 라이브러리…에서 설치하거나 기존 폴더를 연결하세요."));
                 return;
             }
             if (setSamplePatch(track()->id,kind,patches[0]) && patches.size()>1) openInstrument();
             return;
         }
+        if(kind=="drumsampler"&&(busy()||track()->instrument=="audio"||track()->frozenFile.isNotEmpty())){
+            refreshInspector();showStatus(String::fromUTF8("편집 가능한 MIDI 트랙을 선택하세요."));return;
+        }
         checkpoint();
         closeTrackEditor23(track()->id);
+        track()->drumPads.clear();track()->grid={};
+        if(kind=="drumsampler"){track()->grid.expanded=1;track()->grid.pitch=36;}
         track()->frozenFile.clear();
         track()->freezeStamp.clear();
         track()->instrument=kind;track()->gmProgram=0;
@@ -378,6 +438,13 @@ Studio::Studio():arrangement(*this),piano(*this) {
         track()->pluginXml.clear();
         track()->pluginState.clear();
         changed(true);
+        if(kind=="drumsampler")openDrumSampler();
+    };
+    instrument.onReselect=[this](int id){
+        if(!track())return;
+        if(id==102)openMonginst();
+        else if(id==instrumentIds.indexOf("drumsampler")+1)openDrumSampler();
+        else if(isPositiveAndBelow(id-1,instrumentIds.size())&&isSampleLibrary(instrumentIds[id-1]))openInstrument();
     };
     layerButton.onClick=[this]{openLayers();};
     layerButton.setTooltip(String::fromUTF8("Layer 편집  ·  F11"));
@@ -417,7 +484,8 @@ Studio::Studio():arrangement(*this),piano(*this) {
     titleLabel.setText(displayText(project.title),dontSendNotification);
     positionLabel.setText("001.1.1",dontSendNotification);
     showStatus(startup.isEmpty()?String::fromUTF8("준비됨"):startup);
-    const auto err=audio.startDevice(); if(err.isNotEmpty())showError(err);
+    const auto err=audio.startDevice(studioData("audio-v1.xml")); if(err.isNotEmpty())showError(err);
+    else if(audio.deviceMemory.usesSubstitute())showStatus(String::fromUTF8("저장한 오디오 장치를 열지 못해 다른 장치로 재생합니다. 창 → 오디오 설정"));
     startTimerHz(20);
     workspace.load(studioData("workspace-v1.json"));
     simple25=workspace.simple25;displayScale25=workspace.zoom25;
@@ -426,7 +494,7 @@ Studio::Studio():arrangement(*this),piano(*this) {
     showTrackInspector(workspace.inspector);
     setupRecovery();loadShortcuts();audio.selectMidiTrack(selectedTrack);
 }
-Studio::~Studio() {playheadTimer.stopTimer();if(recoveryJob.valid())recoveryJob.wait();projectSearch.reset();automationLane.reset();if(ownsRecovery)studioData("recovery.hwaddoru").deleteFile();if(auto list=audio.plugins.createXml())list->writeTo(studioData("plugins.xml"));stopTimer();rackWindow.reset();browserWindow.reset();helpWindow.reset();audio.finishRecording();editorWindow.reset();mixerWindow.reset();if(exportThread.joinable())exportThread.join();closeEditors();settingsWindow.reset();
+Studio::~Studio() {playheadTimer.stopTimer();if(recoveryJob.valid())recoveryJob.wait();projectSearch.reset();automationLane.reset();if(ownsRecovery)studioData("recovery.hwaddoru").deleteFile();if(auto list=audio.plugins.createXml())list->writeTo(studioData("plugins.xml"));stopTimer();rackWindow.reset();browserWindow.reset();helpWindow.reset();audio.finishRecording();editorWindow.reset();mixerWindow.reset();if(exportThread.joinable())exportThread.join();closeEditors();settingsWindow.clear();
     workspace.height=arrangement.rowHeight;
     if(workspace.file!=File())workspace.save();
     audio.setPlaying(false);setLookAndFeel(nullptr);if(sessionMarker!=File())sessionMarker.deleteFile();}
@@ -434,6 +502,15 @@ Studio::~Studio() {playheadTimer.stopTimer();if(recoveryJob.valid())recoveryJob.
 #include "Document25.inc"
 #include "Session27.inc"
 #include "View25.inc"
+String Studio::meterText(){
+    auto db=[](float value){return value>0?String(Decibels::gainToDecibels(value),1):String("--");};
+    auto loud=audio.loudness.integrated.load();
+    String meters="CPU "+String((int)(audio.devices.getCpuUsage()*100))+"%  XR "+String(audio.dropouts.load()+jmax(0,audio.devices.getXRunCount()))+"    "+(std::isfinite(loud)?String(loud,1):String("--"))+" LUFS   "+db(audio.loudness.truePeak.load())+" dBTP";
+    if(audio.latencyExceeded())meters="PDC !    "+meters;
+    else if(auto n=audio.latencySamples();n>0)meters="PDC "+String(1000.*n/audio.rate(),1)+" ms    "+meters;
+    if(audio.inputPeak.load()>.98f)meters+="  PEAK";
+    return meters;
+}
 void Studio::paint(Graphics& g) {
     const int width=getWidth();
     if(g.getClipBounds().getY()<getHeight()-28){
@@ -448,32 +525,22 @@ void Studio::paint(Graphics& g) {
         }
         static auto logo=ImageCache::getFromMemory(HwaddoruFonts::hwaddorulogo_png,HwaddoruFonts::hwaddorulogo_pngSize);
         g.setImageResamplingQuality(Graphics::lowResamplingQuality);g.drawImage(logo,{9,5,46,46});
-        text(g,"HWADDORU",{63,7,129,24},17,ink,Justification::centredLeft,true);
-        text(g,"Created by nemong",{64,31,133,18},13,accent);
+        text(g,"HWADDORU",{63,16,129,24},17,ink,Justification::centredLeft,true);
         g.setColour(edge);
-        for(int x:{menu.getX()-5,homeButton.getX()-5,patternList.getX()-6,followButton.getX()-6}){
+        for(int x:{menu.getX()-5,homeButton.getX()-5,patternList.getX()-6,followButton.getX()-6,zoomOut.getX()-6}){
             int top=(x==menu.getX()-5||x==homeButton.getX()-5)?15:67;
             g.fillRect(x,top,1,top==15?26:21);
         }
         g.fillRect(0,55,width,1);g.fillRect(0,98,width,1);
     }
-    if(dirty||manualSave25){
-        g.setColour(manualSave25?accent:Colour(0xfff5b890));
-        g.fillRect(save.getRight()-5,save.getY()-3,4,4);
-    }
     if(g.getClipBounds().getBottom()<=getHeight()-28)return;
     g.setColour(Colour(0xff302e3c));g.fillRect(0,getHeight()-28,width,28);
     g.setColour(Colour(0xff4a465a));g.fillRect(0,getHeight()-28,width,1);
-    auto db=[](float value){return value>0?String(Decibels::gainToDecibels(value),1):String("-inf");};
-    auto loud=audio.loudness.integrated.load();
-    String meters="CPU "+String((int)(audio.devices.getCpuUsage()*100))+"%  XR "+String(audio.dropouts.load()+jmax(0,audio.devices.getXRunCount()))+"    "+(std::isfinite(loud)?String(loud,1):String("--"))+" LUFS   "+db(audio.loudness.truePeak.load())+" dBTP";
-    if(audio.latencyExceeded())meters="PDC !    "+meters;
-    else if(auto n=audio.latencySamples();n>0)meters="PDC "+String(1000.*n/audio.rate(),1)+" ms    "+meters;
-    if(audio.inputPeak.load()>.98f)meters+="  PEAK";
-    text(g,meters,{getWidth()-600,getHeight()-26,465,24},12, audio.inputPeak.load()>.98f?studio_ui::warning:muted,Justification::centredRight);
+    text(g,meterText(),{getWidth()-600,getHeight()-26,465,24},12, audio.inputPeak.load()>.98f?studio_ui::warning:muted,Justification::centredRight);
     const float level=audio.level();g.setColour(line);g.fillRoundedRectangle((float)getWidth()-128,(float)getHeight()-18,103,6,2);g.setColour(level>.9f?studio_ui::warning:accent);g.fillRoundedRectangle((float)getWidth()-128,(float)getHeight()-18,103*jlimit(0.f,1.f,level),6,2);
 }
 void Studio::resized() {
+    if(missingPlugins)missingPlugins->setBounds(12,getHeight()-108,jmin(1020,getWidth()-24),72);
     if(renderOverlay)renderOverlay->setBounds(getLocalBounds());
     if(projectSearch)projectSearch->setBounds(getLocalBounds());
     const int width=getWidth();
@@ -506,7 +573,7 @@ void Studio::resized() {
     right=width-9;
     auto last=[&](Component& c,int w){right-=w;c.setBounds(right,62,w,30);right-=2;};
     last(inspectorButton,95);right-=5;
-    last(zoomIn,23);last(zoomOut,23);last(snapBox,74);last(snapLabel,42);last(followButton,58);
+    last(zoomIn,23);last(zoomOut,23);right-=9;last(snapBox,74);last(snapLabel,42);last(followButton,58);
     // Keep pattern actions reachable in small windows, including opening a
     // linked repeat from the pattern menu when there is no room for its button.
     x+=8;
@@ -542,8 +609,9 @@ const Clip* Studio::clip()const{return const_cast<Studio*>(this)->clip();}
 void Studio::select(int ti,int ci,bool keepAudioEditor){
     if(selectedTrack!=ti)finishAutomation();
     const bool newFocus=selectedTrack!=ti||selectedClip!=ci;
-    if(newFocus&&!keepAudioEditor&&editorWindow&&editorWindow->getName()=="Audio Editor")editorWindow.reset();
-    arrangement.trackScroll.reset();selectedTrack=ti;selectedClip=ci;selectedAudio=ci<0&&track()&&!track()->audioClips.empty()?0:-1;const int visible=arrangement.visibleRows();int row=arrangement.rowIndex(ti);if(row<arrangement.firstTrack)arrangement.firstTrack=row;else if(row>=arrangement.firstTrack+visible)arrangement.firstTrack=row-visible+1;if(!audio.midiRecording())audio.selectMidiTrack(ti);if(newFocus)piano.resetView();refreshInspector();arrangement.repaint();}
+    arrangement.trackScroll.reset();selectedTrack=ti;selectedClip=ci;selectedAudio=ci<0&&track()&&!track()->audioClips.empty()?0:-1;
+    if(newFocus&&!keepAudioEditor)followEditor();
+    const int visible=arrangement.visibleRows();int row=arrangement.rowIndex(ti);if(row<arrangement.firstTrack)arrangement.firstTrack=row;else if(row>=arrangement.firstTrack+visible)arrangement.firstTrack=row-visible+1;if(!audio.midiRecording())audio.selectMidiTrack(ti);if(newFocus)piano.resetView();refreshInspector();arrangement.repaint();}
 // Strings share storage across snapshots. Count large contiguous payloads
 // and serialized state conservatively, retaining at least one undo step.
 size_t Studio::editBytes(const Project& p){
@@ -554,6 +622,9 @@ size_t Studio::editBytes(const Project& p){
     for(const auto& path:p.collapsedFolders)size+=sizeof(String)+path.getNumBytesAsUTF8()+4*sizeof(void*);
     auto count=[&](const Track& t){
         size+=t.pluginState.getNumBytesAsUTF8()+t.pluginXml.getNumBytesAsUTF8();
+        size+=t.grid.custom.size()*sizeof(int)+t.grid.source.getNumBytesAsUTF8();
+        for(const auto& [key,label]:t.grid.names)size+=64+label.getNumBytesAsUTF8();
+        for(const auto& [key,pad]:t.drumPads)size+=sizeof(DrumPad)+48+pad.file.getNumBytesAsUTF8()+pad.name.getNumBytesAsUTF8();
         size+=t.fxBindings.size()*sizeof(FxBinding);
         for(const auto& layer:t.layers)size+=sizeof(InstrumentLayer)+layer.state.getNumBytesAsUTF8();
         for(const auto& fx:t.inserts)size+=sizeof(EffectSlot)+fx.state.getNumBytesAsUTF8()+fx.xml.getNumBytesAsUTF8();
@@ -657,13 +728,50 @@ void Studio::checkpoint(){
     if(!watches25.empty())pollEdits25(true);
     recordUndo();
 }
-void Studio::changed(bool refresh){
+// Everything an edit changes in the project itself. The engine follows separately.
+void Studio::modelChanged28(){
     ++editGeneration;
     if(!project.controlTracks.empty()||std::any_of(project.tracks.begin(),project.tracks.end(),[](const Track& t){return t.outputSourceId.isNotEmpty();}))
         project.validateSidechains();
     patterns::synchronise(project,selectedTrack,selectedClip);
     syncPatternMode();
-    for(auto& t:project.tracks)if(t.frozenFile.isNotEmpty()&&t.freezeStamp!=freezeSignature(project,t)){t.frozenFile={};t.freezeStamp={};}dirty=true;const auto error=audio.setProject(project);if(error.isNotEmpty())showStatus(error);if(refresh)refreshInspector();arrangement.repaint();piano.repaint();}
+    for(auto& t:project.tracks)if(t.frozenFile.isNotEmpty()&&t.freezeStamp!=freezeSignature(project,t)){t.frozenFile={};t.freezeStamp={};}
+    dirty=true;
+}
+void Studio::settleTempo28(){
+    if(!tempoDue28)return;
+    tempoDue28=0;
+    const auto error=audio.setProject(project);
+    if(error.isNotEmpty())showStatus(error);
+}
+void Studio::tempoChanged28(){
+    const bool stretched=std::any_of(project.tracks.begin(),project.tracks.end(),[](const Track& t){
+        return std::any_of(t.audioClips.begin(),t.audioClips.end(),[](const AudioClip& c){return !c.muted&&c.stretchBeats>0;});
+    });
+    if(!stretched){changed();return;}
+    modelChanged28();
+    tempoDue28=jmax((uint32)1,Time::getMillisecondCounter()+250);
+    arrangement.repaint();piano.repaint();
+}
+// Only call after creating a default piano. Explicit GM tracks and loaded
+// projects must never show a fallback warning.
+static String newPianoStatus(const Project& project,int index,const String& normal={}){
+    if(isPositiveAndBelow(index,(int)project.tracks.size())&&project.tracks[(size_t)index].instrument=="gm")
+        return String::fromUTF8("Hikari Grand 로드 실패 · GM 피아노 사용 중 · 악기 → Monginst에서 재시도");
+    return normal;
+}
+void Studio::changed(bool refresh,int newPiano){
+    tempoDue28=0;
+    modelChanged28();
+    const auto error=newPiano>=0?audio.loadNewPiano(project,newPiano,false):audio.setProject(project);
+    if(refresh)refreshInspector();
+    if(error.isNotEmpty())showStatus(error);
+    else if(newPiano>=0){
+        const auto message=newPianoStatus(project,newPiano);
+        if(message.isNotEmpty())showStatus(message);
+    }
+    arrangement.repaint();piano.repaint();
+}
 void Studio::refreshInspector(){
     syncPatternMode();
     arrangement.resized();
@@ -711,7 +819,11 @@ void Studio::refreshInspector(){
             editSound.setButtonText(String::fromUTF8("음색 선택 · F4"));
             editSound.setTooltip(t->midiChannel==10?"GM Drum Kit":MidiMessage::getGMInstrumentName(t->gmProgram));
         }
-        editSound.setEnabled(t->instrument=="gm"||(sampled && t->frozenFile.isEmpty())||t->instrument=="sana"||t->instrument=="vst3"||t->instrument=="fami");
+        if(t->instrument=="drumsampler"){
+            editSound.setButtonText(String::fromUTF8("패드 편집 · F4"));
+            editSound.setTooltip(String::fromUTF8("Drum Sampler 열기 · 샘플과 패드 설정"));
+        }
+        editSound.setEnabled(t->instrument=="gm"||((sampled||t->instrument=="drumsampler") && t->frozenFile.isEmpty())||t->instrument=="sana"||t->instrument=="vst3"||t->instrument=="fami");
     }
     else {trackName.getProperties().remove("trackID");trackName.setText("",false);instrument.setSelectedId(0,dontSendNotification);instrument.setTooltip({});editSound.setButtonText(tr("Edit instrument"));editSound.setTooltip({});editSound.setEnabled(false);mute.setToggleState(false,dontSendNotification);solo.setToggleState(false,dontSendNotification);}
     const int voices=audio.voiceDemand(selectedTrack);
@@ -730,7 +842,10 @@ void Studio::pruneInstrumentViews(){
     std::erase_if(fxViews23,[this](const auto& pair){return !audio.containsEffect23(pair.first);});
     std::erase_if(sampleViews23,[this](const auto& item){
         const auto it=std::find_if(project.tracks.begin(),project.tracks.end(),[&](auto& t){return t.id==item.first;});
-        return it==project.tracks.end()||it->instrument!=item.second.kind||it->frozenFile.isNotEmpty();
+        if(it==project.tracks.end())return true;
+        // The Monginst window opens before the track changes, and survives undo.
+        if(item.second.kind=="monginst")return it->instrument=="audio"||(isMonginst(*it)&&it->frozenFile.isNotEmpty());
+        return it->instrument!=item.second.kind||it->frozenFile.isNotEmpty();
     });
     if(instrumentViews.empty())return;
     std::erase_if(instrumentViews,[this](const auto& item){
@@ -738,45 +853,63 @@ void Studio::pruneInstrumentViews(){
         return at==project.tracks.end()||audio.processor((int)(at-project.tracks.begin()))!=item.second.processor.get();
     });
 }
-void Studio::applyProject(Project p,bool restore,bool keepEditor){
+// With keepEditor, reporting what could not be opened is left to the caller.
+String Studio::applyProject(Project p,bool restore,bool keepEditor,int newPiano){
     if(manualSave25&&manualSave25->writing.valid()){
         showStatus(String::fromUTF8("파일 저장 중 · 완료 후 다시 열어 주세요"));
-        return;
+        return {};
     }
     deferred27.reset();recoveryDraft.reset();
     finishAutomation(true);
-    const auto selectedNotes=piano.isMulti()?std::set<int>{}:piano.selection;const bool reopen=keepEditor&&editorWindow!=nullptr,wasPlaying=audio.isPlaying();const int audioIndex=selectedAudio;const double position=audio.position();
+    const auto selectedNotes=piano.isMulti()?std::set<int>{}:piano.selection;const int audioIndex=selectedAudio;
     ++editGeneration;
     if(manualSave25){
         manualSave25.reset();save.setEnabled(true);
         showStatus(String::fromUTF8("프로젝트 전환으로 저장 준비 취소됨"));
     }
     // The old document has already been saved or explicitly discarded.
-    watches25.clear();logged25.clear();
     if(!keepEditor){
+        missingPlugins.reset();
+        watches25.clear();logged25.clear();
         piano.forgetPartViews();
         closeProjectSearch();
         arrangement.clearClipboard();
         if(automationLane){automationLane.reset();automationButton.setToggleState(false,dontSendNotification);resized();}
-        rackWindow.reset();browserWindow.reset();mixerWindow.reset();settingsWindow.reset();
+        rackWindow.reset();browserWindow.reset();mixerWindow.reset();settingsWindow.clearExcept(String::fromUTF8("추천 설정"));
         arrangement.offset=0;arrangement.firstTrack=0;selectedTrack=0;selectedClip=0;patternMode=false;
     }
-    closeEditors();editorWindow.reset();arrangement.clearSelection();project=std::move(p);
+    if(!keepEditor){closeEditors();editorWindow.reset();arrangement.clearSelection();}
+    else{
+        // Put the live plug-ins on the same page as the project before comparing it.
+        audio.adoptStates(project);arrangement.keepSelection(p);
+    }
+    project=std::move(p);
     selectedTrack=project.tracks.empty()?-1:jlimit(0,(int)project.tracks.size()-1,selectedTrack);
     arrangement.resized(); // The rows index the tracks. Loading below may let a paint through.
     selectedAudio=keepEditor&&track()&&audioIndex>=0&&audioIndex<(int)track()->audioClips.size()?audioIndex:(track()&&track()->clips.empty()&&!track()->audioClips.empty()?0:-1);
     selectedClip=selectedAudio<0&&track()&&!track()->clips.empty()?jlimit(0,(int)track()->clips.size()-1,selectedClip):-1;
-    audio.setPlaying(false);const auto e=audio.setProject(project,restore);audio.seek(keepEditor?position:0);audio.selectMidiTrack(selectedTrack);if(keepEditor&&wasPlaying)audio.setPlaying(true);
-    if(e.isNotEmpty())showError(e+String::fromUTF8("\n미디어가 누락됐다면 프로젝트 메뉴에서 다시 연결할 수 있습니다."));piano.resetView();refreshInspector();repaint();if(reopen){openEditor();if(auto*c=clip())for(int i:selectedNotes)if(i>=0&&i<(int)c->notes.size())piano.selection.insert(i);piano.repaint();}
+    // Undo leaves the transport and every window alone. Only editors whose plug-in,
+    // track or part no longer exists are closed.
+    if(!keepEditor)audio.setPlaying(false);
+    const ScopedValueSetter<bool> inPlace(audio.restoreInPlace,keepEditor);
+    tempoDue28=0;
+    const auto e=newPiano>=0?audio.loadNewPiano(project,newPiano,restore):audio.setProject(project,restore);
+    if(keepEditor){settleWatches();pruneInstrumentViews();}else audio.seek(0);
+    audio.selectMidiTrack(selectedTrack);
+    if(e.isNotEmpty()&&!keepEditor)reportProjectErrors(e);
+    piano.resetView();refreshInspector();repaint();
+    if(keepEditor)followEditor();
+    if(keepEditor&&editorWindow)if(auto*c=clip()){for(int i:selectedNotes)if(i>=0&&i<(int)c->notes.size())piano.selection.insert(i);piano.repaint();}
+    return e;
 }
 void Studio::duplicateClip(){arrangement.clearSelection();arrangement.duplicateParts();}
-void Studio::deleteClip(){arrangement.clearSelection();if(audioClip()){checkpoint();editorWindow.reset();track()->audioClips.erase(track()->audioClips.begin()+selectedAudio);selectedAudio=-1;changed(true);return;}if(clip()){checkpoint();track()->clips.erase(track()->clips.begin()+selectedClip);patterns::validateLinks(*track());selectedClip=track()->clips.empty()?-1:0;piano.clearSelection();changed(true);}}
+void Studio::deleteClip(){arrangement.clearSelection();if(audioClip()){checkpoint();track()->audioClips.erase(track()->audioClips.begin()+selectedAudio);selectedAudio=-1;changed(true);followEditor();return;}if(clip()){checkpoint();track()->clips.erase(track()->clips.begin()+selectedClip);patterns::validateLinks(*track());selectedClip=track()->clips.empty()?-1:0;piano.clearSelection();changed(true);}}
 void Studio::addTrack(){
     if(project.tracks.size()>=limits21::tracks)return;
     if(audio.isRecording()){showStatus(String::fromUTF8("녹음을 마친 뒤 트랙을 추가할 수 있습니다."));return;}
     arrangement.clearSelection();
     checkpoint();
-    Track t;
+    Track t;chooseDefaultPiano(t);
     t.name=tr("Track ")+String(project.tracks.size()+1);
     t.colour=studio_ui::trackColour((int)project.tracks.size());
     Clip c;
@@ -787,7 +920,7 @@ void Studio::addTrack(){
     t.clips.push_back(c);
     project.tracks.push_back(t);
     select((int)project.tracks.size()-1,0);
-    changed(true);
+    changed(true,(int)project.tracks.size()-1);
 }
 void Studio::deleteTrack(){if(audio.midiRecording())toggleMidiTake();
     if(!track())return;
@@ -797,7 +930,7 @@ void Studio::deleteTrack(){if(audio.midiRecording())toggleMidiTake();
 void Studio::deleteReady27(){
     if(!track())return;
     const auto name=track()->name;
-    checkpoint();closeTrackEditor23(track()->id);editorWindow.reset();arrangement.clearSelection();
+    checkpoint();closeTrackEditor23(track()->id);arrangement.clearSelection();
     int lostRoutes=0;
     for(auto& route:project.controlTracks)if(route.targetId==track()->id){route.targetId={};++lostRoutes;}
     project.tracks.erase(project.tracks.begin()+selectedTrack);
@@ -811,7 +944,7 @@ void Studio::deleteReady27(){
     selectedTrack=visible.empty()?-1:neighbour==visible.end()?visible.back():*neighbour;
     selectedClip=track()&&!track()->clips.empty()?0:-1;
     selectedAudio=selectedClip<0&&track()&&!track()->audioClips.empty()?0:-1;
-    piano.clearSelection();changed(true);pruneInstrumentViews();
+    piano.clearSelection();changed(true);pruneInstrumentViews();followEditor();
     audio.selectMidiTrack(selectedTrack);
     String message=String::fromUTF8("트랙 삭제됨 · ")+name;
     if(lostRoutes)message+=String::fromUTF8(" · MIDI 컨트롤 연결 해제 ")+String(lostRoutes)+String::fromUTF8("개");
@@ -831,7 +964,7 @@ void Studio::clearTrackFlags(bool isSolo){
     buses.fill(false);
     mixerChanged();arrangement.repaint();
 }
-void Studio::togglePlayback(){if(audio.isPlaying())finishAutomation();if(audio.midiRecording()){toggleMidiTake();return;}if(audio.isRecording()){finishRecording();audio.setPlaying(false);}else audio.setPlaying(!audio.isPlaying());}
+void Studio::togglePlayback(){settleTempo28();if(audio.isPlaying())finishAutomation();if(audio.midiRecording()){toggleMidiTake();return;}if(audio.isRecording()){finishRecording();audio.setPlaying(false);}else audio.setPlaying(!audio.isPlaying());}
 void Studio::confirmDiscard(std::function<void()> next){finishAutomation();if(audio.midiRecording())toggleMidiTake();
     if(audio.isRecording())finishRecording();
     // A take that could not be placed must be read about before the project goes away.
@@ -863,9 +996,9 @@ void Studio::requestClose(std::function<void()> next){if(exporting){showStatus(S
 void Studio::newProject(bool fromTemplate){
     confirmDiscard([safe=Component::SafePointer<Studio>(this),fromTemplate]{
         if(!safe)return;
-        safe->applyProject(fromTemplate?starterProject():blankProject());
+        const auto error=fromTemplate?safe->applyProject(starterProject(),true,false,0):safe->applyProject(blankProject());
         safe->history.clear();safe->future.clear();safe->currentFile=File();safe->dirty=false;
-        safe->showStatus(fromTemplate?String::fromUTF8("기본 트랙 준비됨"):tr("New project ready"));
+        if(error.isEmpty())safe->showStatus(fromTemplate?newPianoStatus(safe->project,0,String::fromUTF8("기본 트랙 준비됨")):tr("New project ready"));
     });
 }
 void Studio::openProject(){confirmDiscard([safe=Component::SafePointer<Studio>(this)]{if(!safe)return;safe->chooser=std::make_unique<FileChooser>(tr("Open project or MIDI"),File::getSpecialLocation(File::userDocumentsDirectory),"*.hwaddoru;*.mid;*.midi");safe->chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe,rev=safe->revision()](const FileChooser& fc){
@@ -907,6 +1040,10 @@ void Studio::finishSave25(const File& f,Project& saved,std::function<void()> aft
         auto& t=project.tracks[i];
         const auto& copy=saved.tracks[i];
         for(size_t j=0;j<t.audioClips.size();++j)relocate(t.audioClips[j].file,copy.audioClips[j].file);
+        if(t.instrument=="drumsampler")for(auto& [pitch,pad]:t.drumPads){
+            const auto it=copy.drumPads.find(pitch);
+            if(it!=copy.drumPads.end()&&it->second.file!=pad.file){pad.file=it->second.file;relocated=true;}
+        }
         relocate(t.frozenFile,copy.frozenFile);
         if(t.instrument=="gm"&&t.pluginXml!=copy.pluginXml){relocated=true;t.pluginXml=copy.pluginXml;}
         if(t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(project,t);
@@ -916,7 +1053,8 @@ void Studio::finishSave25(const File& f,Project& saved,std::function<void()> aft
     rememberProject(f);
     dirty=false;
     showStatus(tr("Saved / ")+f.getFileName());
-    if(mediaError.isNotEmpty()&&!audio.safePlugins){showError(String::fromUTF8("프로젝트 저장됨 · 미디어 확인 필요\n")+mediaError);return;}
+    if(mediaMissing())showStatus(String::fromUTF8("저장됨 · 찾지 못한 미디어 있음 · 프로젝트 메뉴 → 누락된 미디어 다시 연결"));
+    else if(mediaError.isNotEmpty()&&!audio.safePlugins){showError(String::fromUTF8("프로젝트 저장됨 · 미디어 확인 필요\n")+mediaError);return;}
     if(after)after();
 }
 void Studio::saveProject(bool saveAs){
@@ -944,6 +1082,12 @@ void Studio::chooseSave27(std::function<void()> after){
                 safe->pollEdits25();
                 if(safe->busy()||safe->revision()!=rev||safe->audio.isRecording()||safe->audio.midiRecording()){
                     safe->showStatus(String::fromUTF8("편집 내용이 바뀌어 저장 취소됨 · 다시 저장하세요"));return;
+                }
+                // A project that was never named takes the name of its file, in every undo step.
+                const auto untitled=tr("Untitled orbit"),name=dest.getFileNameWithoutExtension();
+                if(safe->project.title==untitled){
+                    safe->project.title=name;
+                    for(auto* list:{&safe->history,&safe->future})for(auto& e:*list)if(e.data.title==untitled)e.data.title=name;
                 }
                 safe->saveTo(dest,after);
             };
@@ -981,8 +1125,7 @@ void Studio::finishPluginProbe(){
     if(probedInstrument){
         const auto desc=*probedInstrument;
         probedInstrument.reset();
-        setInstrumentPlugin(desc);
-        if(track()&&track()->instrument=="vst3"&&audio.processor(selectedTrack))audio.plugins.addType(desc);
+        loadChosenPlugin(desc);
         return;
     }
     auto desc=std::find_if(result.types.begin(),result.types.end(),[](const auto& d){return d.isInstrument;});
@@ -993,26 +1136,47 @@ void Studio::finishPluginProbe(){
         showStatus(String::fromUTF8("악기 응답과 설정 복원 확인 중 · ")+probedInstrument->name);
         return;
     }
-    setInstrumentPlugin(*desc);
-    if(track()&&track()->instrument=="vst3"&&audio.processor(selectedTrack))audio.plugins.addType(*desc);
+    loadChosenPlugin(*desc);
 }
-void Studio::setInstrumentPlugin(const PluginDescription& desc){
-    if(!track()||busy())return;
-    if(audio.safePlugins){refreshInspector();showStatus(String::fromUTF8("보호 모드 · VST3 중지"));return;}
-    audio.captureStates(project,selectedTrack);
+// The engine only opens registered files or those in a plug-in folder, so a file the
+// user picked elsewhere has to be registered before it loads.
+void Studio::loadChosenPlugin(const PluginDescription& chosen){
+    const auto desc=chosen;
+    const bool added=audio.plugins.addType(desc);
+    if(!setInstrumentPlugin(desc)){
+        if(added)audio.plugins.removeType(desc);
+        return;
+    }
+    // A saved project needs this entry even if the app never closes normally.
+    if(auto list=audio.plugins.createXml())list->writeTo(studioData("plugins.xml"));
+}
+bool Studio::setInstrumentPlugin(const PluginDescription& desc,const String& trackId){
+    if(!track()||busy())return false;
+    int index=selectedTrack;
+    if(trackId.isNotEmpty()){
+        const auto it=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const Track& t){return t.id==trackId;});
+        if(it==project.tracks.end())return false;
+        index=(int)(it-project.tracks.begin());
+    }
+    if(audio.blockedPlugin(desc.createXml()->toString())){refreshInspector();showStatus(String::fromUTF8("보호 모드 · 외부 VST3 중지"));return false;}
+    audio.captureStates(project,index);
     auto candidate=project;
-    auto& t=candidate.tracks[(size_t)selectedTrack];
+    auto& t=candidate.tracks[(size_t)index];
+    t.grid={};t.drumPads.clear();
     t.instrument="vst3";t.samplePatch.clear();t.sampleSwitch=-1;t.frozenFile.clear();t.freezeStamp.clear();
     t.pluginXml=desc.createXml()->toString();t.pluginState={};
     candidate.validateSidechains();
-    closeTrackEditor23(t.id);
+    instrumentViews.erase(t.id);
+    if(auto found=sampleViews23.find(t.id);found!=sampleViews23.end()&&!(found->second.kind=="monginst"&&setup::bundledMonginst(desc)))
+        sampleViews23.erase(found);
     const auto error=audio.setProject(candidate,true);
-    if(!audio.processor(selectedTrack)){
+    if(!audio.processor(index)){
         audio.setProject(project,true);refreshInspector();
-        showError(error.isEmpty()?tr("Could not load this instrument."):error);return;
+        showError(error.isEmpty()?tr("Could not load this instrument."):error);return false;
     }
     recordUndo();project=std::move(candidate);dirty=true;
     refreshInspector();arrangement.repaint();piano.repaint();showStatus(tr("Loaded ")+desc.name+tr(" / existing notes preserved"));
+    return true;
 }
 bool Studio::setSamplePatch(const String& trackId, const String& library, const String& patch) {
     const auto it=std::find_if(project.tracks.begin(),project.tracks.end(),[&](const Track& t){ return t.id==trackId; });
@@ -1023,6 +1187,7 @@ bool Studio::setSamplePatch(const String& trackId, const String& library, const 
     if(!watches25.empty())audio.captureStates(project,index);
     auto candidate=project;
     auto assign=[&](Track& target){
+        target.grid={};target.drumPads.clear();
         target.instrument=library;
         target.samplePatch=patch;
         target.sampleSwitch=-1;
@@ -1050,47 +1215,73 @@ bool Studio::setSamplePatch(const String& trackId, const String& library, const 
     showStatus(tr("Loaded ")+samplePatchName(it->instrument,it->samplePatch));
     return true;
 }
-void Studio::openInstrument(){
-    if(track()&&track()->instrument=="gm"){openBrowser();return;}
-    if (auto* t=track(); t && isSampleLibrary(t->instrument)) {
-        if (t->frozenFile.isNotEmpty()) {
-            showStatus(String::fromUTF8("음색을 편집하려면 먼저 Freeze를 해제하세요."));
-            return;
-        }
-        if (samplePatches(t->instrument).isEmpty()) {
-            showError(sampleLibraryName(t->instrument)+String::fromUTF8(" 음원 파일을 찾을 수 없습니다. 도움말 → 업데이트…에서 소리 라이브러리를 받거나 작업 환경 관리에서 기존 폴더를 연결하세요."));
-            return;
-        }
-        const auto id=t->id;
-        pruneInstrumentViews();
-        if(auto found=sampleViews23.find(id);found!=sampleViews23.end()){
+// How many external plug-in windows are open. A new one opens a little further down and right.
+int Studio::externalViews()const{
+    int count=0;
+    for(auto& [id,view]:instrumentViews)count+=isolate22::editorOpen(view.processor.get());
+    for(auto& [fx,window]:fxViews23)count+=isolate22::editorOpen(fx);
+    return count;
+}
+// The sound window of a track. A window left from another library is replaced.
+void Studio::showSampleView(const Track& t,const String& kind,const String& title){
+    const auto id=t.id;
+    pruneInstrumentViews();
+    if(auto found=sampleViews23.find(id);found!=sampleViews23.end()){
+        if(found->second.kind==kind){
             auto& old=*found->second.window;
             old.setMinimised(false);old.setVisible(true);old.toFront(true);return;
         }
-        auto window=std::make_unique<ToolWindow>(sampleLibraryName(t->instrument)+String::fromUTF8(" · ")+t->name,makeSampleEditor(*this),true);
-        window->setLookAndFeel(&theme);
-        const bool pianoLibrary=t->instrument=="salamander";
-        window->setResizeLimits(680,370,pianoLibrary?1060:1800,pianoLibrary?465:1100);
-        window->attach(workspace,pianoLibrary?"salamander":"sampleEditor");
-        window->onClose=[safe=Component::SafePointer<Studio>(this),id,target=Component::SafePointer<ToolWindow>(window.get())]{
-            if(!safe||!target||target->isVisible())return;
-            auto found=safe->sampleViews23.find(id);
-            if(found!=safe->sampleViews23.end()&&found->second.window.get()==target.getComponent())safe->sampleViews23.erase(found);
-        };
-        connectEditorShortcuts(*window);
-        sampleViews23.emplace(id,SampleView23{t->instrument,std::move(window)});
+        sampleViews23.erase(found);
+    }
+    const bool kit=kind=="drumsampler";
+    auto window=std::make_unique<ToolWindow>(title+String::fromUTF8(" · ")+t.name,
+        kit?makeDrumSamplerEditor(*this,id):makeSampleEditor(*this,kind),true);
+    window->setLookAndFeel(&theme);
+    const bool small=kind=="salamander"||kind=="monginst";
+    if(kit)window->setResizeLimits(780,530,2200,1400);
+    else window->setResizeLimits(680,370,small?1060:1800,small?465:1100);
+    window->attach(workspace,(small||kit)?kind:String("sampleEditor"));
+    window->onClose=[safe=Component::SafePointer<Studio>(this),id,target=Component::SafePointer<ToolWindow>(window.get())]{
+        if(!safe||!target||target->isVisible())return;
+        auto found=safe->sampleViews23.find(id);
+        if(found!=safe->sampleViews23.end()&&found->second.window.get()==target.getComponent())safe->sampleViews23.erase(found);
+    };
+    connectEditorShortcuts(*window);window->setVisible(true);
+    sampleViews23.emplace(id,SampleView23{kind,std::move(window)});
+}
+void Studio::openMonginst(){
+    auto* t=track();
+    if(!t||t->instrument=="audio"){showStatus(String::fromUTF8("악기를 넣을 MIDI 트랙을 선택하세요."));return;}
+    if(isMonginst(*t)&&t->frozenFile.isNotEmpty()){showStatus(String::fromUTF8("악기를 편집하려면 먼저 Freeze를 해제하세요."));return;}
+    showSampleView(*t,"monginst",String::fromUTF8("Monginst 음색"));
+}
+void Studio::openInstrument(){
+    if(!track()||track()->instrument=="audio"){showStatus(String::fromUTF8("악기가 있는 MIDI 트랙을 선택하세요."));return;}
+    if(track()->frozenFile.isNotEmpty()){showStatus(String::fromUTF8("악기를 편집하려면 먼저 Freeze를 해제하세요."));return;}
+    if(track()->instrument=="drumsampler"){openDrumSampler();return;}
+    if(track()->instrument=="gm"){openBrowser();return;}
+    if (auto* t=track(); t && isSampleLibrary(t->instrument)) {
+        if (samplePatches(t->instrument).isEmpty()) {
+            showStatus(sampleLibraryName(t->instrument)+String::fromUTF8(" · 창 → 소리 라이브러리…에서 설치하거나 기존 폴더를 연결하세요."));
+            return;
+        }
+        showSampleView(*t,t->instrument,sampleLibraryName(t->instrument));
         return;
     }
     if(!track()||exporting)return;
     pruneInstrumentViews();
     const String id=track()->id;
     if(auto it=instrumentViews.find(id);it!=instrumentViews.end()){
-        auto& w=*it->second.window;
-        w.setMinimised(false);w.setVisible(true);w.toFront(true);isolate22::showEditor(it->second.processor.get());return;
+        auto& w=*it->second.window;auto* running=it->second.processor.get();
+        if(isolate22::remote23(running)){isolate22::showEditor(running,w.getName(),externalViews());return;}
+        w.setMinimised(false);w.setVisible(true);w.toFront(true);return;
     }
     auto processor=audio.retainProcessor22(selectedTrack);
     if(!processor){showError(tr("This instrument is unavailable on this computer."));return;}
-    if(processor->getActiveEditor()){processor->getActiveEditor()->toFront(true);isolate22::showEditor(processor.get());return;}
+    if(isolate22::failed(processor.get())){
+        showStatus(String::fromUTF8("플러그인 중지 · 도구 → 중단된 플러그인 다시 시작"));return;
+    }
+    if(processor->getActiveEditor()){processor->getActiveEditor()->toFront(true);return;}
     if(auto* editor=processor->createEditorAndMakeActive()){
         auto window=std::make_unique<ToolWindow>(processor->getName()+String::fromUTF8(" · ")+track()->name,editor,true);
         if(track()->instrument=="sana"||track()->instrument=="fami"){
@@ -1100,14 +1291,20 @@ void Studio::openInstrument(){
             if(!safe||!target||target->isVisible())return;
             auto view=safe->instrumentViews.find(id);
             if(view==safe->instrumentViews.end()||view->second.window.get()!=target.getComponent())return;
+            if(isolate22::editorOpen(view->second.processor.get()))return; // opened again meanwhile
             safe->pollEdits25(true);
             safe->instrumentViews.erase(id);
         };
+        // An external plug-in shows its own window. This one only keeps track of it.
+        if(isolate22::remote23(processor.get()))isolate22::showEditor(processor.get(),window->getName(),externalViews());
+        else window->setVisible(true);
         watch25(processor);
         instrumentViews.emplace(id,InstrumentView22{std::move(processor),std::move(window)});
     }
 }
-void Studio::audioSettings(){if(audio.isRecording()){showStatus(String::fromUTF8("녹음을 마친 뒤 장치를 바꿀 수 있습니다."));return;}settingsWindow.reset();auto* selector=new AudioDeviceSelectorComponent(audio.devices,0,16,0,2,true,false,false,false);selector->setSize(540,420);openUtility(tr("Audio settings"),selector);settingsWindow->setResizeLimits(570,450,1500,1200);}
+void Studio::audioSettings(){if(audio.isRecording()){showStatus(String::fromUTF8("녹음을 마친 뒤 장치를 바꿀 수 있습니다."));return;}if(raiseUtility(tr("Audio settings")))return;
+    openUtility(tr("Audio settings"),new AudioSettings28(audio.devices,[this]{audio.saveDevice(studioData("audio-v1.xml"));}));
+    settingsWindow->setResizeLimits(570,450,1500,1200);}
 
 void Studio::updatePlayhead(double beat){
     if(beat==frameBeat||!std::isfinite(beat))return;
@@ -1118,13 +1315,19 @@ void Studio::updatePlayhead(double beat){
 }
 void Studio::timerCallback(){
     pollMidiLearn23();
+    if(setupDue28&&!busy())applySetup28(false);
     if(!exporting){
+        if(tempoDue28&&(int32)(Time::getMillisecondCounter()-tempoDue28)>=0)settleTempo28();
         pruneInstrumentViews();
         pollEdits25(true);
         if(deferred27)pump27();
         if(manualSave25){Component::SafePointer<Studio> alive(this);continueSave25();if(!alive)return;}
     }
-    if(!exporting)workspace.refreshDisplays({findParentComponentOfClass<DocumentWindow>(),editorWindow.get(),mixerWindow.get(),browserWindow.get(),rackWindow.get(),helpWindow.get(),settingsWindow.get()},&sampleViews23);
+    if(!exporting){
+        std::vector<DocumentWindow*> shown{findParentComponentOfClass<DocumentWindow>(),editorWindow.get(),mixerWindow.get(),browserWindow.get(),rackWindow.get(),helpWindow.get()};
+        for(auto& w:settingsWindow)shown.push_back(w.get());
+        workspace.refreshDisplays(shown,&sampleViews23);
+    }
     finishPluginProbe();
     if(!exporting&&audio.pluginFault.exchange(false)){logFaults25();showStatus(String::fromUTF8("플러그인 중지 · 도구 → 중단된 플러그인 다시 시작"));}
     if(!exporting&&++thumbnailRefresh>=6){
@@ -1194,7 +1397,7 @@ void Studio::timerCallback(){
             if(renderCompletion){auto finish=std::move(renderCompletion);finish();}
             if(wasCancelled)showStatus(String::fromUTF8("내보내기 취소됨"));
             else if(exportError.isNotEmpty())showError(exportError);
-            else showStatus(String::fromUTF8("렌더 완료"));
+            else showStatus(renderedFile);
             // A window that was opened again is in front, so it keeps the keyboard.
             // Otherwise shortcuts such as Cmd/Ctrl+X would act on the Playlist behind it.
             if(!openViews().any())grabKeyboardFocus();
@@ -1212,7 +1415,12 @@ void Studio::timerCallback(){
         if(animate)playheadTimer.startTimerHz(60);
         else playheadTimer.stopTimer();
     }
-    repaint(0,getHeight()-28,getWidth(),28);
+    // The bar is 103 pixels wide; a quarter of one is finer than any screen shows.
+    const int level=roundToInt(412*jlimit(0.f,1.f,audio.level()));
+    if(auto meters=meterText();meters!=shownMeters||level!=shownLevel){
+        shownMeters=std::move(meters);shownLevel=level;
+        repaint(0,getHeight()-28,getWidth(),28);
+    }
 }
 // F5 to F12 open the main views. Windows without editing keys of their own pass these on.
 bool Studio::openWindowFor(const KeyPress& k){
@@ -1220,7 +1428,7 @@ bool Studio::openWindowFor(const KeyPress& k){
     const auto code=k.getKeyCode();
     if(exporting)return code==KeyPress::F5Key||code==KeyPress::F6Key||code==KeyPress::F7Key||code==KeyPress::F8Key||
         code==KeyPress::F9Key||code==KeyPress::F10Key||code==KeyPress::F11Key||code==KeyPress::F12Key;
-    if(code==KeyPress::F5Key){if(auto* window=getTopLevelComponent())window->toFront(true);arrangement.grabKeyboardFocus();return true;}
+    if(code==KeyPress::F5Key){raiseMain();arrangement.grabKeyboardFocus();return true;}
     if(code==KeyPress::F6Key){openChannelRack();return true;}
     if(code==KeyPress::F7Key){
         MessageManager::callAsync([safe=Component::SafePointer<Studio>(this)]{if(safe)safe->openEditor();});return true;
@@ -1231,6 +1439,10 @@ bool Studio::openWindowFor(const KeyPress& k){
     if(code==KeyPress::F11Key){openLayers();return true;}
     if(code==KeyPress::F12Key){openReference();return true;}
     return false;
+}
+// What a shortcut opens in the main window must be visible when it came from another window.
+void Studio::raiseMain(){
+    if(auto* window=getTopLevelComponent();window&&isShowing()&&!hasKeyboardFocus(true))window->toFront(true);
 }
 bool Studio::keyPressed(const KeyPress& k){
     if(deferred27&&k.getKeyCode()==KeyPress::escapeKey){cancel27();return true;}
@@ -1266,7 +1478,7 @@ bool Studio::keyPressed(const KeyPress& k){
         const auto code=k.getKeyCode();
         if(code=='F'){followButton.triggerClick();return true;}
         if(code=='P'){setPatternMode(!patternMode);return true;}
-        if(code=='A'){openAutomation();return true;}
+        if(code=='A'){raiseMain();openAutomation();return true;}
     }
     const auto command=shortcutFor(k,dynamic_cast<TextEditor*>(Component::getCurrentlyFocusedComponent())!=nullptr);
     switch(command){
@@ -1276,7 +1488,7 @@ bool Studio::keyPressed(const KeyPress& k){
         case Shortcut::clearSolo:clearTrackFlags(true);break;
         case Shortcut::loop:if(audio.isRecording())return true;if(patternMode)setPatternMode(false);checkpoint();project.loop=!project.loop;changed(true);break;
         case Shortcut::click:checkpoint();project.metronome=!project.metronome;clickButton.setToggleState(project.metronome,dontSendNotification);mixerChanged();break;
-        case Shortcut::rename:if(track()){showTrackInspector(true);trackName.grabKeyboardFocus();trackName.selectAll();}break;
+        case Shortcut::rename:if(track()){raiseMain();showTrackInspector(true);trackName.grabKeyboardFocus();trackName.selectAll();}break;
         case Shortcut::mixer:openMixer();break;
         case Shortcut::instrument:openInstrument();break;
         case Shortcut::help:openHelp();break;
@@ -1298,11 +1510,13 @@ bool Studio::keyPressed(const KeyPress& k){
                 }else next=pos==visible.begin()?visible.front():*std::prev(pos);
             }
             if(next==selectedTrack)break;
-            if(inMain&&!editorWindow){
-                arrangement.clearSelection();select(next,project.tracks[(size_t)next].clips.empty()?-1:0);break;
-            }
-            const bool reopen=editorWindow!=nullptr;
-            MessageManager::callAsync([safe=Component::SafePointer<Studio>(this),next,reopen]{if(!safe||next>=(int)safe->project.tracks.size())return;safe->editorWindow.reset();safe->arrangement.clearSelection();safe->select(next,safe->project.tracks[(size_t)next].clips.empty()?-1:0);if(reopen)safe->openEditor();});break;
+            // The Audio Editor may close here, and the key may have come from inside it.
+            MessageManager::callAsync([safe=Component::SafePointer<Studio>(this),next]{
+                if(!safe||next>=(int)safe->project.tracks.size())return;
+                safe->arrangement.clearSelection();
+                safe->select(next,safe->project.tracks[(size_t)next].clips.empty()?-1:0);
+            });
+            break;
         }
         case Shortcut::addTrack:addTrack();break;
         case Shortcut::deleteTrack:MessageManager::callAsync([safe=Component::SafePointer<Studio>(this)]{if(safe)safe->deleteTrack();});break;
@@ -1323,12 +1537,20 @@ bool Studio::keyPressed(const KeyPress& k){
 }
 
 AudioClip* Studio::audioClip(){auto*t=track();return t&&selectedAudio>=0&&selectedAudio<(int)t->audioClips.size()?&t->audioClips[(size_t)selectedAudio]:nullptr;}
-void Studio::openEditor(){if(!clip()&&!audioClip())return;
+// The editors follow the selection on their own. The Piano Roll waits, empty, until the
+// next MIDI part is selected. The Audio Editor has nothing to show without its part.
+void Studio::followEditor(){
+    if(editorWindow&&editorWindow->getName()=="Audio Editor"&&!audioClip())editorWindow.reset();
+}
+void Studio::openEditor(){
+    if(!clip()&&!audioClip()){
+        showStatus(String::fromUTF8("편집할 파트를 먼저 선택하세요. MIDI 트랙의 빈 곳을 더블클릭하면 새 파트가 생깁니다."));return;
+    }
     if(clip()&&editorWindow&&editorWindow->isVisible()&&editorWindow->getName()=="Piano Roll"){
         editorWindow->toFront(true);if(clip())piano.grabKeyboardFocus();return;
     }
-    editorWindow.reset();auto window=std::make_unique<ToolWindow>(audioClip()?String("Audio Editor"):String("Piano Roll"),audioClip()?makeAudioEditor(*this):makeKeyEditor(*this),true);window->setLookAndFeel(&theme);window->setResizeLimits(920,480,3000,2000);window->attach(workspace,audioClip()?"audioEditor":"pianoRoll");window->onClose=[safe=Component::SafePointer<Studio>(this),expected=window.get()]{if(safe&&safe->editorWindow.get()==expected)safe->editorWindow.reset();};connectEditorShortcuts(*window);editorWindow=std::move(window);piano.resetView();if(clip())piano.grabKeyboardFocus();}
-void Studio::openMixer(){if(mixerWindow){mixerWindow->setVisible(true);mixerWindow->toFront(true);return;}auto window=std::make_unique<ToolWindow>("Mixer",makeMixer(*this),true);window->setLookAndFeel(&theme);window->setResizeLimits(680,470,3000,1600);window->attach(workspace,"mixer");window->onClose=[safe=Component::SafePointer<Studio>(this)]{if(safe)safe->mixerWindow.reset();};connectEditorShortcuts(*window);mixerWindow=std::move(window);}
+    editorWindow.reset();auto window=std::make_unique<ToolWindow>(audioClip()?String("Audio Editor"):String("Piano Roll"),audioClip()?makeAudioEditor(*this):makeKeyEditor(*this),true);window->setLookAndFeel(&theme);window->setResizeLimits(920,480,3000,2000);window->attach(workspace,audioClip()?"audioEditor":"pianoRoll");window->onClose=[safe=Component::SafePointer<Studio>(this),expected=window.get()]{if(safe&&safe->editorWindow.get()==expected)safe->editorWindow.reset();};connectEditorShortcuts(*window);window->setVisible(true);editorWindow=std::move(window);piano.resetView();if(clip())piano.grabKeyboardFocus();}
+void Studio::openMixer(){if(mixerWindow){mixerWindow->setVisible(true);mixerWindow->toFront(true);return;}auto window=std::make_unique<ToolWindow>("Mixer",makeMixer(*this),true);window->setLookAndFeel(&theme);window->setResizeLimits(680,470,3000,1600);window->attach(workspace,"mixer");window->onClose=[safe=Component::SafePointer<Studio>(this)]{if(safe)safe->mixerWindow.reset();};connectEditorShortcuts(*window);window->setVisible(true);mixerWindow=std::move(window);}
 void Studio::openHelp(){
     if(helpWindow){helpWindow->setVisible(true);helpWindow->toFront(true);return;}
     auto safe=Component::SafePointer<Studio>(this);
@@ -1339,12 +1561,13 @@ void Studio::openHelp(){
         }
         safe->confirmDiscard([safe,completed]{
             if(!safe||safe->busy()||safe->audio.isRecording()||safe->audio.midiRecording())return;
-            safe->applyProject(guide::exercise(completed));
+            const auto error=safe->applyProject(guide::exercise(completed),true,false,0);
             safe->history.clear();safe->future.clear();safe->currentFile=File();safe->dirty=false;
             safe->piano.setGrid(1.);safe->piano.snapEnabled=true;safe->piano.scaleSnap=false;
             safe->piano.tool=PianoRoll::Smart;
             safe->select(0,0);safe->refreshInspector();
-            safe->showStatus(String::fromUTF8(completed?"작은별 예시 · Piano 01을 더블클릭하세요":"실습 준비 완료 · Piano 01을 더블클릭하세요"));
+            if(error.isEmpty())safe->showStatus(newPianoStatus(safe->project,0,
+                String::fromUTF8(completed?"작은별 예시 · Piano 01을 더블클릭하세요":"실습 준비 완료 · Piano 01을 더블클릭하세요")));
             if(auto* parent=safe->getTopLevelComponent())parent->toFront(true);
         });
     };
@@ -1352,9 +1575,16 @@ void Studio::openHelp(){
         [safe]{if(safe&&safe->helpWindow)safe->helpWindow->closeButtonPressed();},practice),true);
     window->setLookAndFeel(&theme);window->setResizeLimits(800,560,1800,1400);window->attach(workspace,"help");
     window->onClose=[safe]{if(safe)safe->helpWindow.reset();};
-    connectEditorShortcuts(*window);helpWindow=std::move(window);
+    connectEditorShortcuts(*window);window->setVisible(true);helpWindow=std::move(window);
 }
-void Studio::importAudio(){chooser=std::make_unique<FileChooser>(juce::String::fromUTF8("오디오 가져오기"),File::getSpecialLocation(File::userMusicDirectory),"*.wav;*.aif;*.aiff;*.flac;*.mp3;*.m4a");chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::canSelectMultipleItems,[safe=Component::SafePointer<Studio>(this)](const FileChooser&fc){if(safe)for(const auto&f:fc.getResults())safe->importAudioFile(f);});}
+static String importPattern28(){
+    String types="*.wav;*.aif;*.aiff;*.flac;*.mp3";
+   #if ! JUCE_WINDOWS
+    types<<";*.m4a"; // Windows has no decoder for it
+   #endif
+    return types;
+}
+void Studio::importAudio(){chooser=std::make_unique<FileChooser>(juce::String::fromUTF8("오디오 가져오기"),File::getSpecialLocation(File::userMusicDirectory),importPattern28());chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::canSelectMultipleItems,[safe=Component::SafePointer<Studio>(this)](const FileChooser&fc){if(safe)for(const auto&f:fc.getResults())safe->importAudioFile(f);});}
 void Studio::importAudioFile(const File& f){placeAudioFile(f,-1,audio.position());}
 bool Studio::placeAudioFile(const File& f,int row,double at){
     if(exporting||audio.isRecording()||audio.midiRecording())return false;
@@ -1480,7 +1710,7 @@ void Studio::importMidiFile(const File& file){
                 auto merged=safe->project;const int first=(int)merged.tracks.size();
                 const auto result=appendMidi(merged,*imported,at);
                 if(result.failed()){safe->showError(result.getErrorMessage());return;}
-                safe->checkpoint();safe->editorWindow.reset();safe->arrangement.clearSelection();
+                safe->checkpoint();safe->arrangement.clearSelection();
                 safe->project=std::move(merged);if(!imported->tracks.empty())safe->select(first,0);safe->changed(true);
                 safe->arrangement.offset=jmax(0.,at-1);
                 safe->showStatus(juce::String::fromUTF8("MIDI 추가됨 · 악기 ")+String(imported->tracks.size())+String::fromUTF8("개 · 컨트롤 ")+String(imported->controlTracks.size())+String::fromUTF8("개"));

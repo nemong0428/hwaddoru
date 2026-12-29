@@ -27,6 +27,13 @@ class ResampleKernel {
     float read(const float *src, int length, double pos) const {
         int base = (int)pos, phase = std::clamp(int((pos - base) * phases), 0, phases - 1);
         float result = 0;
+        const int first = base - (taps / 2 - 1);
+        if (first >= 0 && first <= length - taps) {
+            const auto &weights = table[phase];
+            for (int i = 0; i < taps; ++i)
+                result += src[first + i] * weights[i];
+            return result;
+        }
         for (int i = 0; i < taps; ++i)
             result += src[std::clamp(base + i - (taps / 2 - 1), 0, length - 1)] * table[phase][i];
         return result;

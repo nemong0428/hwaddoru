@@ -12,6 +12,7 @@ JUCE_PARTS = {
     'SheenBidi': 'juce_graphics/unicode/sheenbidi/LICENSE',
     'LunaSVG': 'juce_graphics/drawables/lunasvg/LICENSE',
     'PlutoVG': 'juce_graphics/drawables/lunasvg/plutovg/LICENSE',
+    'FreeType': 'juce_graphics/drawables/lunasvg/plutovg/source/FTL.TXT',
     'libpng': 'juce_graphics/image_formats/pnglib/LICENSE',
     'jpeglib': 'juce_graphics/image_formats/jpglib/README',
     'libwebp': 'juce_graphics/image_formats/libwebp/COPYING',
@@ -60,6 +61,8 @@ def stage_notices(folder, deps, windows=False):
     header = (vendored / 'libebur128/ebur128/queue/sys/queue.h').read_text(encoding='utf-8')
     (folder / 'Licenses/libebur128/queue-LICENSE.txt').write_text(header[:header.index('*/') + 3], encoding='utf-8')
     copy(root / 'app/Assets/Encoders/COPYING', 'Licenses/LAME-COPYING.txt')
+    if windows:  # lame.exe links this runtime statically.
+        copy(root / 'app/Assets/Encoders/MinGW-w64-runtime.txt', 'Licenses/LAME-MinGW-w64-runtime.txt')
     copy(root / 'app/Assets/Fonts/LICENSE.txt', 'Licenses/Galmuri.txt')
 
     monginst = root / 'app/Monginst'
@@ -80,7 +83,7 @@ def embed_notices(folder, resources):
 
 def refuse_vendor_files(folder):
     """FAMISYNTH-II, the effects and Microsoft's runtime come from their makers, never from us."""
-    allowed = {'Kilohearts-mac.sh', 'FAMISYNTH-II-mac.sh', 'FAMISYNTH-II.cmd', 'FAMISYNTH-II.ps1', 'PrivatePlugins-mac.sh', 'PrivatePlugins.cmd', 'PrivatePlugins.ps1'}
+    allowed = {'Kilohearts-mac.sh', 'FAMISYNTH-II-mac.sh', 'PrivatePlugins-mac.sh'}
     words = ('famisynth', 'privateplugins', 'vc_redist', 'supermassive', 'ott.vst3', 'kilohearts', '.aupreset', '.vstpreset', '.component', '.sem')
     for path in folder.rglob('*'):
         name = path.relative_to(folder).as_posix().lower()

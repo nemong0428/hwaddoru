@@ -1,3 +1,4 @@
+#include "PixelIcons.h"
 #include "SampleLibrary.h"
 #include "Studio.h"
 #include "Patterns.h"
@@ -71,8 +72,15 @@ String drumName(int pitch) {
 }
 
 bool isKit(const Track* track) {
-    return track && ((track->instrument == "gm" && track->midiChannel == 10) ||
+    return track && (track->instrument == "drumsampler" || (track->instrument == "gm" && track->midiChannel == 10) ||
                      (track->instrument == "vsco2" && track->samplePatch == "GM-StylePerc.sfz"));
+}
+String kitName(const Track& track, int pitch) {
+    if (auto it=track.grid.names.find(pitch);it!=track.grid.names.end())return it->second;
+    if (track.instrument!="drumsampler")return drumName(pitch);
+    const auto it=track.drumPads.find(pitch);
+    if (it==track.drumPads.end())return pitchName(pitch);
+    return it->second.name.isNotEmpty()?it->second.name:File(it->second.file).getFileNameWithoutExtension();
 }
 constexpr int notePanLane = -2, velocityLane = -1, bendLane = 128, pressureLane = 129;
 constexpr int perKeyFirst = 131, perKeyLast = perKeyFirst + 127;
@@ -364,10 +372,8 @@ struct LaneButton final : TextButton {
         g.drawRoundedRectangle(r, 4.f, 1.f);
         caption(g, getButtonText(), getLocalBounds().withTrimmedLeft(4).withTrimmedRight(14),
                 getToggleState() ? accent : ink, Justification::centred);
-        const float x = getWidth() - 9.f, y = getHeight() * .5f;
         g.setColour(accent);
-        g.drawLine(x - 3, y - 1, x, y + 2, 1.3f);
-        g.drawLine(x, y + 2, x + 3, y - 1, 1.3f);
+        pixel::centred(g,pixel::down,getWidth()-9.f,getHeight()*.5f);
     }
 };
 } // namespace
@@ -412,7 +418,7 @@ struct PianoRoll::ControllerEditor {
         if (selected < notePanLane || selected == 130 || selected > perKeyLast) return;
         roll.syncLayers();
         if (selected == notePanLane && !roll.supportsPan()) {
-            studio.showStatus(String::fromUTF8("Note Pan은 Salamander, VCSL, VSCO 2 CE, GM에서 사용할 수 있습니다."));
+            studio.showStatus(String::fromUTF8("Note Pan은 Salamander, VCSL, VSCO 2 CE, GM, Drum Sampler에서 사용할 수 있습니다."));
             return;
         }
         roll.abortGesture();
@@ -441,7 +447,7 @@ struct PianoRoll::ControllerEditor {
         PopupMenu menu;
         add(menu, velocityLane);
         menu.addItem(selectPanAction, roll.supportsPan() ? String("Note Pan    N") :
-                     String::fromUTF8("Note Pan   ·   샘플 악기와 GM 전용"), roll.supportsPan(), key == notePanLane);
+                     String::fromUTF8("Note Pan   ·   샘플 악기, GM, Drum Sampler 전용"), roll.supportsPan(), key == notePanLane);
         menu.addSeparator();
         for (int id : {64, 1, 128, 11, 7, 10, 129}) add(menu, id);
         PopupMenu poly;
@@ -1268,19 +1274,16 @@ bool PianoRoll::canStep(bool redo) const {
 void PianoRoll::historyStep(bool redo) {
     if (mode!=none) { abortGesture(); return; }
     if (!canStep(redo)) return;
-    // Studio may recreate the top-level key editor while restoring a project.
-    // Dispatch outside the key/button callback and retain the visible workspace.
+    // Undo can close this editor when it removes the part.
+    // Dispatch outside the key/button callback and keep the visible range.
     MessageManager::callAsync([safe=Component::SafePointer<PianoRoll>(this),redo] {
         if (!safe || !safe->canStep(redo) || safe->mode!=none || !safe->isShowing()) return;
         auto& host=safe->studio;
         const auto id=host.track()?host.track()->id:String();
         const auto at=safe->offset;
         const int pitch=safe->topPitch, part=host.selectedClip;
-        const auto bounds=safe->getTopLevelComponent()->getBounds();
         if (redo) host.redo(); else host.undo();
         if (!safe || !safe->isShowing() || !host.clip() || id!=host.track()->id || part!=host.selectedClip) return;
-        if (auto* window=safe->findParentComponentOfClass<DocumentWindow>())
-            if (!window->isFullScreen()) window->setBounds(bounds);
         safe->offset=at;
         safe->topPitch=pitch;
         safe->clampView();
@@ -1619,7 +1622,7 @@ void PianoRoll::paint(Graphics& g) {
             g.fillEllipse(8.f,y+5.f,6.f,6.f);
         }
         if (dirty.getX()<keyWidth && row.getHeight()>=14 && (kit || special || pitch % 12 == 0 || pitch == hoverPitch || root))
-            caption(g, kit ? drumName(pitch) : (special ? "KS " : String()) + pitchName(pitch),
+            caption(g, kit ? kitName(*track,pitch) : (special ? "KS " : String()) + pitchName(pitch),
                     key.reduced(5, 0), black ? ink : keyBlack, Justification::centredRight);
         if (pitch % 12 == 0) {
             g.setColour(line);
@@ -1635,7 +1638,7 @@ void PianoRoll::paint(Graphics& g) {
     g.fillRoundedRectangle(3,3,keyWidth-7,rulerHeight-6,3);
     caption(g, String::fromUTF8(boxLabel), {5,0,keyWidth-20,rulerHeight},ink,Justification::centred);
     g.setColour(accent);
-    g.drawLine(60,12,64,16,1.5f); g.drawLine(64,16,68,12,1.5f);
+    pixel::centred(g,pixel::down,64.f,14.f);
     lane->paintHeader(g);
     for (int value : {127, 64, 1}) {
         const int y = floor - roundToInt((laneHeight - 16) * value / 127.);
@@ -1651,6 +1654,12 @@ void PianoRoll::paint(Graphics& g) {
                    getHeight() - barHeight);
         g.setColour(line);
         g.drawVerticalLine(endX, 0, (float)floor);
+    }
+    const double localBeat = studio.displayedBeat() - clip->start;
+    const bool playheadShown = localBeat >= 0 && localBeat <= clip->length && xAt(localBeat) >= keyWidth;
+    if (playheadShown) { // As in the Playlist, the marker may reach over the keyboard's edge.
+        g.setColour(warning);
+        pixel::marker(g,xAt(localBeat),0,4);
     }
     Graphics::ScopedSaveState gridClip(g);
     g.reduceClipRegion(keyWidth, 0, jmax(0, lastX - keyWidth), getHeight() - barHeight);
@@ -1771,7 +1780,7 @@ void PianoRoll::paint(Graphics& g) {
             }
             if (rect.getWidth() > 36) {
                 const auto label=lane->colours==ControllerEditor::byVelocity ? String(roundToInt(note.velocity*127)) :
-                                 isKit(&source) ? drumName(note.pitch) : pitchName(note.pitch);
+                                 isKit(&source) ? kitName(source,note.pitch) : pitchName(note.pitch);
                 caption(g,(note.muted?String("M "):String())+label+(note.mpe&&rect.getWidth()>106?String("  MPE"):String())+(note.probability<100&&rect.getWidth()>78?String(" ")+String(note.probability)+"%":String()),
                         rect.toNearestInt().reduced(5, 0),note.muted||(!selected&&row!=0)?ink:keyBlack);
             }
@@ -1825,14 +1834,11 @@ void PianoRoll::paint(Graphics& g) {
             }
         }
     }
-    const double localBeat = studio.displayedBeat() - clip->start;
-    if (localBeat >= 0 && localBeat <= clip->length) {
-        const float x = (float)xAt(localBeat);
-        g.setColour(ink.withAlpha(.85f));
-        g.drawVerticalLine((int)x, 0, (float)(getHeight() - barHeight));
-        Path head;
-        head.addTriangle(x - 5.f, 0, x + 5.f, 0, x, 7.f);
-        g.fillPath(head);
+    if (playheadShown) {
+        const int x = xAt(localBeat);
+        g.setColour(warning);
+        g.drawVerticalLine(x, 0, (float)(getHeight() - barHeight));
+        pixel::marker(g,x,0,4);
     }
     if ((mode == lasso && boxDragged) || mode == pitchRange) {
         const auto highlight=marquee==edit::Marquee::subtract ? warning : accent;
@@ -3327,6 +3333,7 @@ bool PianoRoll::keyPressed(const KeyPress& key) {
     if(!mods.isAnyModifierKeyDown()&&code=='M'){
         // An empty note selection is not a request to mute the full track.
         if(!selection.empty())muteSelection();
+        else studio.showStatus(String::fromUTF8("Mute할 음표를 먼저 선택하세요."));
         return true;
     }
     if(mods.getRawFlags()==ModifierKeys::shiftModifier&&code=='E'&&openEvents22){

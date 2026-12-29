@@ -3,6 +3,7 @@
 #include "Studio.h"
 #include "BusRouting.h"
 #include "Folders21.h"
+#include "PixelIcons.h"
 namespace hw {
 using namespace juce;
 namespace {
@@ -155,15 +156,15 @@ class Matrix final:public Component,private Timer {
             if(!g.clipRegionIntersects({0,y,grid.getWidth(),row}))continue;
             auto& t=p.tracks[i];bool selected=ids.count(t.id)!=0;
             g.setColour(selected?selection:i%2?editor21::surface:editor21::base);g.fillRect(0,y,grid.getWidth(),row-1);
-            g.setColour(selected?accent:editor21::secondary);g.drawRoundedRectangle(6.f,(float)y+13,14,14,2,1);
-            if(selected){g.setColour(accent);g.fillRect(9,y+16,8,8);}
+            g.setColour(selected?accent:editor21::field);g.fillRect(6,y+13,14,14);
+            g.setColour(selected?accent:editor21::secondary);g.drawRect(6,y+13,14,14);
+            if(selected){g.setColour(bg);pixel::draw(g,pixel::tick,7.f,y+15.f);}
             g.setColour(displayTrackColour(t.colour));g.fillRect(30,y+8,3,row-16);
             label(g,{42,y,nameWidth-51,row},displayText(t.name),t.reference?keyWhite:ink,15);
             if(t.reference){label(g,{nameWidth,y,200,row},"Reference",keyWhite);continue;}
             g.setColour(editor21::field);g.fillRoundedRectangle((float)nameWidth,y+6.f,outWidth-10.f,row-12.f,4.f);
             label(g,{nameWidth+9,y,outWidth-34,row},routeName(t.sendsOnly?BusRouting::sendsOnly:t.bus),ink,14);
-            const float arrow=(float)first-24;
-            g.setColour(muted);g.drawLine(arrow-4,y+18.f,arrow,y+22.f,1.5f);g.drawLine(arrow,y+22.f,arrow+4,y+18.f,1.5f);
+            g.setColour(muted);pixel::centred(g,pixel::down,first-24.f,y+row*.5f);
             for(int column=0;column<columns();++column){
                 const int k=destination(column),x=first+column*w;
                 if(locked(t,k)){label(g,{x+5,y,w-10,row},"OUT",trackColour(k),13,true,Justification::centred);continue;}
@@ -229,8 +230,13 @@ class Matrix final:public Component,private Timer {
         grid.repaint(0,index*row,grid.getWidth(),row);
     }
     void zero(const MouseEvent& e){
-        auto* t=at(e);if(!t||dragBus<0||dragId!=t->id)return;
-        studio.checkpoint();send(*t,dragBus)=0;dragBus=-1;studio.mixerChanged();update();
+        // The mouse is already up when a double-click arrives, so dragBus is gone.
+        auto* t=at(e);if(!t||e.x<first||e.mods.isPopupMenu())return;
+        const int w=colWidth(),column=(e.x-first)/w;
+        if(!isPositiveAndBelow(column,columns())||(e.x-first)%w>=w-42)return;
+        const int k=destination(column);
+        if(locked(*t,k)||send(*t,k)==0)return;
+        studio.checkpoint();send(*t,k)=0;dragBus=-1;studio.mixerChanged();update();
     }
 public:
     explicit Matrix(Studio& s):studio(s){

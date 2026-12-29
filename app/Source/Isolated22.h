@@ -14,10 +14,14 @@ bool remote23(const juce::AudioProcessor*) noexcept;
 // The longest wait for a plug-in process in the current device block, in milliseconds.
 inline std::atomic<double> longestWait{0};
 inline std::atomic<unsigned> missedBlocks{0};
+// Device blocks that stayed silent without asking any plug-in.
+inline std::atomic<unsigned> gaps{0};
 bool failed(const juce::AudioProcessor*) noexcept;
 bool testDisconnect(juce::AudioProcessor*);
 // Brings the plug-in's own window, which lives in another process, to the front.
-void showEditor(juce::AudioProcessor*);
+// The title and the number of plug-in windows that are already open, for a new window.
+void showEditor(juce::AudioProcessor*,const juce::String& title={},int others=0);
+bool editorOpen(const juce::AudioProcessor*) noexcept;
 // Where a plug-in window of this content size should open, with its title bar on screen.
 juce::Rectangle<int> placeEditor(juce::Rectangle<int> usable,juce::BorderSize<int> frame,int width,int height,bool canResize);
 // Moves a plug-in window back when growing from its old size pushed it off screen, title bar first.

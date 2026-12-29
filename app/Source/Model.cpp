@@ -6,6 +6,7 @@
 #include "Mpe22.h"
 #include "TempoWindow27.h"
 #include "SampleLibrary.h"
+#include "SetupScan.h"
 #include "GUI/ColourPalette.h"
 #include <map>
 #include "ProjectFile27.h"
@@ -518,18 +519,97 @@ bool validFolder(const String& path){
     return path.length()<=64||folders21::valid(path);
 }
 }
+// Pad and view metadata are bounded by the MIDI note range. Only the paths
+// are persisted here. Audio is collected by the same transaction as clips.
+var encodeDrumPads(const DrumPads& pads) {
+    Array<var> rows;
+    for(const auto& [pitch,pad]:pads) {
+        auto row=object();
+        put(row,"pitch",pitch); put(row,"file",pad.file); put(row,"name",pad.name);
+        put(row,"gainDb",pad.gainDb); put(row,"pan",pad.pan); put(row,"tune",pad.tune);
+        put(row,"start",pad.start); put(row,"end",pad.end); put(row,"choke",pad.choke);
+        rows.add(row);
+    }
+    return var(rows);
+}
+bool decodeDrumPads(const var& data,DrumPads& out) {
+    const auto* rows=data.getArray();
+    if(!rows||rows->size()>128)return false;
+    DrumPads next;
+    for(const auto& row:*rows) {
+        if(!row.isObject()||!row["pitch"].isInt()||!row["file"].isString()||
+           !row["name"].isString()||!row["choke"].isInt())return false;
+        const int pitch=row["pitch"];
+        if(!isPositiveAndBelow(pitch,128)||next.count(pitch))return false;
+        DrumPad p;
+        p.file=row["file"].toString();
+        p.name=row["name"].toString();
+        p.choke=row["choke"];
+        auto read=[&](const Identifier& key,float& dest,double lo,double hi){
+            const auto& value=row[key];
+            if(!(value.isDouble()||value.isInt()||value.isInt64()))return false;
+            const auto real=static_cast<double>(value);
+            if(!std::isfinite(real)||real<lo||real>hi)return false;
+            dest=static_cast<float>(real);
+            return true;
+        };
+        if(p.file.trim().isEmpty()||p.file.length()>32768||p.name.length()>255||
+           !isPositiveAndBelow(p.choke,17)||!read("gainDb",p.gainDb,-60,12)||
+           !read("pan",p.pan,-1,1)||!read("tune",p.tune,-24,24)||
+           !read("start",p.start,0,1)||!read("end",p.end,0,1)||p.end<=p.start)
+            return false;
+        next.emplace(pitch,std::move(p));
+    }
+    out=std::move(next);
+    return true;
+}
+namespace {
+var encodeGrid(const StepGridState& grid) {
+    auto v=object();
+    put(v,"expanded",grid.expanded);put(v,"mode",grid.mode);put(v,"pitch",grid.pitch);
+    put(v,"source",grid.source);
+    Array<var> keys,names;
+    for(int key:grid.custom)keys.add(key);
+    for(const auto& [pitch,name]:grid.names){
+        auto label=object();put(label,"pitch",pitch);put(label,"name",name);names.add(label);
+    }
+    put(v,"custom",keys);put(v,"names",names);
+    return v;
+}
+StepGridState decodeGrid(const var& v) {
+    StepGridState g;
+    if(!v.isObject())return g;
+    g.expanded=(int)num(v,"expanded",-1,-1,1);
+    g.mode=(int)num(v,"mode",-1,-1,2);
+    g.pitch=(int)num(v,"pitch",-1,-1,127);
+    g.source=str(v,"source",{});
+    std::bitset<128> seen;
+    if(const auto* arr=v["custom"].getArray();arr&&arr->size()<=128)
+        for(const auto& note:*arr)if(note.isInt()&&isPositiveAndBelow((int)note,128)&&!seen[(int)note]){
+            g.custom.push_back((int)note);seen.set((int)note);
+        }
+    if(const auto* arr=v["names"].getArray();arr&&arr->size()<=128)
+        for(const auto& row:*arr)if(row.isObject()&&row["pitch"].isInt()&&
+            isPositiveAndBelow((int)row["pitch"],128)&&row["name"].isString())
+            g.names[(int)row["pitch"]]=row["name"].toString().substring(0,255);
+    return g;
+}
+}
 var encode(const Project& p) {
 
     // Retain v14/v15 interchange without independent tracks. Older readers
     // must refuse files where silently dropping a field would change playback.
     const auto mixed=[](const Track& t){return std::any_of(t.inserts.begin(),t.inserts.end(),[](const EffectSlot& f){return f.wet!=1.f||f.parallelNext;});};
     const bool curves25=std::any_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){return t.velocityCurve25!=1.f;});
-    const bool newest=curves25||p.tracks.size()>256||p.controlTracks.size()>256||mixed(p.master)||std::any_of(p.tracks.begin(),p.tracks.end(),mixed);
+    const bool hasKit=std::any_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){return t.instrument=="drumsampler";});
+    const bool newest=hasKit||curves25||p.tracks.size()>256||p.controlTracks.size()>256||mixed(p.master)||std::any_of(p.tracks.begin(),p.tracks.end(),mixed);
     const bool modern=newest||requiresV18(p),extended=modern||requiresV17(p);
     const int width=modern?limits21::buses:extended?limits21::v17Buses:limits21::legacyBuses;
     const int nativeTargets=modern?automation::count:extended?24:20;
     int version=14;
     auto v = object(); put(v, "format", "Hwaddoru"); put(v, "version", version);
+    if(p.gridDivision!=3)put(v,"gridDivision",p.gridDivision);
+    if(p.gridBars!=1)put(v,"gridBars",p.gridBars);
     if(modern)put(v,"busCount",jmax(p.busCount,minimumBusCount22(p)));
     put(v,"title",p.title); put(v,"bpm",p.bpm); put(v,"beatsPerBar",p.beatsPerBar);
     put(v,"loop",p.loop); put(v,"loopStart",p.loopStart); put(v,"loopEnd",p.loopEnd);
@@ -552,6 +632,8 @@ var encode(const Project& p) {
     Array<var> tracks;
     for (const auto& t : p.tracks) {
         auto tv=object(); put(tv,"id",t.id);
+        if(t.grid!=StepGridState{})put(tv,"stepGrid",encodeGrid(t.grid));
+        if(t.instrument=="drumsampler")put(tv,"drumPads",encodeDrumPads(t.drumPads));
         if(t.velocityCurve25!=1.f) put(tv,"velocityCurve",t.velocityCurve25);
          put(tv,"name",t.name); put(tv,"instrument",t.instrument);
         if(isSampleLibrary(t.instrument)) {
@@ -609,7 +691,7 @@ var encode(const Project& p) {
     }
     if(extended||!p.controlTracks.empty()){
         put(v,"controlTracks",encodeControlTracks(p));
-        version=curves25?20:newest?19:modern?18:extended?17:16;
+        version=hasKit?21:curves25?20:newest?19:modern?18:extended?17:16;
     }
     put(v,"masterEq",writeParametricEq(p.masterEq));
     put(v,"tracks",tracks);put(v,"metronome",p.metronome);put(v,"masterGain",p.master.gain); put(v,"version",version);
@@ -622,6 +704,7 @@ String freezeSignature(const Project& p,const Track& t){
     for(auto m:p.meters){stream.writeDouble(m.beat);stream.writeInt(m.numerator);stream.writeInt(m.denominator);}
     if(t.velocityCurve25!=1.f){stream.writeString("velocityCurve");stream.writeFloat(t.velocityCurve25);}
     if(!t.layers.empty()||t.tone!=LayerTone{})stream.writeString(JSON::toString(writeStack(t),true));
+    if(t.instrument=="drumsampler")stream.writeString(JSON::toString(encodeDrumPads(t.drumPads),true));
     if(t.instrument=="gm"){stream.writeInt(t.gmProgram);stream.writeBool(t.midiChannel==10);}
     stream.writeBool(t.gatePedal);stream.writeString(t.instrument);stream.writeString(t.pluginState);stream.writeString(t.pluginXml);
     if(isSampleLibrary(t.instrument)) {
@@ -648,7 +731,7 @@ String freezeSignature(const Project& p,const Track& t){
     uint64_t hash=14695981039346656037ull;auto* bytes=(const unsigned char*)stream.getData();for(size_t i=0;i<stream.getDataSize();++i){hash^=bytes[i];hash*=1099511628211ull;}return String::toHexString((int64)hash);
 }
 Result decode(const var& v, Project& dest) {
-    if(!v.isObject() || v["format"].toString() != "Hwaddoru" || !v["version"].isInt() || ((int)v["version"] < 1 || (int)v["version"] > 20))
+    if(!v.isObject() || v["format"].toString() != "Hwaddoru" || !v["version"].isInt() || ((int)v["version"] < 1 || (int)v["version"] > 21))
         return Result::fail(tr("This is not a supported Hwaddoru project."));
     const bool v14=(int)v["version"]>=14,v17=(int)v["version"]>=17;
     const bool v18=(int)v["version"]>=18;
@@ -657,6 +740,9 @@ Result decode(const var& v, Project& dest) {
     const bool routing=(int)v["version"]>=7, advanced=(int)v["version"]>=8;
     if(!v["tracks"].isArray() || v["tracks"].size()>limits21::tracks) return Result::fail(tr("Invalid track list (maximum 512 tracks)."));
     Project p;
+    p.gridDivision=(int)num(v,"gridDivision",3,1,5);
+    const int bars=(int)num(v,"gridBars",1,1,8);
+    p.gridBars=(bars==2||bars==4||bars==8)?bars:1;
     if(v18){
         if(!v["busCount"].isInt()||(int)v["busCount"]<1||(int)v["busCount"]>limits21::buses)return Result::fail(String::fromUTF8("Bus 개수가 올바르지 않습니다."));
         p.busCount=(int)v["busCount"];
@@ -796,7 +882,12 @@ Result decode(const var& v, Project& dest) {
             t.gmProgram=t.instrument=="bell"?10:(t.instrument=="pad"?89:38);
             t.instrument="gm";
         }
-        if(isSampleLibrary(t.instrument)) {
+        t.grid=decodeGrid(tv["stepGrid"]);
+        if(t.instrument=="drumsampler"){
+            if((int)v["version"]<21||!decodeDrumPads(tv["drumPads"],t.drumPads))
+                return Result::fail(String::fromUTF8("Drum Sampler 패드 설정을 확인하세요."));
+        }
+        else if(isSampleLibrary(t.instrument)) {
             t.samplePatch=str(tv,"samplePatch",{});
             t.sampleSwitch=(int)num(tv,"sampleSwitch",-1,-1,127);
         }
@@ -1009,15 +1100,25 @@ String portableMediaName(const File& source,int attempt) {
 }
 namespace {
 #include "EmbeddedMedia.inc"
+// An absolute path that only the other OS can open. It stays as it is, so the
+// file is found again when the project goes back.
+bool foreignPath28(const String& path){
+   #if JUCE_WINDOWS
+    return path.startsWithChar('/');
+   #else
+    return path.length()>2&&path[1]==':'&&CharacterFunctions::isLetter(path[0])&&path[0]<128&&(path[2]=='/'||path[2]=='\\');
+   #endif
+}
 void resolveMedia27(const File& f,Project& loaded){
     auto resolve=[&](String& path){
         if(path.isEmpty())return;
+        if(foreignPath28(path)){path=path.replaceCharacter('\\','/');return;}
         // Native absolute paths can contain literal backslashes on macOS.
         // Relative paths from another OS may use either directory separator.
         if(!File::isAbsolutePath(path))
             path=f.getParentDirectory().getChildFile(path.replaceCharacter('\\','/')).getFullPathName();
     };
-    for(auto& t:loaded.tracks){for(auto& c:t.audioClips)resolve(c.file);resolve(t.frozenFile);if(t.instrument=="gm")resolve(t.pluginXml);if(t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(loaded,t);}
+    for(auto& t:loaded.tracks){for(auto& c:t.audioClips)resolve(c.file);if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)resolve(pad.file);resolve(t.frozenFile);if(t.instrument=="gm")resolve(t.pluginXml);if(t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(loaded,t);}
 }
 Result decodeText27(const String& data,Project& dest,var& attachments){
     var v;
@@ -1070,10 +1171,21 @@ Result writeVerifiedProject27(const File& f,Project saved,Project& verified) {
     const auto folder=project25::folderFor(f);
     std::map<String,String> stored;
     auto store=[&](String& path)->Result{
-        if(path.isEmpty())return Result::ok();
+        if(path.isEmpty()||foreignPath28(path))return Result::ok();
         if(!File::isAbsolutePath(path))return Result::fail(String::fromUTF8("미디어 원본 경로를 확인하세요."));
         if(auto it=stored.find(path);it!=stored.end()){path=it->second;return Result::ok();}
         const File source(path);
+        if(!source.exists()){
+            // A lost sample must not keep the rest of the work from being saved.
+            // Keep the reference, so the file can come back or be linked again.
+            const auto lost=path;
+            if(source.getParentDirectory()==folder){
+                path=folder.getFileName()+"/"+source.getFileName();
+                if(path.startsWithChar('~'))path="./"+path;
+            }
+            stored.emplace(lost,path);
+            return Result::ok();
+        }
         if(!source.existsAsFile())return Result::fail(String::fromUTF8("미디어 파일이 없음 · ")+source.getFileName());
         if(source==f||project25::linked(folder))
             return Result::fail(String::fromUTF8("프로젝트와 미디어 저장 위치를 확인하세요."));
@@ -1103,6 +1215,7 @@ Result writeVerifiedProject27(const File& f,Project saved,Project& verified) {
     };
     for(auto& t:saved.tracks){
         for(auto& c:t.audioClips){auto r=store(c.file);if(r.failed())return r;}
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)if(auto status=store(pad.file);status.failed())return status;
         auto r=store(t.frozenFile);if(r.failed())return r;
         if(t.instrument=="gm"){r=store(t.pluginXml);if(r.failed())return r;}if(t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(saved,t);
     }
@@ -1210,9 +1323,11 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
     var checked;
     if(auto status=decodeText27(data,loaded,checked);status.failed())return status;
     const auto invalid=[](){return Result::fail(String::fromUTF8("저장본의 트랙 또는 연결이 달라져 원본을 유지했습니다."));};
+    if(loaded.gridBars!=saved.gridBars||loaded.gridDivision!=saved.gridDivision)return invalid();
     if(loaded.tracks.size()!=saved.tracks.size()||loaded.controlTracks.size()!=saved.controlTracks.size())return invalid();
     for(size_t i=0;i<saved.tracks.size();++i){
         const auto& t=saved.tracks[i];const auto& r=loaded.tracks[i];
+        if(t.grid!=r.grid||(t.instrument=="drumsampler"&&t.drumPads!=r.drumPads))return invalid();
         if(t.id!=r.id||t.clips.size()!=r.clips.size()||t.audioClips.size()!=r.audioClips.size()||
            t.pluginXml!=r.pluginXml||t.sidechainId!=r.sidechainId||t.sidechainExtra!=r.sidechainExtra||
            t.outputSourceId!=r.outputSourceId||t.outputPair!=r.outputPair)return invalid();
@@ -1238,12 +1353,15 @@ bool verifyEmbeddedProject(const File& dir,Project source){
         auto& clips=source.tracks.front().audioClips;
         clips.front().file=original.getFullPathName();
         clips.push_back(clips.front());clips.back().start+=2;
+        auto& kit=source.tracks.emplace_back();
+        kit.instrument="drumsampler";kit.drumPads[36].file=original.getFullPathName();
         Project loaded;
         if(writeProject(document,source).failed()||!original.deleteFile()||!assets.deleteRecursively()||
            !document.moveFileTo(moved)||readProject(moved,loaded).failed()||!loaded.embedMedia||
            project25::folderFor(document).exists()||assets.getNumberOfChildFiles(File::findFiles)!=1)return false;
         const auto& restored=loaded.tracks.front().audioClips;
         if(restored.size()!=2||restored[0].file!=restored[1].file||
+           loaded.tracks.back().drumPads.at(36).file!=restored[0].file||
            File(restored[0].file).loadFileAsString()!="test media")return false;
         loaded.title="Edited";
         if(writeProject(moved,loaded).failed()||project25::folderFor(moved).exists()||
@@ -1259,6 +1377,7 @@ bool verifyEmbeddedProject(const File& dir,Project source){
     return ok;
 }
 String instrumentName(const String& s) {
+    if(s=="drumsampler")return "Drum Sampler";
     if(s=="salamander")return "Salamander Grand";
     if(s=="vcsl")return "VCSL";
     if(s=="vsco2")return "VSCO 2 CE";
@@ -1271,9 +1390,31 @@ Project blankProject() {
     p.loopEnd=8;
     return p;
 }
-Project emptyProject() {
+// Only called for newly created tracks. Imported MIDI and saved instruments
+// keep the original decoder and program handling, including the old piano ID.
+void chooseDefaultPiano(Track& t){
+    const auto piano=setup::monginst();
+    if(!File(piano.fileOrIdentifier).exists()){
+        t.instrument="gm";t.gmProgram=0;
+        return;
+    }
+    t.instrument="vst3";
+    t.pluginXml=piano.createXml()->toString(); // Hikari Grand is its sole program.
+}
+bool fallbackNewPiano(Track& t){
+    if(t.instrument!="vst3"||t.pluginState.isNotEmpty()||t.frozenFile.isNotEmpty())return false;
+    PluginDescription piano;
+    const auto xml=parseXML(t.pluginXml);
+    if(!xml||!piano.loadFromXml(*xml)||!setup::bundledMonginst(piano))return false;
+    t.instrument="gm";t.gmProgram=0;
+    t.pluginXml.clear(); // GM uses this field for the path of a custom SoundFont.
+    return true;
+}
+Project emptyProject(const String& instrument) {
     auto p=blankProject();
     Track t;
+    if(instrument.isEmpty())chooseDefaultPiano(t);
+    else t.instrument=instrument;
     Clip c; c.length=p.loopEnd; c.name="Piano 01";
     t.clips.push_back(c); p.tracks.push_back(t);
     return p;
@@ -1281,14 +1422,15 @@ Project emptyProject() {
 Project starterProject() {
     auto p=emptyProject();
     const StringArray names{"Piano","SANA 8BIT","Strings","Drum Kit"};
-    const StringArray kinds{"salamander","sana","vsco2","gm"};
+    const StringArray kinds{p.tracks.front().instrument,"sana","vsco2","gm"};
     for(int i=1;i<names.size();++i){
         Track t;
         t.name=names[i]; t.instrument=kinds[i]; t.colour=studio_ui::trackColour(i);
         if(i==2){
             for(auto id:samplePatches("vsco2"))
                 if(samplePatchName("vsco2",id).containsIgnoreCase("violin")){t.samplePatch=id;break;}
-            if(t.samplePatch.isEmpty())t.name="VSCO 2 CE";
+            if(samplePatches("vsco2").isEmpty()){t.instrument="gm";t.gmProgram=48;}
+            else if(t.samplePatch.isEmpty())t.name="VSCO 2 CE";
         }
         if(i==3){t.midiChannel=10;t.space=0;}
         Clip c; c.length=p.loopEnd; c.name=t.name+" 01";

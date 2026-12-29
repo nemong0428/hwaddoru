@@ -1,3 +1,4 @@
+#include "SetupScan.h"
 #include "Isolated22.h"
 #include "Workspace20.h"
 #include "TextInput.h"
@@ -43,6 +44,8 @@ struct Shared {
     Event midi[events];
     float audio[channels][frames];
     char state[maxState];
+    int others=0;
+    char title[256]{};
 };
 static_assert(std::atomic<int>::is_always_lock_free&&std::atomic<float>::is_always_lock_free);
 struct Signal {
@@ -121,7 +124,7 @@ struct ChildEditor final:DocumentWindow,private Timer{
     Shared& h;
     bool settled=false,refused=false;
     juce::Rectangle<int> before;
-    ChildEditor(AudioProcessor& p,Shared& s):DocumentWindow(p.getName(),Colour(0xff302e3c),closeButton),h(s){
+    ChildEditor(AudioProcessor& p,Shared& s,std::optional<Point<int>> last):DocumentWindow(s.title[0]?String::fromUTF8(s.title):p.getName(),Colour(0xff302e3c),closeButton),h(s){
         setUsingNativeTitleBar(true);
         auto* editor=p.createEditorAndMakeActive();
         if(!editor)editor=new GenericAudioProcessorEditor(p);
@@ -133,6 +136,11 @@ struct ChildEditor final:DocumentWindow,private Timer{
        #else
         fit(true);
        #endif
+        // Reopen where it was closed. Otherwise do not cover the plug-in windows already open.
+        const auto wanted=last?*last:getPosition().translated(24*(h.others%8),24*(h.others%8));
+        const auto moved=getBounds().withPosition(wanted);
+        for(const auto& d:Desktop::getInstance().getDisplays().displays)
+            if(d.userBounds.toNearestInt().contains(moved)){setTopLeftPosition(wanted);break;}
         present();startTimer(250);
     }
     // Some editors change size on their own, just after opening or from their own menu.
@@ -197,6 +205,7 @@ struct Child final:private Thread,private AudioProcessorListener,private Timer {
     AudioPluginInstance& plugin;Shared& h;Signal& wake;Head head;
     MidiBuffer midi;
     std::unique_ptr<ChildEditor> editor;
+    std::optional<Point<int>> last;
     std::atomic<bool> listening25{false};
     bool serving=false,awaitingFlush=false;
     std::atomic<bool> flush{false};
@@ -226,7 +235,7 @@ struct Child final:private Thread,private AudioProcessorListener,private Timer {
         h.latency=plugin.getLatencySamples();h.tail=plugin.getTailLengthSeconds();
     }
     void applyParameters(){
-        for(int i=0;i<h.count;++i)if(h.knobs[i].dirty.exchange(0)){
+        for(int i=0;i<h.count;++i)if(h.knobs[i].dirty.load(std::memory_order_relaxed)&&h.knobs[i].dirty.exchange(0)){
             auto v=h.knobs[i].desired.load();
             if(std::isfinite(v)){h.knobs[i].actual=v;plugin.getParameters()[i]->setValue(v);}
         }
@@ -315,8 +324,8 @@ struct Child final:private Thread,private AudioProcessorListener,private Timer {
         if(h.stop||h.failed||h.job==quit)return false;
         serveCommand(h.job.load());
         if(h.failed)return false;
-        if(h.editor>0&&!editor){editor=std::make_unique<ChildEditor>(plugin,h);listening25=true;}
-        if(h.editor==0&&editor){listening25=false;editor.reset();}
+        if(h.editor>0&&!editor){editor=std::make_unique<ChildEditor>(plugin,h,last);listening25=true;}
+        if(h.editor==0&&editor){listening25=false;last=editor->getPosition();editor.reset();}
         if(h.raise.exchange(0)&&editor)editor->present();
         return true;
     }
@@ -500,12 +509,21 @@ class Remote final:public AudioPluginInstance,private Timer {
     int checks=0;
     bool wasOpen=false;
     std::vector<RemoteParameter*> params;
+    std::array<String,128> pitchNames;
     // No allocation in the audio callback. Preserve note-offs from skipped live blocks.
     std::vector<Event> carried{(size_t)events};
     int waiting=0;
     bool behind=false;
+    // The worker is clearing its sound after a stop, see processBlock().
+    bool clearing=false;
+    const bool vial;
+    std::array<float,channels> lastSample{};
+    unsigned lastGap=0;
     std::atomic<double> missedAt{0};
     static bool overdue(double since){return since>0&&Time::getMillisecondCounterHiRes()-since>1000.;}
+    static bool starts(const Event* list,int count){
+        return std::any_of(list,list+count,[](const Event& e){return e.len==3&&(e.bytes[0]&0xf0)==0x90&&e.bytes[2]>0;});
+    }
     static BusesProperties buses(const XmlElement& info){
         BusesProperties b;
         if(info.getBoolAttribute("input"))b.addBus(true,"Input",AudioChannelSet::stereo());
@@ -530,26 +548,23 @@ class Remote final:public AudioPluginInstance,private Timer {
         if(open||wasOpen)for(auto* p:params)p->poll();
         wasOpen=open;
     }
+    // The plug-in draws its window in its own process. The window that holds this
+    // panel stays hidden, and closes together with the one the user sees.
     class Panel final:public AudioProcessorEditor,private Timer {
-        Remote& owner;TextButton show{String::fromUTF8("플러그인 창 열기")};
+        Remote& owner;bool opened=false;
     public:
-        explicit Panel(Remote& remote):AudioProcessorEditor(remote),owner(remote){
-            addAndMakeVisible(show);setSize(360,128);
-            show.onClick=[this]{owner.showWindow();};show.onClick();startTimerHz(4);
-        }
+        explicit Panel(Remote& remote):AudioProcessorEditor(remote),owner(remote){setSize(360,128);startTimerHz(10);}
         ~Panel()override{stopTimer();owner.link->h->editor=0;}
-        void resized()override{show.setBounds(16,74,getWidth()-32,34);}
-        void timerCallback()override{show.setEnabled(!owner.broken());repaint();}
-        void paint(Graphics& g)override{
-            g.fillAll(Colour(0xff302e3c));g.setColour(Colour(0xff85daeb));g.setFont(FontOptions(16,Font::bold));
-            g.drawText(owner.getName(),16,11,getWidth()-32,24,Justification::centredLeft);
-            g.setFont(FontOptions(14));g.setColour(Colours::white);
-            g.drawText(String::fromUTF8(owner.broken()?"연결 끊김 · 도구에서 다시 시작":"독립 실행 중 · 이 창을 닫으면 편집 종료"),16,39,getWidth()-32,24,Justification::centredLeft);
+        void timerCallback()override{
+            if(owner.windowOpen()){opened=true;return;}
+            if(!std::exchange(opened,false))return;
+            if(auto* window=findParentComponentOfClass<DocumentWindow>())window->closeButtonPressed();
         }
     };
 public:
     Remote(std::unique_ptr<Link> l,const PluginDescription& d,const XmlElement& info)
-        :AudioPluginInstance(buses(info)),link(std::move(l)),desc(d),keyWidth(info.getIntAttribute("key")){
+        :AudioPluginInstance(buses(info)),link(std::move(l)),desc(d),keyWidth(info.getIntAttribute("key")),vial(setup::bundledVial(d)){
+        for(int n=0;n<128;++n)pitchNames[(size_t)n]=info.getStringAttribute("note"+String(n)).substring(0,96);
         for(auto* knob:info.getChildIterator()){
             auto param=std::make_unique<RemoteParameter>(link->h->knobs[params.size()],*knob);
             params.push_back(param.get());addHostedParameter(std::move(param));
@@ -557,13 +572,18 @@ public:
         setLatencySamples(link->h->latency);startTimerHz(40);
     }
     ~Remote()override{stopTimer();}
+    std::optional<String> getNameForMidiNoteNumber(int n,int) override {
+        if(isPositiveAndBelow(n,128)&&pitchNames[(size_t)n].isNotEmpty())return pitchNames[(size_t)n];
+        return std::nullopt;
+    }
     Read23 poll(uint64 ticket,String& result){return link->poll(ticket,result);}
     uint64 edits25()const noexcept{return link->h->edits25.load();}
     bool broken()const{return link->h->failed!=0;}
     bool windowOpen()const{return !broken()&&link->h->editor>0;}
-    void showWindow(){
+    void showWindow(const String& title,int others){
         auto& h=*link->h;
         if(broken())return;
+        if(h.editor==0){title.copyToUTF8(h.title,sizeof(h.title));h.others=others;}
        #if JUCE_WINDOWS
         if(const auto pid=h.pid.load())AllowSetForegroundWindow((DWORD)pid);
        #endif
@@ -597,7 +617,7 @@ public:
             else Thread::sleep(1);
         }
         if(h.failed)return false;
-        h.processor=0;missedAt=0;behind=false;waiting=0;
+        h.processor=0;missedAt=0;behind=clearing=false;waiting=0;lastSample.fill(0);
         return true;
     }
     // exportMix calls reset before each offline pass. Never block a live callback here.
@@ -653,9 +673,12 @@ public:
         if(h.processor==1){
             if(!live||overdue(missedAt.load())){h.failed=1;throw 1;}
             store(carried.data(),waiting,true);
-            buffer.clear();missedBlocks.fetch_add(1,std::memory_order_relaxed);return;
+            clearing=clearing&&!starts(carried.data(),waiting);
+            buffer.clear();lastSample.fill(0);
+            if(!clearing)missedBlocks.fetch_add(1,std::memory_order_relaxed);
+            return;
         }
-        if(h.processor==2){h.processor=0;missedAt=0;}
+        if(h.processor==2){h.processor=0;missedAt=0;clearing=false;}
         if(h.processor!=0)throw 1;
         h.n=len;h.live=live;
         int used=std::exchange(waiting,0);
@@ -670,7 +693,22 @@ public:
         h.messages=used;
         for(int k=0;k<ins;++k)std::memcpy(h.audio[k],buffer.getReadPointer(k),len*sizeof(float));
         for(int k=ins;k<outs;++k)FloatVectorOperations::clear(h.audio[k],len);
+        // Vial needs longer than a short buffer to clear its effects after All Sound Off.
+        // Nothing should sound then, so end with a short fade instead of making the audio
+        // device wait. The worker finishes meanwhile and its result is not used.
+        const bool stop=vial&&live&&!starts(h.midi,used)&&std::any_of(h.midi,h.midi+used,[](const Event& e){return e.len==3&&(e.bytes[0]&0xf0)==0xb0&&e.bytes[1]==120;});
         h.processor=1;link->wake.signal();
+        if(stop){
+            missedAt=Time::getMillisecondCounterHiRes();clearing=true;
+            // After a silent block there is nothing left to fade.
+            if(gaps.load(std::memory_order_relaxed)!=lastGap)lastSample.fill(0);
+            const int fade=jmin(len,128);
+            for(int k=0;k<outs;++k){
+                auto* out=buffer.getWritePointer(k);
+                for(int i=0;i<len;++i)out[i]=i<fade?lastSample[(size_t)k]*square(1.f-(i+1)/(float)fade):0.f;
+            }
+            lastSample.fill(0);return;
+        }
         const auto began=Time::getMillisecondCounterHiRes(),length=len*1000./jmax(1.,getSampleRate());
         const auto deadline=began+(!live?replyMs:behind?jlimit(1.,100.,length):jlimit(8.,100.,length*2));
         auto note=[&]{
@@ -682,12 +720,13 @@ public:
             if(h.failed||(!live&&now>deadline)){h.failed=1;note();throw 1;}
             if(now>deadline){
                 note();behind=true;missedAt=now;
-                buffer.clear();missedBlocks.fetch_add(1,std::memory_order_relaxed);return;
+                buffer.clear();lastSample.fill(0);missedBlocks.fetch_add(1,std::memory_order_relaxed);return;
             }
             Thread::yield();
         }
         note();behind=false;
-        for(int k=0;k<outs;++k)buffer.copyFrom(k,0,h.audio[k],len);
+        for(int k=0;k<outs;++k){buffer.copyFrom(k,0,h.audio[k],len);lastSample[(size_t)k]=h.audio[k][len-1];}
+        lastGap=gaps.load(std::memory_order_relaxed);
         h.processor=0;
     }
 };
@@ -714,6 +753,15 @@ int run(const StringArray& args){
         if(!p||p->getBusCount(false)<1||p->getParameters().size()>maxParameters)return 3;
         auto layout=p->getBusesLayout();
         XmlElement info("REMOTE");
+        // JUCE VST3 exposes names from program 0 independent of channel.
+        // Read once in the child, never query a plug-in from a UI paint or audio block.
+        if(d.isInstrument)for(int n=0;n<128;++n){
+            if(auto label=p->getNameForMidiNoteNumber(n,1);label&&label->trim().isNotEmpty()){
+                auto s=label->trim().substring(0,96);
+                if(!s.containsAnyOf("\r\n\t")&&std::none_of(s.begin(),s.end(),[](auto c){return c<32;}))
+                    info.setAttribute("note"+String(n),s);
+            }
+        }
         info.setAttribute("input",p->getBusCount(true)>0);
         info.setAttribute("pairs",jmin(16,p->getBusCount(false)));
         if(p->getBusCount(true)>1&&!d.isInstrument){
@@ -760,8 +808,12 @@ bool failed(const AudioProcessor* p) noexcept{
     if(auto* x=dynamic_cast<const Remote*>(p))return x->broken();
     return false;
 }
-void showEditor(AudioProcessor* p){
-    if(auto* x=dynamic_cast<Remote*>(p))x->showWindow();
+void showEditor(AudioProcessor* p,const String& title,int others){
+    if(auto* x=dynamic_cast<Remote*>(p))x->showWindow(title,others);
+}
+bool editorOpen(const AudioProcessor* p) noexcept{
+    auto* x=dynamic_cast<const Remote*>(p);
+    return x&&x->windowOpen();
 }
 juce::Rectangle<int> placeEditor(juce::Rectangle<int> usable,BorderSize<int> frame,int width,int height,bool canResize){
     const auto area=frame.subtractedFrom(usable);
@@ -823,10 +875,10 @@ void bringForward(DocumentWindow& main){
    #endif
     for(auto& window:above)if(window)window->toFront(true);
     // The plug-ins' own windows belong to other processes. Leave out those the user closed.
-    for(auto& window:above)
-        if(auto* w=dynamic_cast<DocumentWindow*>(window.getComponent()))
+    for(int i=0;i<desktop.getNumComponents();++i)
+        if(auto* w=dynamic_cast<DocumentWindow*>(desktop.getComponent(i)))
             if(auto* editor=dynamic_cast<AudioProcessorEditor*>(w->getContentComponent()))
-                if(auto* remote=dynamic_cast<Remote*>(editor->getAudioProcessor());remote&&remote->windowOpen())remote->showWindow();
+                if(auto* remote=dynamic_cast<Remote*>(editor->getAudioProcessor());remote&&remote->windowOpen())remote->showWindow({},0);
 }
 bool verifyEditorPlacement(){
     const juce::Rectangle<int> laptop(0,0,1536,824);const BorderSize<int> frame(31,8,8,8); // 1920x1080 at 125 %

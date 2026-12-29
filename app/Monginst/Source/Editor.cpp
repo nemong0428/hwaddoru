@@ -306,7 +306,7 @@ struct Panel:Component,private Timer {
             g.setColour(Colour(0xff5e6b82));g.fillRect(13+8*i,16,5,19);
         }
         text(g,f,"MONGINST",{70,7,164,22},14,cyan,Justification::centredLeft,true);
-        text(g,f,"Pop Cut Grand",{69,25,320,30},24,paper,Justification::centredLeft,true);
+        text(g,f,"Hikari Grand",{69,25,320,30},24,paper,Justification::centredLeft,true);
         text(g,f,String::fromUTF8("프리셋"),{338,16,77,34},15,muted,Justification::centredRight);
         section(g,f,left,String::fromUTF8("릴리즈 컷"));
         section(g,f,right,String::fromUTF8("터치와 음색"));

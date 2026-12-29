@@ -85,7 +85,10 @@ struct RackEntry {
     std::shared_ptr<juce::AudioBuffer<float>> sidechainScratch;
     std::shared_ptr<std::atomic<bool>> failed=std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<Blend23> blend;
-    juce::String identity23;
+    juce::String identity23, defaults;
+    // Set when the FX could not be opened: AudioEngine::sources28 at that time.
+    juce::int64 missing28=0;
+    bool wantedSidechain28=false;
     std::shared_ptr<PluginLoad25> meter25=std::make_shared<PluginLoad25>();
     bool healthy()const{return plugin&&!failed->load(std::memory_order_relaxed);}
 };

@@ -109,7 +109,7 @@ struct Workspace20 {
         auto original=screens.find(key);
         return display22::apply(w,it->second,original==screens.end()?display22::Screen{}:original->second,display22::connected());
     }
-    template<class Extra>void refreshDisplays(std::initializer_list<juce::DocumentWindow*> list,const Extra* extra){
+    template<class Extra>void refreshDisplays(const std::vector<juce::DocumentWindow*>& list,const Extra* extra){
         const double now=juce::Time::getMillisecondCounterHiRes();
         if(now-lastDisplayCheck<750.)return;
         lastDisplayCheck=now;

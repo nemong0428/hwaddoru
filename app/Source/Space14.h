@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "SpaceSettings14.h"
+#include "ReverbRest.h"
 #include <cmath>
 #include <vector>
 
@@ -10,7 +11,7 @@ namespace hw {
 // exciter passes through the pre-delay and rumble filter. Neither control
 // delays the direct sound or changes the mixer latency.
 class TrackSpace {
-    juce::Reverb tank;
+    RoomReverb tank;
     juce::AudioBuffer<float> wet;
     std::vector<float> history;
     juce::SmoothedValue<float> dry,cut,filterMix,collapse;
@@ -18,6 +19,7 @@ class TrackSpace {
     double rate=0;
     float manual=0,last=-1,integrator=0;
     int head=0,valid=0,lag=0,destination=0,pending=0,transition=0,ramp=0,release=0;
+    double quiet=0;
     bool active=false;
 
     void setAmount(float space,bool force=false) noexcept {
@@ -39,7 +41,7 @@ class TrackSpace {
     void flush() noexcept {
         if(active)tank.reset();
         active=false;
-        head=valid=transition=release=0;
+        head=valid=transition=release=0;quiet=0;
         lag=destination=pending;
         integrator=0;
         for(auto* v:{&dry,&cut,&filterMix,&collapse})v->setCurrentAndTargetValue(v->getTargetValue());
@@ -170,12 +172,23 @@ public:
         // Stop at the exact end of the ramp. The dry samples beyond that
         // point must not be fed into the tank in a larger device buffer.
         const auto n=release?juce::jmin(release,block.getNumSamples()):block.getNumSamples();
+        const auto level=[&]{return juce::jmax(block.getMagnitude(0,0,n),block.getMagnitude(1,0,n));};
+        const bool silent=!release&&level()==0;
+        if(silent&&quiet>=rate){
+            // The tail is over. Only let the controls reach their targets.
+            lag=destination=pending;transition=0;
+            for(auto* v:{&dry,&cut,&filterMix,&collapse})v->skip(n);
+            return;
+        }
         for(int start=0;start<n;){
             const int count=juce::jmin(wet.getNumSamples(),n-start);
             run(block.getWritePointer(0,start),block.getWritePointer(1,start),count);
             start+=count;
         }
         if(release&&(release-=n)<=0)flush();
+        // A second is longer than the pre-delay and every comb together.
+        if(!silent||level()>reverbFloor)quiet=0;
+        else if((quiet+=n)>=rate){tank.reset();integrator=0;}
     }
 };
 

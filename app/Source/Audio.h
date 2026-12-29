@@ -1,4 +1,5 @@
 #pragma once
+#include "AudioSettings28.h"
 #include "Model.h"
 #include "MidiLearn23.h"
 #include "Recording.h"
@@ -6,6 +7,8 @@
 #include "ParametricEq.h"
 #include "Reference.h"
 #include "AudioExtras.h"
+#include "ReverbRest.h"
+#include <deque>
 #include <map>
 #include <array>
 #include <optional>
@@ -80,17 +83,31 @@ public:
     std::atomic<bool> parallelSamples22{true};
     std::atomic<int> parallelChannels22{0},parallelEffects23{0};
     bool safePlugins=false;
+    // Safe mode stops external plug-ins only.
+    bool blockedPlugin(const juce::String& xml) const;
     MidiLearn23 midiLearn23;
     bool retryFaults22=false;
+    // Changes with the plug-in list and the sample library. What failed to open is
+    // tried again only then, not on every edit.
+    juce::int64 sources28()const;
+    // Undo keeps the running plug-ins: only a changed state is loaded into them, so
+    // their windows stay open and playback goes on.
+    bool restoreInPlace=false;
+    // Reads the settings a plug-in started with, before its window can change them.
+    void keepDefaults(const juce::AudioProcessor*);
+    void adoptStates(const Project&);
     int ownerIndex25(const juce::AudioProcessor*)const;
     int faultCount22()const;
     std::vector<ProcessorRow25> processorRows25()const;
     bool containsEffect23(const juce::AudioPluginInstance*)const;
     std::atomic<bool> pluginFault{false};
     juce::AudioPluginFormatManager formats;
-    juce::String startDevice();
+    juce::String startDevice(const juce::File& settings);
+    void saveDevice(const juce::File& settings);
+    DeviceMemory28 deviceMemory;
     void prepare(double sampleRate, int blockSize);
     juce::String setProject(const Project&, bool restoreStates = false);
+    juce::String loadNewPiano(Project&, int track, bool restoreStates);
     bool captureStates(Project&,int only=-2,juce::uint64 recoveryTicket=0,bool* delayed=nullptr);
     std::shared_ptr<const AudioAsset> asset(const juce::String&) const;
     juce::Result importAsset(const juce::File&);
@@ -202,7 +219,8 @@ private:
     std::vector<RackEntry> makeRack(const std::vector<EffectSlot>&,const std::vector<RackEntry>&,bool,juce::StringArray&);
     std::unique_ptr<juce::AudioPluginInstance> instantiate(juce::PluginDescription,juce::String&);
     juce::AudioBuffer<float> sendBuffer;
-    juce::Reverb sendReverb;
+    RoomReverb sendReverb;
+    ReverbRest sendRest;
     juce::MidiMessageCollector liveCollector;
     juce::MidiBuffer liveEvents;
     int liveOffset=0;
@@ -216,6 +234,9 @@ private:
     void handleIncomingMidiMessage(juce::MidiInput*,const juce::MidiMessage&) override;
 
     std::map<juce::String,std::weak_ptr<AudioAsset>> stretchCache;
+    // The last few stretched sounds, so undo, unmute and an earlier tempo reuse them.
+    std::deque<std::shared_ptr<AudioAsset>> recentStretch28;
+    void keepStretch28(const std::shared_ptr<AudioAsset>&);
     std::map<juce::String,std::shared_ptr<AudioAsset>> assets;
     std::atomic<int> layerMonitor{-1};
     std::array<std::atomic<float>,4> layerPeaks{};

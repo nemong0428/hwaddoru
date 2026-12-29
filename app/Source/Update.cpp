@@ -1,10 +1,13 @@
 #include "Update.h"
-#include "SamplePacks.h"
+#include "Appearance.h"
+#include "LibraryParts.h"
 #include "SampleLibrary.h"
 #include "EditorStyle21.h"
 #include "Studio.h"
 #if JUCE_MAC
  #include <unistd.h>
+ #include <sys/clonefile.h>
+ #include <CommonCrypto/CommonDigest.h>
 #endif
 
 namespace hw::update {
@@ -29,20 +32,72 @@ File dataFolder(){return File::getSpecialLocation(File::userApplicationDataDirec
 File resultFile(){return dataFolder().getChildFile("update-result.txt");}
 const String workPrefix=".hwaddoru-update-";
 File receipt(){return dataFolder().getChildFile("completed-update.txt");}
+File staged(){return dataFolder().getChildFile("staged-update.txt");}
 
 // Only discard a backup after the version that created it launches successfully.
 // A failed install may leave the only usable copy of a file in its staging folder.
-void markCompleted(const File& work,const File& record,const String& version){
+bool recordWork(const File& work,const File& record,const String& version){
     const auto id=work.getFileName().substring(workPrefix.length());
-    record.replaceWithText(version+"\n"+work.getParentDirectory().getFullPathName()+"\n"+id);
+    return record.replaceWithText(version+"\n"+work.getParentDirectory().getFullPathName()+"\n"+id);
+}
+File recordedWork(const File& parent,const File& record,const String& version){
+    if(!record.existsAsFile()||record.isSymbolicLink()||record.getSize()>8192)return {};
+    const auto path=StringArray::fromLines(record.loadFileAsString());
+    if(path.size()!=3||(version.isNotEmpty()&&path[0]!=version)||path[1]!=parent.getFullPathName()||
+       path[2].length()!=32||!path[2].containsOnly("0123456789abcdef"))return {};
+    const auto work=parent.getChildFile(workPrefix+path[2]);
+    return work.isSymbolicLink()?File():work;
 }
 void removeCompleted(const File& parent,const File& record){
-    if(!record.existsAsFile()||record.isSymbolicLink()||record.getSize()>8192)return;
-    const auto path=StringArray::fromLines(record.loadFileAsString());
-    if(path.size()!=3||path[0]!=JUCE_APPLICATION_VERSION_STRING||path[1]!=parent.getFullPathName()||
-       path[2].length()!=32||!path[2].containsOnly("0123456789abcdef"))return;
-    const auto work=parent.getChildFile(workPrefix+path[2]);
-    if(!work.isSymbolicLink()&&work.deleteRecursively(false))record.deleteFile();
+    const auto work=recordedWork(parent,record,JUCE_APPLICATION_VERSION_STRING);
+    if(work!=File()&&work.deleteRecursively(false))record.deleteFile();
+}
+// A download that never reached the swap holds nothing of the user's. Once "old" exists it may.
+void removeAbandoned(const File& parent,const File& record){
+    const auto work=recordedWork(parent,record,{});
+    if(work==File())return;
+    if(work.getChildFile("old").exists()||work.deleteRecursively(false))record.deleteFile();
+}
+// After a failed swap: true when every old file went back, so only the new version is left here.
+bool discardFailed(const File& work){
+    const auto old=work.getChildFile("old");
+    if(old.isSymbolicLink()||old.getNumberOfChildFiles(File::findFilesAndDirectories)>0)return false;
+    work.deleteRecursively(false);
+    return true;
+}
+// Reads in large pieces and stops when asked. The sample packs are more than a gigabyte each.
+String fileHash(const File& file,const std::function<bool()>& stop){
+   #if JUCE_MAC
+    // Hardware-accelerated on Apple Silicon. Check cancellation between chunks.
+    FileInputStream stream(file);
+    if(!stream.openedOk())return {};
+    HeapBlock<char> bytes(1<<20);
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    while(!stream.isExhausted()){
+        if(stop())return {};
+        const auto n=stream.read(bytes.getData(),1<<20);
+        if(n<=0)return {};
+        CC_SHA256_Update(&ctx,bytes.getData(),(CC_LONG)n);
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest,&ctx);
+    return stop()||stream.getStatus().failed()?String():String::toHexString(digest,sizeof digest,0);
+   #else
+    struct Source final:InputStream {
+        FileInputStream in;const std::function<bool()>& stop;
+        Source(const File& f,const std::function<bool()>& s):in(f),stop(s){}
+        int64 getTotalLength()override{return in.getTotalLength();}
+        int64 getPosition()override{return in.getPosition();}
+        bool setPosition(int64 p)override{return in.setPosition(p);}
+        bool isExhausted()override{return in.isExhausted();}
+        int read(void* out,int n)override{return stop()?0:in.read(out,n);}
+    } source(file,stop);
+    if(!source.in.openedOk())return {};
+    BufferedInputStream buffered(&source,1<<20,false);
+    const auto hash=SHA256(buffered).toHexString();
+    return stop()?String():hash;
+   #endif
 }
 
 File executable(){return File::getSpecialLocation(File::currentExecutableFile);}
@@ -54,13 +109,6 @@ File installParent(){
     return bundle().getParentDirectory();
    #else
     return executable().getParentDirectory();
-   #endif
-}
-File sampleTarget(){
-   #if JUCE_MAC
-    return dataFolder().getChildFile("SampleLibraries");
-   #else
-    return installParent().getChildFile("Instruments/SampleLibraries");
    #endif
 }
 bool writable(const File& folder){
@@ -191,7 +239,10 @@ Result inspectArchive(const File& file,const String& root,int64 limit){
     }
     return Result::ok();
 }
-Result unpack(const File& file,const File& folder,const std::function<bool()>& stop){
+Result unpack(const File& file,const File& folder,const std::function<bool()>& stop,
+              const std::function<void(int64)>& report){
+    int64 extracted=0;
+    auto lastReport=Time::getMillisecondCounter();
     ZipFile zip(file);
     HeapBlock<char> buffer(1<<18);
     for(int i=0;i<zip.getNumEntries();++i){
@@ -213,10 +264,16 @@ Result unpack(const File& file,const File& folder,const std::function<bool()>& s
             if(n<=0)break;
             written+=n;
             if(written>e->uncompressedSize||!out.write(buffer,(size_t)n))return Result::fail(ko("압축을 풀지 못했습니다. 남은 용량을 확인하세요."));
+            extracted+=n;
+            if(report && Time::getMillisecondCounter()-lastReport>=120){
+                report(extracted);
+                lastReport=Time::getMillisecondCounter();
+            }
         }
         out.flush();
         if(out.getStatus().failed()||written!=e->uncompressedSize)return Result::fail(ko("압축을 풀지 못했습니다. 남은 용량을 확인하세요."));
     }
+    if(report)report(extracted);
     return Result::ok();
 }
 
@@ -257,7 +314,7 @@ String cannotInstall(){
    #if JUCE_MAC
     const auto app=bundle();
     if(!app.hasFileExtension("app"))return ko("이 실행 파일은 자동으로 바꿀 수 없습니다.");
-    if(app.getFullPathName().contains("/AppTranslocation/"))return ko("화또루를 ‘응용 프로그램’ 폴더로 옮긴 뒤 다시 여세요.");
+    if(app.getFullPathName().contains("/AppTranslocation/"))return ko("Finder에서 Hwaddoru.app만 ‘응용 프로그램’ 폴더로 옮긴 뒤 다시 여세요. 폴더째로 옮기면 업데이트하지 못할 수 있습니다.");
     const auto resources=app.getChildFile("Contents/Resources");
     if(resources.getChildFile("SampleLibraries").exists()||resources.getChildFile("SharedSamples.local").exists())
         return ko("샘플이 앱 안에 있는 개발용 앱은 자동으로 바꾸지 않습니다.");
@@ -274,7 +331,7 @@ String takeResult(){
     file.deleteFile();
     return text;
 }
-bool samplesMissing(){return inspectBanks21(activeSamples21()).banks==0;}
+bool samplesMissing(const String& id){return sampleInfo21(id).banks==0;}
 
 Service::Service():Thread("Hwaddoru update"){}
 Service::~Service(){cancel();stopThread(20000);}
@@ -323,7 +380,14 @@ void Service::startup(){
 }
 void Service::check(){if(!state().appReady)begin(State::Task::check);}
 void Service::fetchApp(){if(state().newer()&&!state().appReady)begin(State::Task::app);}
-void Service::fetchSamples(){if(!state().samplesReady)begin(State::Task::samples);}
+bool Service::fetchSamples(const String& id){
+    if(state().busy()||!isSampleLibrary(id))return false;
+    set([&](State& s){
+        s.library=id;s.samplesReady=false;
+        if(s.problem){s.problem=false;s.line.clear();}
+    });
+    return begin(State::Task::samples);
+}
 void Service::cancel(){
     signalThreadShouldExit();
     notify();
@@ -333,7 +397,9 @@ void Service::cancel(){
 void Service::tidy(){
     // The previous version may still be closing.
     if(wait(4000))return;
-    if(!threadShouldExit())removeCompleted(installParent(),receipt());
+    if(threadShouldExit())return;
+    removeCompleted(installParent(),receipt());
+    removeAbandoned(installParent(),staged());
 }
 void Service::run(){
     if(first){
@@ -387,10 +453,10 @@ Result Service::checkNow(){
     });
     return Result::ok();
 }
-Result Service::fetch(const Download& item,const File& target){
+Result Service::fetch(const Download& item,const File& target,int64 offset,int64 total){
     if(threadShouldExit())return Result::fail({});
     if(target.isSymbolicLink()||target.isDirectory()||!target.deleteFile())return Result::fail(ko("임시 파일을 만들지 못했습니다."));
-    set([&](State& s){s.done=0;s.total=item.size;s.unpacking=false;});
+    set([&](State& s){s.done=offset;s.total=total>0?total:item.size;s.unpacking=false;});
     int status=0;
     int64 done=0;
     bool written=true;
@@ -411,7 +477,7 @@ Result Service::fetch(const Download& item,const File& target){
                 done+=n;
                 if(Time::getMillisecondCounter()-shown>120){
                     shown=Time::getMillisecondCounter();
-                    set([&](State& s){s.done=done;});
+                    set([&](State& s){s.done=offset+jmin(done,item.size);});
                 }
             }
         }
@@ -422,9 +488,11 @@ Result Service::fetch(const Download& item,const File& target){
     if(threadShouldExit())return Result::fail({});
     if(!written)return Result::fail(ko("파일을 저장하지 못했습니다. 남은 용량을 확인하세요."));
     if(status!=200)return Result::fail(status==404?ko("받을 파일이 아직 공개되지 않았습니다."):ko("파일을 받지 못했습니다. 인터넷 연결을 확인하세요."));
-    set([&](State& s){s.done=done;s.unpacking=true;});
+    set([&](State& s){s.done=offset+jmin(done,item.size);s.unpacking=true;});
     if(done!=item.size)return Result::fail(ko("다운로드가 중간에 끊겼습니다. 다시 시도하세요."));
-    if(!SHA256(target).toHexString().equalsIgnoreCase(item.sha256))
+    const auto hash=fileHash(target,[this]{return threadShouldExit();});
+    if(threadShouldExit())return Result::fail({});
+    if(!hash.equalsIgnoreCase(item.sha256))
         return Result::fail(ko("받은 파일의 SHA-256이 일치하지 않아 사용하지 않았습니다."));
     return Result::ok();
 }
@@ -437,6 +505,8 @@ Result Service::appNow(){
     if(free>0&&free<release->app->size*5)return Result::fail(ko("저장 공간이 부족합니다. ")+File::descriptionOfSizeInBytes(release->app->size*5)+ko(" 이상 비워 주세요."));
     const auto work=parent.getChildFile(workPrefix+Uuid().toString());
     if(work.exists()||work.isSymbolicLink()||work.createDirectory().failed())return Result::fail(ko("화또루가 있는 폴더에 쓸 수 없습니다. 파일을 직접 받아 교체하세요."));
+    // Lets the next start remove this folder if the app never gets to finish the job.
+    recordWork(work,staged(),release->version);
     auto stop=[this]{return threadShouldExit();};
     auto result=[&]()->Result{
         const auto zip=work.getChildFile("download.zip"),fresh=work.getChildFile("new");
@@ -464,7 +534,7 @@ Result Service::appNow(){
         for(const auto& file:files){
             if(threadShouldExit())return Result::fail({});
             const auto name=file.getRelativePathFrom(base).replaceCharacter('\\','/');
-            if(name!="SHA256.json"&&!SHA256(file).toHexString().equalsIgnoreCase(hashes->getProperty(name).toString()))
+            if(name!="SHA256.json"&&!fileHash(file,stop).equalsIgnoreCase(hashes->getProperty(name).toString()))
                 return Result::fail(ko("받은 파일의 SHA-256이 일치하지 않아 사용하지 않았습니다."));
             const auto target=parent.getChildFile(name);
             for(auto dir=target.getParentDirectory();dir!=parent;dir=dir.getParentDirectory())
@@ -479,55 +549,12 @@ Result Service::appNow(){
         pending=next;
         return Result::ok();
     }();
-    if(result.failed()){work.deleteRecursively(false);return result;}
+    if(result.failed()){if(work.deleteRecursively(false))staged().deleteFile();return result;}
     set([&](State& s){s.appReady=true;s.line=release->version+ko(" 준비 완료 · 종료할 때 적용됩니다.");});
     return result;
 }
-Result Service::samplesNow(){
-    const auto target=sampleTarget(),folder=target.getSiblingFile("SampleLibraries.part");
-    if(inspectBanks21(target).banks){set([](State& s){s.samplesReady=true;s.sampleLine=ko("준비 완료 · 다시 시작하면 사용할 수 있습니다.");});return Result::ok();}
-    if(folder.isSymbolicLink()||folder.createDirectory().failed()||!writable(folder))return Result::fail(ko("샘플 폴더에 쓸 수 없습니다. ")+target.getParentDirectory().getFullPathName());
-    auto mark=[&](const SamplePack& p){return folder.getChildFile(String(p.name)+".done");};
-    auto finished=[&](const SamplePack& p){return mark(p).loadFileAsString()==p.sha256;};
-    int64 need=0,largest=0;
-    for(const auto& p:samplePacks)if(!finished(p)){need+=p.unpacked;largest=jmax(largest,(int64)p.size);}
-    const auto free=folder.getBytesFreeOnVolume();
-    if(free>0&&free<need+largest+(int64(512)<<20))
-        return Result::fail(ko("저장 공간이 부족합니다. ")+File::descriptionOfSizeInBytes(need+largest+(int64(512)<<20))+ko(" 이상 비워 주세요."));
-    int index=0;
-    for(const auto& p:samplePacks){
-        ++index;
-        if(finished(p))continue;
-        set([&](State& s){s.sampleLine=String(index)+" / "+String((int)std::size(samplePacks));});
-        const auto zip=folder.getChildFile("download.zip");
-        auto result=fetch({p.name,downloads()+samplePackTag+"/"+p.name,p.sha256,p.size},zip);
-        if(result.wasOk())result=inspectArchive(zip,"SampleLibraries",p.unpacked);
-        if(result.wasOk())result=unpack(zip,folder,[this]{return threadShouldExit();});
-        zip.deleteFile();
-        if(result.failed())return result; // Finished parts stay, so the next attempt continues from here.
-        if(!mark(p).replaceWithText(p.sha256))return Result::fail(ko("파일을 저장하지 못했습니다. 남은 용량을 확인하세요."));
-    }
-    const auto ready=folder.getChildFile("SampleLibraries");
-    if(!inspectBanks21(ready).banks){
-        for(const auto& p:samplePacks)mark(p).deleteFile();
-        return Result::fail(ko("받은 샘플을 확인하지 못했습니다. 다시 시도하세요."));
-    }
-    // Whatever was there did not work, but it may still be the user's. Keep it beside the new one.
-    if(threadShouldExit())return Result::fail({});
-    const bool hadTarget=target.exists();
-    const auto previous=target.getNonexistentSibling(false);
-    if(ready.isSymbolicLink()||target.isSymbolicLink()||(hadTarget&&!target.moveFileTo(previous)))
-        return Result::fail(ko("기존 SampleLibraries 폴더를 옮기지 못했습니다."));
-    if(!ready.moveFileTo(target)){
-        if(hadTarget&&!target.exists())previous.moveFileTo(target);
-        return Result::fail(ko("샘플 폴더에 쓸 수 없습니다. ")+target.getFullPathName());
-    }
-    for(const auto& p:samplePacks)mark(p).deleteFile();
-    folder.deleteFile(); // Only remove the staging folder if no unrelated files remain.
-    set([](State& s){s.samplesReady=true;s.sampleProblem=false;s.sampleLine=ko("준비 완료 · 다시 시작하면 사용할 수 있습니다.");});
-    return Result::ok();
-}
-
+#include "LibraryInstall.inc"
+String sampleSize(const String& id){return librarySize(id);}
 namespace {std::unique_ptr<Service> instance;}
 Service& service(){if(!instance)instance=std::make_unique<Service>();return *instance;}
 void shutdown(){instance.reset();}
@@ -543,8 +570,11 @@ void handoff(){
     const ScopedLock guard(pendingLock);
     if(!pending.items.empty()){
         const bool ok=replaceItems(pending.items,pending.work.getChildFile("old"));
-        if(ok)markCompleted(pending.work,receipt(),pending.version);
-        resultFile().replaceWithText(ok?pending.version+ko(" 업데이트 완료"):ko("업데이트에 실패했습니다. 백업 위치 · ")+pending.work.getFullPathName());
+        if(ok)recordWork(pending.work,receipt(),pending.version);
+        resultFile().replaceWithText(ok?pending.version+ko(" 업데이트 완료"):
+            discardFailed(pending.work)?ko("업데이트를 적용하지 못해 기존 버전을 유지했습니다. 다시 시도하세요."):
+            ko("업데이트에 실패했습니다. 백업 위치 · ")+pending.work.getFullPathName());
+        staged().deleteFile();
         pending.items.clear();
     }
     if(!pending.restart)return;
@@ -559,98 +589,7 @@ void handoff(){
    #endif
 }
 
-namespace {
-class Panel final:public Component,private ChangeListener {
-    Studio& studio;
-    TextButton look{ko("지금 확인")},notes{ko("변경 내용")},act{ko("업데이트")},get{ko("받기")},stop{ko("취소")};
-    ToggleButton daily{ko("실행할 때 새 버전 확인")};
-    State shown;
-    bool missing=samplesMissing();
-    void changeListenerCallback(ChangeBroadcaster*)override{reflect();}
-    void reflect(){
-        shown=service().state();
-        const bool idle=!shown.busy(),newer=shown.newer();
-        look.setVisible(!shown.appReady);look.setEnabled(idle);
-        notes.setVisible(newer);
-        act.setVisible(newer||shown.appReady);act.setEnabled(idle);
-        act.setButtonText(shown.appReady?ko("다시 시작"):newer?shown.release->version+ko(" 업데이트"):String());
-        get.setVisible(missing||shown.samplesReady);get.setEnabled(idle);
-        get.setButtonText(shown.samplesReady?ko("다시 시작"):ko("받기"));
-        stop.setVisible(shown.busy());
-        resized();repaint();
-    }
-    static String size(int64 n){return File::descriptionOfSizeInBytes(n);}
-    void bar(Graphics& g,int y,const String& prefix){
-        const auto part=shown.total>0?jlimit(0.,1.,(double)shown.done/(double)shown.total):0.;
-        auto area=Rectangle<int>(24,y,getWidth()-48,6);
-        g.setColour(editor21::inset);g.fillRect(area);
-        g.setColour(studio_ui::accent);g.fillRect(area.withWidth(roundToInt(area.getWidth()*part)));
-        g.setColour(editor21::secondary);g.setFont(FontOptions(14));
-        g.drawText(prefix+(shown.unpacking?ko("파일 확인 중…"):size(shown.done)+" / "+size(shown.total)),24,y+10,getWidth()-150,24,Justification::centredLeft);
-    }
-public:
-    explicit Panel(Studio& owner):studio(owner){
-        for(auto* b:{&look,&notes,&act,&get,&stop}){addChildComponent(b);editor21::style(*b,b==&notes||b==&stop?"text":"field");}
-        addAndMakeVisible(daily);
-        look.setComponentID("updateCheck");act.setComponentID("updateInstall");get.setComponentID("updateSamples");stop.setComponentID("updateCancel");
-        daily.setToggleState(service().automatic(),dontSendNotification);
-        daily.setTooltip(ko("하루에 한 번 GitHub에서 최신 버전 번호만 확인합니다."));
-        daily.onClick=[this]{if(!service().setAutomatic(daily.getToggleState()))daily.setToggleState(service().automatic(),dontSendNotification);};
-        look.onClick=[]{service().check();};
-        notes.onClick=[this]{if(shown.release)URL(shown.release->page).launchInDefaultBrowser();};
-        act.onClick=[this]{
-            if(shown.appReady){requestRestart(studio);return;}
-            // Without a file this copy can install, the release page is the next best place.
-            if(!shown.release)return;
-            const auto reason=cannotInstall();
-            if(!shown.release->app||reason.isNotEmpty()){
-                AlertWindow::showAsync(MessageBoxOptions().withTitle(ko("직접 업데이트"))
-                    .withMessage(reason.isNotEmpty()?reason:ko("자동으로 설치할 수 있는 파일이 없습니다. 배포 페이지에서 확인하세요."))
-                    .withButton(ko("배포 페이지 열기")).withButton(ko("닫기")).withAssociatedComponent(this),
-                    [page=shown.release->page](int r){if(r==1)URL(page).launchInDefaultBrowser();});
-                return;
-            }
-            service().fetchApp();
-        };
-        get.onClick=[this]{if(shown.samplesReady)requestRestart(studio);else service().fetchSamples();};
-        stop.onClick=[]{service().cancel();};
-        service().addChangeListener(this);
-        setSize(620,372);reflect();
-    }
-    ~Panel()override{service().removeChangeListener(this);}
-    void resized()override{
-        const int w=getWidth();
-        look.setBounds(w-138,shown.newer()?60:104,114,32);
-        act.setBounds(w-184,104,160,32);notes.setBounds(w-280,104,92,32);
-        get.setBounds(w-138,246,114,32);
-        stop.setBounds(w-100,shown.task==State::Task::samples?292:150,76,28);
-        daily.setBounds(20,getHeight()-38,240,28);
-    }
-    void paint(Graphics& g)override{
-        using namespace editor21;
-        const int w=getWidth();
-        g.fillAll(base);g.setColour(surface);g.fillRect(0,0,w,48);g.fillRect(0,getHeight()-44,w,44);
-        auto text=[&](const String& s,int y,int right,Colour colour,bool bold=false){
-            g.setFont(FontOptions(bold?16.f:14.f,bold?Font::bold:Font::plain));g.setColour(colour);
-            g.drawFittedText(s,24,y-8,w-24-right,40,Justification::centredLeft,2,0.9f);
-        };
-        const Colour warning(0xffffa9b5);
-        text("HWADDORU    " JUCE_APPLICATION_VERSION_STRING,12,24,studio_ui::accent,true);
-        text(ko("앱"),66,24,studio_ui::ink,true);
-        text(shown.line.isEmpty()?ko("GitHub에 올라온 최신 버전을 확인합니다."):shown.line,108,shown.newer()?290:150,shown.problem?warning:secondary);
-        if(shown.task==State::Task::app)bar(g,146,{});
-        g.setColour(divider);g.fillRect(24,192,w-48,1);
-        text(ko("소리 라이브러리"),208,24,studio_ui::ink,true);
-        int64 packed=0;for(const auto& p:samplePacks)packed+=p.size;
-        const bool loading=shown.task==State::Task::samples;
-        text(shown.sampleProblem||shown.samplesReady?shown.sampleLine:
-             missing?ko("피아노 · 오케스트라 · 타악기 음색   ")+size(packed):ko("Salamander · VCSL · VSCO 2 사용 중"),
-             250,missing||shown.samplesReady?150:24,shown.sampleProblem?warning:secondary);
-        if(loading)bar(g,288,shown.sampleLine+"    ");
-    }
-};
-}
-Component* makePanel(Studio& studio){return new Panel(studio);}
+#include "LibraryPanel.inc"
 
 bool verify(){
     auto v=[](const char* s){return *Version::parse(s);};
@@ -707,20 +646,40 @@ bool verify(){
     for(const auto& e:{"Root/../x","/Root/x","Root\\x","Root//x","Root/C:x","Root/./x","Root/a./x","Root/a /x","Root/b?c","x"})
         ok=ok&&inspectArchive(archive(("bad"+String(++bad)+".zip").toRawUTF8(),{e}),"Root",99).failed();
     ok=ok&&inspectArchive(archive("twice.zip",{"Root/a","Root/A"}),"Root",99).failed();
-    ok=ok&&unpack(fine,dir.getChildFile("out"),[]{return false;}).wasOk()&&dir.getChildFile(ko("out/Root/안내/b.txt")).loadFileAsString()=="data"
+    int64 unpackedBytes=0;
+    ok=ok&&unpack(fine,dir.getChildFile("out"),[]{return false;},[&](int64 n){unpackedBytes=n;}).wasOk()&&unpackedBytes==8&&
+        dir.getChildFile(ko("out/Root/안내/b.txt")).loadFileAsString()=="data"
         &&unpack(fine,dir.getChildFile("stopped"),[]{return true;}).failed();
 
     const auto record=dir.getChildFile("complete.txt"),old=dir.getChildFile(workPrefix+Uuid().toString());
     const auto rescue=dir.getChildFile(workPrefix+"keep/old");
     put(old.getChildFile("old"),"previous");put(rescue,"user");
-    markCompleted(old,record,"unexpected");
+    recordWork(old,record,"unexpected");
     removeCompleted(dir,record);
     ok=ok&&old.exists();
-    markCompleted(old,record,JUCE_APPLICATION_VERSION_STRING);
+    recordWork(old,record,JUCE_APPLICATION_VERSION_STRING);
     removeCompleted(dir.getChildFile("different"),record);
     ok=ok&&old.exists();
     removeCompleted(dir,record);
     ok=ok&&!old.exists()&&!record.exists()&&rescue.loadFileAsString()=="user";
+    // An interrupted download goes away. One that had started swapping files stays.
+    const auto half=dir.getChildFile(workPrefix+Uuid().toString()),swapped=dir.getChildFile(workPrefix+Uuid().toString());
+    put(half.getChildFile("new/app"),"new");put(swapped.getChildFile("old/0"),"user");
+    recordWork(half,record,"9.1.0");
+    removeAbandoned(dir.getChildFile("different"),record);
+    ok=ok&&half.exists();
+    removeAbandoned(dir,record);
+    ok=ok&&!half.exists()&&!record.exists();
+    recordWork(swapped,record,"9.1.0");
+    removeAbandoned(dir,record);
+    ok=ok&&!record.exists()&&swapped.getChildFile("old/0").loadFileAsString()=="user"&&!discardFailed(swapped)&&swapped.exists();
+    put(half.getChildFile("new/app"),"new");half.getChildFile("old").createDirectory();
+    ok=ok&&discardFailed(half)&&!half.exists();
+    const auto sum=dir.getChildFile("sum.bin");
+    MemoryBlock bytes((size_t)3000001);
+    for(size_t i=0;i<bytes.getSize();++i)bytes[i]=(char)(i*31>>3);
+    ok=ok&&sum.replaceWithData(bytes.getData(),bytes.getSize())&&fileHash(sum,[]{return false;})==SHA256(bytes).toHexString()
+        &&fileHash(sum,[]{return true;}).isEmpty()&&fileHash(dir.getChildFile("none"),[]{return false;}).isEmpty();
    #if JUCE_MAC
     const auto testApp=dir.getChildFile("stub.app");
     const auto plist=testApp.getChildFile("Contents/Info.plist");

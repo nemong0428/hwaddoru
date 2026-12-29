@@ -38,7 +38,7 @@ const std::vector<Action>& actions(){
         {"invert",label("선택 반전"),'I'},{"search",label("프로젝트 검색"),'F',cmd},
         {"editor",label("선택 파트 편집"),KeyPress::F7Key},
         {"instrument",label("악기 편집"),KeyPress::F4Key},
-        {"rack","Channel Rack",KeyPress::F6Key},{"browser","Browser",KeyPress::F8Key},
+        {"rack","Step Grid",KeyPress::F6Key},{"browser","Browser",KeyPress::F8Key},
         {"mixer","Mixer",KeyPress::F9Key},{"timeline",label("타임라인 편집기"),KeyPress::F10Key},
         {"arranger","Arranger",'R',shift},{"layers","Layer",KeyPress::F11Key},
         {"reference",label("레퍼런스 비교"),KeyPress::F12Key},{"automation","Automation",'A'},
@@ -278,7 +278,7 @@ public:
         for(auto* b:{&capture,&clear,&reset,&apply,&cancel})b->setWantsKeyboardFocus(false);
         list.setModel(this);list.setRowHeight(32);list.setColour(ListBox::backgroundColourId,bg);
         list.setOutlineThickness(1);list.setColour(ListBox::outlineColourId,line);
-        search.setFont(FontOptions(15));search.setJustification(Justification::centredLeft);search.setInputRestrictions(96);
+        search.setFont(FontOptions(15));search.setJustification(Justification::centredLeft);search.setIndents(4,0);search.setInputRestrictions(96);
         search.setTextToShowWhenEmpty(label("기능 이름 검색"),keyWhite);
         search.onTextChange=[this]{filter();};
         search.onReturnKey=[this]{if(isShowing())list.grabKeyboardFocus();};
@@ -362,9 +362,7 @@ juce::Component* Studio::makeShortcutPanel(const juce::File& file){
 }
 void Studio::editShortcuts(){
     if(busy())return;
-    if(settingsWindow&&dynamic_cast<keybindings::KeyPanel*>(settingsWindow->getContentComponent())){
-        settingsWindow->toFront(true);return;
-    }
+    if(raiseUtility(juce::String::fromUTF8("단축키 설정")))return;
     openUtility(juce::String::fromUTF8("단축키 설정"),makeShortcutPanel(studioData("shortcuts-v2.json")));
     settingsWindow->setResizeLimits(640,385,1800,1440);
 }

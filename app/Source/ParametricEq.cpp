@@ -49,19 +49,37 @@ void ParametricEq::Bank::run(float* left,float* right,int samples) noexcept {
     for(int i=0;i<count;++i){
         auto& section=filters[(size_t)i];
         const auto [b0,b1,b2,a1,a2]=section.c;
-        for(int ch=0;ch<2;++ch){
-            auto* data=ch==0?left:right;
-            double first=section.z1[ch], second=section.z2[ch];
-            for(int n=0;n<samples;++n){
-                const double x=data[n],y=x*b0+first;
-                first=x*b1-y*a1+second;
-                second=x*b2-y*a2;
-                data[n]=(float)y;
+        // Both sides in one pass, which compilers turn into two-lane arithmetic.
+        double first[2]{section.z1[0],section.z1[1]}, second[2]{section.z2[0],section.z2[1]};
+        for(int n=0;n<samples;++n){
+            const double x[2]{left[n],right[n]};
+            double y[2];
+            for(int ch=0;ch<2;++ch){
+                y[ch]=x[ch]*b0+first[ch];
+                first[ch]=x[ch]*b1-y[ch]*a1+second[ch];
+                second[ch]=x[ch]*b2-y[ch]*a2;
             }
-            section.z1[ch]=first;
-            section.z2[ch]=second;
+            left[n]=(float)y[0];
+            right[n]=(float)y[1];
+        }
+        for(int ch=0;ch<2;++ch){
+            section.z1[ch]=first[ch];
+            section.z2[ch]=second[ch];
         }
     }
+}
+bool ParametricEq::Bank::settled() const noexcept {
+    for(int i=0;i<count;++i)for(int ch=0;ch<2;++ch)
+        if(filters[(size_t)i].z1[ch]!=0||filters[(size_t)i].z2[ch]!=0)return false;
+    return true;
+}
+// After a silent block, drop what is left of the tail once it is far below any audio.
+void ParametricEq::Bank::settle() noexcept {
+    for(int i=0;i<count;++i)for(int ch=0;ch<2;++ch){
+        const auto& f=filters[(size_t)i];
+        if(std::abs(f.z1[ch])>1.e-30||std::abs(f.z2[ch])>1.e-30)return;
+    }
+    for(int i=0;i<count;++i)for(auto* z:{filters[(size_t)i].z1,filters[(size_t)i].z2})z[0]=z[1]=0;
 }
 void ParametricEq::reset() noexcept { rate=0; remaining=0; }
 void ParametricEq::process(AudioBuffer<float>& block,const EqSettings& settings,double sr) noexcept {
@@ -72,7 +90,16 @@ void ParametricEq::process(AudioBuffer<float>& block,const EqSettings& settings,
         banks[current].configure(settings,sr);
         remaining=0;
     }
-    if(remaining==0 && banks[current].settings==settings && !banks[current].count)return;
+    if(remaining==0 && banks[current].settings==settings){
+        auto& bank=banks[current];
+        if(!bank.count)return;
+        const int n=block.getNumSamples();
+        const bool silent=block.getMagnitude(0,0,n)==0&&block.getMagnitude(1,0,n)==0;
+        if(silent&&bank.settled())return;
+        bank.run(block.getWritePointer(0),block.getWritePointer(1),n);
+        if(silent)bank.settle();
+        return;
+    }
     auto* left=block.getWritePointer(0);
     auto* right=block.getWritePointer(1);
     int pending=block.getNumSamples();
@@ -156,6 +183,10 @@ public:
             silentFrames=quiet(0)&&quiet(1)?jmin(count,silentFrames+n):0;
             if(silentFrames==count)n=0;
         }
+        // Large device buffers leave some ticks without new sound. Keep the picture
+        // until nothing has arrived for about a quarter of a second.
+        if(n>0)idle=0;
+        else if(silentFrames<count&&++idle<8)return false;
         if(n==0 && *std::max_element(db.begin(),db.end())<=-90)return false;
         for(int channel=0;channel<2;++channel){
             auto& previous=history[channel];
@@ -185,7 +216,7 @@ public:
         return true;
     }
 private:
-    int silentFrames=count;
+    int silentFrames=count,idle=0;
     dsp::FFT fft{12};
     dsp::WindowingFunction<float> window{count,dsp::WindowingFunction<float>::hann,true};
     std::array<float,count> input[2]{},history[2]{};
@@ -217,7 +248,7 @@ public:
         bypass.onClick=[this]{endGesture();edit([](EqSettings& e){e.bypass=!e.bypass;});};
         reset.onClick=[this]{endGesture();edit([](EqSettings& e){e=EqSettings{};});};
         enabled.onClick=[this]{endGesture();toggleBand();};
-        bypass.setTooltip(ko("이 EQ 전체를 잠시 끄거나 다시 켭니다."));
+        bypass.setTooltip(ko("이 EQ 전체를 잠시 끄거나 다시 켭니다."));styleMute(bypass);
         reset.setTooltip(ko("6개 밴드를 모두 초기화합니다."));
         spectrum.setTooltip(ko("EQ 출력의 실시간 스펙트럼을 표시합니다."));
         addAndMakeVisible(shape);

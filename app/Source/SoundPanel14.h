@@ -342,7 +342,7 @@ public:
         setComponentID("soundPanel");setWantsKeyboardFocus(true);setOpaque(true);
         add(play,"soundPlay","Space 재생 · 정지");
         add(prev,"fxPrev","이전 트랙");add(next,"fxNext","다음 트랙");
-        add(presets,"fxPresets","Sound FX 프리셋 열기\n현재 A/B 비교는 종료");
+        add(presets,"fxPresets","Sound FX 프리셋 열기");
         add(bypass,"fxBypass","이 트랙의 Insert와 내장 FX를 모두 우회");
         add(colourBypass,"bypassColour","Filter, Drive, Bit Crusher, Chorus만 우회");
         add(reset,"fxReset","이 창의 설정만 초기화\n다른 FX와 Automation은 유지");

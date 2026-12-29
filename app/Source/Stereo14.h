@@ -35,6 +35,21 @@ public:
         if(s==StereoSettings{}&&!trim.isSmoothing()&&!width.isSmoothing()&&!left.isSmoothing()
              &&!right.isSmoothing()&&!swap.isSmoothing()&&!blend.isSmoothing()){sideMemory=0;return;}
         auto* l=buffer.getWritePointer(0);auto* r=buffer.getWritePointer(1);
+        if(!trim.isSmoothing()&&!width.isSmoothing()&&!left.isSmoothing()&&!right.isSmoothing()
+           &&!swap.isSmoothing()&&!blend.isSmoothing()&&blend.getCurrentValue()==0){
+            // Settled controls and no low band to fold. The same sums without the ramps.
+            sideMemory=0;pole.skip(buffer.getNumSamples());
+            const float turnL=left.getCurrentValue(),turnR=right.getCurrentValue();
+            const float wide=width.getCurrentValue()*swap.getCurrentValue(),gain=trim.getCurrentValue();
+            for(int i=0;i<buffer.getNumSamples();++i){
+                const float x=l[i]*turnL,y=r[i]*turnR;
+                const float mid=.5f*(x+y);
+                float side=.5f*(x-y);
+                side*=wide;
+                l[i]=(mid+side)*gain;r[i]=(mid-side)*gain;
+            }
+            return;
+        }
         for(int i=0;i<buffer.getNumSamples();++i){
             const float x=l[i]*left.getNextValue(),y=r[i]*right.getNextValue();
             const float mid=.5f*(x+y);

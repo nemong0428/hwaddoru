@@ -1,3 +1,4 @@
+#include "AudioSettings28.h"
 #include "Isolated22.h"
 #include "Recording.h"
 #include "Studio.h"
@@ -253,12 +254,18 @@ Result AudioEngine::ensureInput(int source){
 }
 void AudioEngine::restoreInput(){
     if(monitorOn||recordActive||!previousDevice||!temporaryDevice)return;
-    auto original=*previousDevice;
-    const bool unchanged=devices.getAudioDeviceSetup()==*temporaryDevice;
+    const auto original=*previousDevice,temporary=*temporaryDevice;
+    auto setup=devices.getAudioDeviceSetup();
     previousDevice.reset();temporaryDevice.reset();
-    if(unchanged){
-        const auto error=devices.setAudioDeviceSetup(original,true);
+    // Keep an output or buffer that was changed meanwhile, but always close the borrowed input.
+    if(devicememory::sameInput(setup,temporary)){
+        devicememory::copyInput(setup,original);
+        const auto error=devices.setAudioDeviceSetup(setup,true);
         if(error.isNotEmpty())devices.closeAudioDevice();
+    }else if(setup.useDefaultInputChannels){
+        // Another input took over, with as many channels as the borrowed one had.
+        setup.useDefaultInputChannels=false;setup.inputChannels.clear();
+        devices.setAudioDeviceSetup(setup,true);
     }
 }
 Result AudioEngine::enableMonitor(bool on,int source){
@@ -506,7 +513,7 @@ void Studio::toggleRecord(){
             if(!safe||fc.getResult()==File()||safe->busy()||safe->audio.isRecording()||safe->audio.midiRecording())return;
             auto file=fc.getResult().withFileExtension("wav");
             if(file.exists()){safe->showError(ko("이미 있는 파일입니다. 녹음할 새 파일 이름을 지정하세요."));return;}
-            safe->finishAutomation();safe->audio.setPlaying(false);safe->setPatternMode(false);
+            safe->finishAutomation();safe->settleTempo28();safe->audio.setPlaying(false);safe->setPatternMode(false);
             safe->audio.stopAudition();
             auto result=safe->audio.beginRecording(file,safe->recordingOptions);
             if(result.failed()){safe->showError(result.getErrorMessage());return;}
@@ -781,7 +788,7 @@ public:
         else if(state.isEmpty()&&opts.splitInputs&&channels>0&&(opts.armed>>jmin(maxInputs22,channels))!=0)state=ko("오디오 설정에서 선택한 입력을 켜세요.");
         else if(!d&&state.isEmpty())state=ko("오디오 설정에서 사용할 장치를 선택하세요.");
         else if(state.isEmpty()&&opts.splitInputs)state=String((int)std::popcount(opts.armed))+ko("개 입력   ×   ")+String(opts.takes)+ko("회   ·   ")+String((int)std::popcount(opts.armed)*opts.takes)+ko("트랙 필요");
-        else if(state.isEmpty())state=cycle?ko("루프를 반복하고 끝난 테이크마다 트랙을 만듭니다."):ko("장치 설정은 오디오 설정에서 바꿀 수 있습니다.");
+        else if(state.isEmpty()&&cycle)state=ko("루프를 반복하고 끝난 테이크마다 트랙을 만듭니다.");
         label(state,20,h-48,w-190,engine.isRecording()?accent:ink,14);
     }
 };

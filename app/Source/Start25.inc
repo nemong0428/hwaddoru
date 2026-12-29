@@ -41,7 +41,7 @@ struct Preview {
             g.drawVerticalLine(rect.getX()+k*rect.getWidth()/8,(float)rect.getY(),(float)rect.getBottom());
         }
         if(!rows){
-            g.setColour(muted);g.setFont(FontOptions(13));
+            g.setColour(muted);g.setFont(galmuri(13));
             g.drawText(ready?msg("빈 편곡"):msg("—"),rect,Justification::centred);
             return;
         }
@@ -66,9 +66,10 @@ class Start final:public Component,private ListBoxModel,private Timer,private Ch
     File data,pins,skip;
     StringArray favorites;
     std::function<void(int,File)> launch;
-    TextButton blank{msg("빈 프로젝트")},starter{msg("기본 트랙")},browse{msg("파일 열기…")},open{msg("선택한 프로젝트 열기")},
+    TextButton blank{msg("빈 프로젝트")},starter{msg("기본 트랙으로 시작")},browse{msg("파일 열기…")},open{msg("선택한 프로젝트 열기")},
                favorite{msg("즐겨찾기 추가")},filter{msg("즐겨찾기만")},folder{msg("폴더 검색…")};
-    TextButton renew;
+    TextButton renew,library{msg("소리 라이브러리")},plugins{msg("추천 설정")},learn{msg("작곡 입문 가이드")};
+    bool history=false;
     ToggleButton show{msg("실행할 때 표시")};
     editor21::SearchField search;
     ListBox list;
@@ -89,6 +90,8 @@ class Start final:public Component,private ListBoxModel,private Timer,private Ch
         inbox=std::make_shared<Inbox>();
         auto paths=projectPaths(data.getChildFile("recent-projects.txt"));
         paths.addArray(favorites);paths.removeDuplicates(false);
+        history=!paths.isEmpty()||dir!=File();
+        resized();
         workers().addJob([box=inbox,paths,dir]()mutable{
             for(const auto& path:paths){if(box->cancel)return;Preview p;p.file=File(path);p.read();
                 ScopedLock guard(box->lock);box->entries.push_back(std::move(p));}
@@ -157,10 +160,10 @@ class Start final:public Component,private ListBoxModel,private Timer,private Ch
         const auto* p=entry(row);if(!p)return;
         g.fillAll(chosen?selection:row%2?editor21::base:editor21::surface);
         p->paint(g,{10,9,116,h-18});
-        g.setColour(p->ready?ink:warning);g.setFont(FontOptions(16,Font::bold));
+        g.setColour(p->ready?ink:warning);g.setFont(galmuri(16,true));
         g.drawText(displayText(p->file.getFileNameWithoutExtension()),142,7,w-247,22,Justification::centredLeft);
-        if(pinned(*p)){g.setColour(accent);g.setFont(FontOptions(13));g.drawText(msg("즐겨찾기"),w-100,7,87,22,Justification::centredRight);}
-        g.setColour(editor21::secondary);g.setFont(FontOptions(13));
+        if(pinned(*p)){g.setColour(accent);g.setFont(galmuri(13));g.drawText(msg("즐겨찾기"),w-100,7,87,22,Justification::centredRight);}
+        g.setColour(editor21::secondary);g.setFont(galmuri(13));
         g.drawText(p->detail,142,32,w-155,20,Justification::centredLeft);
         const auto parent=p->file.getParentDirectory();
         const auto location=parent.getParentDirectory().getFileName()+"  /  "+parent.getFileName();
@@ -169,7 +172,7 @@ class Start final:public Component,private ListBoxModel,private Timer,private Ch
 public:
     Start(File root,std::function<void(int,File)> cb):data(root),pins(root.getChildFile("favorite-projects25.txt")),
         skip(root.getChildFile("skip-start25.flag")),favorites(projectPaths(pins)),launch(std::move(cb)){
-        for(auto* b:{&blank,&starter,&browse,&favorite,&open,&filter,&folder}){addAndMakeVisible(b);editor21::style(*b);}
+        for(auto* b:{&blank,&starter,&browse,&favorite,&open,&filter,&folder,&library,&plugins,&learn}){addAndMakeVisible(b);editor21::style(*b);}
         addAndMakeVisible(show);addAndMakeVisible(search);addAndMakeVisible(list);
         list.setModel(this);list.setRowHeight(82);list.setColour(ListBox::backgroundColourId,Colours::transparentBlack);
         list.setComponentID("projectList25");search.setComponentID("projectSearch25");
@@ -203,7 +206,16 @@ public:
             chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,
                 [safe=SafePointer<Start>(this)](const FileChooser& fc){if(safe&&fc.getResult().isDirectory())safe->scan(fc.getResult());});
         };
-        open.getProperties().set("hwTool","field");
+        editor21::style(open,"field");
+        starter.getProperties().remove("hwTool");
+        starter.setColour(TextButton::buttonColourId,accent);
+        starter.setColour(TextButton::textColourOffId,editor21::inset);
+        starter.setComponentID("startTracks");starter.setExplicitFocusOrder(1);
+        blank.setComponentID("startEmpty");browse.setComponentID("startFile");
+        library.setComponentID("startLibrary");plugins.setComponentID("startPlugins");learn.setComponentID("startGuide");
+        library.onClick=[this]{launch(5,{});};
+        plugins.onClick=[this]{launch(6,{});};
+        learn.onClick=[this]{launch(7,{});};
         addChildComponent(renew);editor21::style(renew,"field");renew.setComponentID("startUpdate");
         renew.onClick=[this]{launch(5,{});};
         update::service().addChangeListener(this);changeListenerCallback(nullptr);
@@ -211,22 +223,54 @@ public:
     }
     ~Start()override{update::service().removeChangeListener(this);inbox->cancel=true;stopTimer();list.setModel(nullptr);}
     void resized()override{
-        const auto w=getWidth(),h=getHeight();
-        blank.setBounds(w-388,17,116,34);starter.setBounds(w-264,17,110,34);browse.setBounds(w-146,17,128,34);
-        search.setBounds(18,69,w-276,32);filter.setBounds(w-250,69,112,32);folder.setBounds(w-130,69,112,32);
-        renew.setBounds(w-178,106,160,28);
-        list.setBounds(18,138,w-36,h-207);show.setBounds(20,h-52,175,32);
-        favorite.setBounds(w-362,h-52,140,34);open.setBounds(w-214,h-52,196,34);
+        const int w=getWidth(),h=getHeight(),cx=w/2;
+        for(auto* b:{&favorite,&open,&filter})b->setVisible(history);
+        search.setVisible(history);list.setVisible(history);
+        show.setBounds(18,h-43,164,30);
+        renew.setBounds(w-189,h-43,170,30);
+        editor21::style(library,history?"text":"field");
+        editor21::style(plugins,history?"text":"field");
+        if(!history){
+            const int y=(h-54)/2;
+            starter.setBounds(cx-245,y-25,210,42);
+            blank.setBounds(cx-24,y-25,126,42);browse.setBounds(cx+110,y-25,134,42);
+            plugins.setBounds(cx-222,y+55,130,34);library.setBounds(cx-82,y+55,154,34);
+            learn.setBounds(cx+82,y+55,140,34);
+            folder.setBounds(cx-72,h-43,144,30);
+            return;
+        }
+        starter.setBounds(w-436,14,170,36);blank.setBounds(w-260,14,114,36);browse.setBounds(w-140,14,122,36);
+        search.setBounds(18,64,w-276,32);filter.setBounds(w-250,64,112,32);folder.setBounds(w-130,64,112,32);
+        list.setBounds(18,126,w-36,h-227);
+        favorite.setBounds(w-358,h-94,136,32);open.setBounds(w-214,h-94,196,32);
+        library.setBounds(14,h-94,130,32);plugins.setBounds(144,h-94,110,32);
+        learn.setBounds(cx-72,h-43,144,30);
     }
     void paint(Graphics& g)override{
-        g.fillAll(editor21::base);g.setColour(ink);g.setFont(FontOptions(21,Font::bold));
-        g.drawText("HWADDORU",20,17,196,34,Justification::centredLeft);
-        g.setColour(accent);g.setFont(FontOptions(14));
-        g.drawText(msg("프로젝트   ")+String(getNumRows()),20,105,180,30,Justification::centredLeft);
+        const int w=getWidth(),h=getHeight(),cx=w/2;
+        g.fillAll(editor21::base);g.setColour(editor21::surface);g.fillRect(0,h-55,w,55);
+        static auto logo=ImageCache::getFromMemory(HwaddoruFonts::hwaddorulogo_png,HwaddoruFonts::hwaddorulogo_pngSize);
+        g.setImageResamplingQuality(Graphics::lowResamplingQuality);
+        if(!history){
+            const int y=(h-54)/2;
+            g.drawImage(logo,{float(cx-85),float(y-105),48.f,48.f});
+            g.setFont(galmuri(20,true));g.setColour(ink);
+            g.drawText("HWADDORU",cx-27,y-98,166,32,Justification::centredLeft);
+            g.setColour(editor21::divider);g.fillRect(cx-243,y+36,486,1);
+            if(status.isNotEmpty()&&!isTimerRunning()){
+                g.setColour(warning);g.setFont(galmuri(13));
+                g.drawText(status,15,y+99,w-30,29,Justification::centred);
+            }
+            return;
+        }
+        g.drawImage(logo,{16.f,12.f,38.f,38.f});
+        g.setColour(ink);g.setFont(galmuri(16,true));
+        g.drawText("HWADDORU",60,15,128,34,Justification::centredLeft);
+        g.setColour(accent);g.setFont(galmuri(14));
+        g.drawText(msg("프로젝트   ")+String(getNumRows()),20,96,180,30,Justification::centredLeft);
         g.setColour(editor21::secondary);
-        g.drawText(status,210,105,getWidth()-(renew.isVisible()?402:230),30,Justification::centredRight);
-        if(visible.empty())g.drawText(isTimerRunning()?msg("목록을 불러오는 중…"):
-            items.empty()?msg("파일을 열거나 폴더를 선택하면 여기에 프로젝트가 표시됩니다."):msg("일치하는 프로젝트가 없습니다."),
+        g.drawText(status,210,96,w-230,30,Justification::centredRight);
+        if(visible.empty())g.drawText(isTimerRunning()?msg("목록을 불러오는 중…"):msg("일치하는 프로젝트가 없습니다."),
             list.getBounds(),Justification::centred);
     }
 };
@@ -237,23 +281,26 @@ void Studio::openFromOutside(const File& file){
     if(!project25::ready(*this)){showStatus(ko("작업을 마친 뒤 파일을 다시 여세요."));return;}
     confirmDiscard([safe=Component::SafePointer<Studio>(this),file]{
         if(!safe||!project25::ready(*safe))return;
-        if(safe->settingsWindow&&safe->settingsWindow->getName()==ko("시작 화면"))safe->settingsWindow.reset();
+        safe->settingsWindow.close(ko("시작 화면"));
         safe->loadFile(file);
     });
 }
-void Studio::openStart25(bool startup){
-    if(!project25::ready(*this)||(startup&&(audio.safePlugins||studioData("skip-start25.flag").exists())))return;
+bool Studio::openStart25(bool startup){
+    if(!project25::ready(*this)||(startup&&(audio.safePlugins||studioData("skip-start25.flag").exists())))return false;
     auto* home=project25::makeStart(studioData("recent-projects.txt").getParentDirectory(),[safe=Component::SafePointer<Studio>(this)](int action,File file){
         if(!safe||!project25::ready(*safe))return;
-        auto* expected=safe->settingsWindow.get();
+        auto* expected=safe->settingsWindow.find(ko("시작 화면"));
         MessageManager::callAsync([safe,action,file,window=Component::SafePointer<DocumentWindow>(expected)]{
-            if(!safe||!window||safe->settingsWindow.get()!=window.getComponent()||!project25::ready(*safe))return;
-            safe->settingsWindow.reset();
+            if(!safe||!window||!project25::ready(*safe))return;
+            if(action<5)safe->settingsWindow.close(window.getComponent());
             if(action==4)safe->confirmDiscard([safe,file]{if(safe&&project25::ready(*safe))safe->loadFile(file);});
             else if(action==3)safe->openProject();
             else if(action==5)safe->openUpdates();
+            else if(action==6)safe->openSetup();
+            else if(action==7)safe->openHelp();
             else safe->newProject(action==2);
         });
     });
     openUtility(ko("시작 화면"),home);settingsWindow->setResizeLimits(630,370,1800,1400);
+    return true;
 }
