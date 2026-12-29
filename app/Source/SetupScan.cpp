@@ -248,11 +248,11 @@ std::vector<File> candidates(const File& extra) {
     return std::move(search.results);
 }
 
-String essentialsStamp() {
+String effectsStamp() {
     StringArray entries;
     for(const auto& file:candidates({})){
         const auto id=fileProduct(file);
-        if(id<0||id>=count)continue;
+        if(id<0||(id>=count&&id!=supermassiveId&&id!=ottId))continue;
         const auto value=stamp(file);
         if(value.isNotEmpty())entries.add(file.getFullPathName()+"="+value);
     }

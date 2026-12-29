@@ -67,6 +67,15 @@ def stage_vial_source(build, destination):
                 ('vial/third_party/concurrentqueue/LICENSE.md', 'concurrentqueue-LICENSE.md'),
                 ('vial/third_party/JUCE/modules/juce_audio_processors/format_types/VST3_SDK/LICENSE.txt', 'VST3-SDK.txt')):
             (license_path / target).write_bytes(archive.read(Path(VIAL_SOURCE).stem + '/' + filename))
+        # One header, three authors, all MIT. The text stands only in its comments.
+        header = archive.read(Path(VIAL_SOURCE).stem + '/vial/third_party/json/json.h').decode('utf-8')
+        others = [line.strip() for line in header.splitlines()
+                  if 'Florian Loitsch.' in line or '@copyright' in line]
+        if len(others) != 2 or 'Permission is hereby' not in header[:header.index('*/')]:
+            raise ValueError('The notices in json.h have moved')
+        (license_path / 'nlohmann-json-MIT.txt').write_text(
+            header[:header.index('*/') + 3] + '\nParts of json.h, under the same MIT terms:\n' +
+            '\n'.join(line.removeprefix('@copyright ') for line in others) + '\n', encoding='utf-8')
 
 
 def add_tree(archive, base, target):

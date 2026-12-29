@@ -8,7 +8,4 @@ juce::String famiRuntimeError(const juce::AudioProcessor*);
 void saveFamiPatch(juce::AudioProcessor&,juce::MemoryBlock&,bool cached25=false);
 void loadFamiPatch(juce::AudioProcessor&,const juce::MemoryBlock&);
 bool runFamiTests(const juce::File&);
-#if JUCE_MAC
-juce::File famiFolder();
-#endif
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Invoked by Hwaddoru after the user agrees to the vendor's terms.
 # Usage: FAMISYNTH-II-mac.sh DESTINATION [ARCHIVE]   (an archive must match the same checksum)
-# Exit codes for the wizard, shared with PrivatePlugins-mac.sh:
+# Exit codes for the wizard, shared with Installers-mac.sh:
 # 0 ready, 1 invalid request or working folder, 2 download, 3 checksum,
 # 4 archive contents, 6 destination conflict, 7 copy, 8 cleanup.
 set -u

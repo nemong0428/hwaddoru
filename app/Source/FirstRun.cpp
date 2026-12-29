@@ -21,7 +21,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         addAndMakeVisible(help);
         help.setComponentID("setupHelp");
         help.onClick=[this]{
-            if(view||confirming||automatic||fetching||finishing)return;
+            if(view||confirming||automatic||finishing)return;
             auto back=[safe=SafePointer<SetupPanel>(this)]{
                 MessageManager::callAsync([safe]{
                     if(!safe)return;
@@ -38,7 +38,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         addAndMakeVisible(check);
         check.setComponentID("setupDiagnostics");
         check.onClick=[this]{
-            if(fetching||scanning||view||automatic||confirming)return;
+            if(scanning||view||automatic||confirming)return;
             view.reset(diagnostics::makePluginPanel(plugins,[safe=SafePointer<SetupPanel>(this)]{
                 if(safe){safe->view.reset();for(auto* c:safe->getChildren())c->setVisible(true);safe->reflect();if(safe->isShowing())safe->check.grabKeyboardFocus();}
             }));
@@ -47,9 +47,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             view->setBounds(getLocalBounds());
             view->toFront(isShowing());
         };
-        addAndMakeVisible(fami);addAndMakeVisible(famiTerms);
-        fami.onClick=[this] { acquire(setup::AddOn::famisynth); };
-        for (auto* b : {&claim,&installer,&kh,&details,&super,&ott,&terms,&xfer,&folder,&scan,&proceed})
+                for (auto* b : {&claim,&installer,&kh,&details,&super,&superPage,&ott,&ottPage,&fami,&famiPage,&folder,&scan,&proceed})
             addAndMakeVisible(b);
         folder.setTooltip(ko("사용자 지정 VST3 폴더"));
         if(focus.empty()){
@@ -64,48 +62,50 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         }
         addAndMakeVisible(install);
         install.setComponentID("setupRecommended");
-        kh.onClick=[this]{
-            if(!scanning&&!fetching&&!automatic&&!confirming&&!finishing&&!summary.missing.isEmpty())
-                showConsent(true,true);
-        };
+        kh.onClick=[this]{ask({AddOn::essentials});};
+        super.onClick=[this]{ask({AddOn::supermassive});};
+        ott.onClick=[this]{ask({AddOn::ott});};
+        fami.onClick=[this]{ask({AddOn::famisynth});};
         install.onClick=[this]{
             if(watch.running()){
                 endAutomatic();
                 if(!scanning)message=ko("자동 확인 중지 · 설치 후 ‘다시 확인’");
                 reflect();return;
             }
-            if(view||confirming||scanning||fetching||automatic||finishing)return;
-            if(!focus.empty()){
-                if(!setup::InstallPlan::focused(summary,focus).empty())showConsent(true);
-                return;
-            }
+            if(!focus.empty()){ask(focus);return;}
+            if(!idle())return;
             // Only the explicit beginner action installs all five products.
             // Never expand a project's missing plug-in request to include samples.
             if(observing)syncLibrary();
             if(!canStartBundle()){reflect();return;}
-            plan=setup::InstallPlan::recommended(summary,hasFami);
-            if(vcslMissing&&!installingVCSL())requestLibrary();
-            if(!plan.empty())startRecommended();
+            const bool samples=vcslMissing&&!installingVCSL();
+            if(setup::InstallPlan::recommended(summary,hasFami).empty())requestLibrary();
+            else ask(everything,samples);
             reflect();
         };
-        for(auto* b:{&agree,&decline,&readTerms,&readLicence})addChildComponent(b);
+        for(auto* b:{&agree,&decline,&readLicence,&readSuper,&readOtt,&readFami})addChildComponent(b);
         agree.setComponentID("setupAgree");
         decline.setComponentID("setupDecline");
         agree.setColour(TextButton::buttonColourId,accent);
         agree.setColour(TextButton::textColourOffId,bg);
         agree.onClick=[this]{
             if(!confirming)return;
+            const bool samples=withLibrary;
             showConsent(false);
+            if(samples&&vcslMissing&&!installingVCSL())requestLibrary();
             startRecommended();
         };
         decline.onClick=[this]{showConsent(false);};
-        readTerms.onClick=[] {URL("https://valhalladsp.com/policies/").launchInDefaultBrowser();};
-        readLicence.onClick=[] {URL("https://kilohearts.com/resources/media_static/documents/eula.pdf").launchInDefaultBrowser();};
-        claim.onClick=[] { URL("https://kilohearts.com/products/kilohearts_essentials").launchInDefaultBrowser(); };
-        installer.onClick=[] { URL("https://kilohearts.com/download").launchInDefaultBrowser(); };
-        terms.onClick=[] { URL("https://valhalladsp.com/policies/").launchInDefaultBrowser(); };
-        xfer.onClick=[] { URL("https://xferrecords.com/freeware").launchInDefaultBrowser(); };
-        famiTerms.onClick=[] { URL("https://mu-station.chillout.jp/plugins/FAMISYNTH-II/index.html").launchInDefaultBrowser(); };
+        const auto link=[](TextButton& button,const char* address){
+            button.onClick=[address]{URL(address).launchInDefaultBrowser();};
+        };
+        link(readLicence,"https://kilohearts.com/resources/media_static/documents/eula.pdf");
+        link(readSuper,"https://valhalladsp.com/policies/");
+        link(claim,"https://kilohearts.com/products/kilohearts_essentials");
+        link(installer,"https://kilohearts.com/download");
+        link(superPage,"https://valhalladsp.com/shop/reverb/valhalla-supermassive/");
+        for(auto* b:{&readOtt,&ottPage})link(*b,"https://xferrecords.com/freeware");
+        for(auto* b:{&readFami,&famiPage})link(*b,"https://mu-station.chillout.jp/plugins/FAMISYNTH-II/index.html");
         details.onClick=[this] {
             auto lines=ko("Essentials   ")+String(summary.found.size())+" / 34";
             if(!summary.found.isEmpty())lines<<ko("\n\n확인됨\n")<<summary.found.joinIntoString(", ");
@@ -113,8 +113,6 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             if(!problems.isEmpty())lines<<ko("\n\n점검 필요\n")<<problems.joinIntoString("\n",0,10);
             notice(MessageBoxIconType::InfoIcon,ko("플러그인 확인 결과"),lines,ko("닫기"),this);
         };
-        super.onClick=[this] { acquire(setup::AddOn::supermassive); };
-        ott.onClick=[this] { acquire(setup::AddOn::ott); };
         folder.onClick=[this] {
             chooser=std::make_unique<FileChooser>(ko("이 컴퓨터에서 신뢰하는 VST3 폴더 선택"));
             chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
@@ -174,8 +172,9 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         if(vcslMissing&&download.busy())return ko("다른 다운로드 진행 중");
         return vcslMissing?ko("183개 음색  ·  ")+update::sampleSize("vcsl"):ko("183개 음색");
     }
+    bool idle()const{return !view&&!confirming&&!scanning&&!automatic&&!finishing;}
     void saveAndContinue(){
-        if(view||confirming||scanning||fetching||automatic||finishing)return;
+        if(!idle())return;
         KnownPluginList saved;
         if(!setup::save(plugins)||!setup::load(saved)){
             message=ko("확인 결과를 저장하지 못했습니다. 폴더 권한과 VST3 경로를 확인해 주세요.");
@@ -185,29 +184,44 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         reflect();
         MessageManager::callAsync([safe=SafePointer<SetupPanel>(this),callback=ready]{if(safe&&callback)callback(true);});
     }
-    void showConsent(bool on,bool onlyKilo=false){
-        if(on){
-            plan=setup::InstallPlan::focused(summary,onlyKilo?setup::Selection{AddOn::essentials}:focus);
-            if(plan.empty())return;
-        }
-        confirming=on;
-        agree.setButtonText(plan.supermassive?ko("동의하고 설치"):ko("설치기 열기"));
-        for(auto* c:getChildren())c->setVisible(!on);
-        reflect();
-        if(isShowing())(on?decline:install.isVisible()?install:kh).grabKeyboardFocus();
+    // Nothing is downloaded before this page: it names each maker and links its terms.
+    void ask(const setup::Selection& items,bool samples=false){
+        if(!idle())return;
+        plan=setup::InstallPlan::focused(summary,hasFami,items);
+        if(plan.empty())return;
+        withLibrary=samples;
+        showConsent(true);
     }
+    void showConsent(bool on){
+        confirming=on;
+        if(!on)withLibrary=false;
+        for(auto* c:getChildren())c->setVisible(!on);
+        resized();
+        reflect();
+        if(isShowing())(on?decline:install.isVisible()?install:proceed).grabKeyboardFocus();
+    }
+    // The products on the consent page, in the order they are drawn.
+    std::vector<AddOn> asked()const{
+        auto items=plan.localJobs();
+        if(plan.essentials)items.insert(items.begin(),AddOn::essentials);
+        return items;
+    }
+    TextButton& termsOf(AddOn item){
+        return item==AddOn::essentials?readLicence:item==AddOn::supermassive?readSuper:item==AddOn::ott?readOtt:readFami;
+    }
+    static constexpr int consentTop=154,consentStep=84;
     void startRecommended(){
-        if(plan.empty()||automatic||view||fetching||scanning||finishing)return;
+        if(plan.empty()||!idle())return;
         savedSuper=summary.supermassive;savedOtt=summary.ott;
         savedFami=hasFami;savedEffects=summary.found.size();
         automatic=true;
         errors.clear();failedProducts.clear();
-        // The vendor installer runs independently. Serialise the direct installs:
-        // two effects share PrivatePlugins and a helper owns its token until poll().
+        // Kilohearts downloads on its own. The others follow one another:
+        // they share a task, which owns its session token until poll().
         khStatus=plan.essentials?(startTask(AddOn::essentials)?-1:1):0;
         direct=plan.localJobs();currentJob=0;
         startNext();
-        message=ko("플러그인 설치 준비 중…");
+        message=ko("설치 파일 받는 중…");
         reflect();
         startTimer(250);
     }
@@ -226,7 +240,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     }
     static String failure(const String& name,int code){
         if(code==2)return name+ko(" 다운로드 실패");
-        if(code==3||code==5)return name+ko(" 파일 검증 실패");
+        if(code>=3&&code<=5)return name+ko(" 파일 검증 실패");
         if(code==6)return name+ko(" 기존 파일 충돌");
         if(code==8)return name+ko(" 임시 파일 정리 실패");
         return name+ko(" 설치 도구 실행 실패");
@@ -246,30 +260,39 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             }
         }
         if(currentJob<direct.size()){
-            message=brand(direct[currentJob])+ko(" 설치 중   ")+String((int)currentJob+1)+" / "+String((int)direct.size());
+            message=brand(direct[currentJob])+ko(" 받는 중   ")+String((int)currentJob+1)+" / "+String((int)direct.size());
         }else if(khStatus<0){
-            message=ko("Kilohearts Installer 확인 중…");
+            message=ko("Kilohearts Installer 받는 중…");
         }else{
-            if(khStatus)errors.add(failure("Kilohearts",khStatus));
+            if(khStatus){
+                errors.add(failure("Kilohearts",khStatus));
+                failedProducts.insert(AddOn::essentials);
+            }
             return true;
         }
         repaint();return false;
     }
     void pollRecommended(){
         if(!jobsFinished())return;
-        if(plan.essentials&&khStatus==0)watch.start(Time::getMillisecondCounterHiRes());
+        if(!awaited().isEmpty())watch.start(Time::getMillisecondCounterHiRes());
         beginScan(true);
     }
+    // Products whose official installer is open and whose VST3 has not appeared yet.
+    StringArray awaited()const{
+        StringArray names;
+        const auto add=[&](AddOn item,bool wanted,bool found){
+            if(wanted&&!found&&!failedProducts.contains(item))names.add(brand(item));
+        };
+        add(AddOn::essentials,plan.essentials,summary.missing.isEmpty());
+        add(AddOn::supermassive,plan.supermassive,summary.supermassive);
+        add(AddOn::ott,plan.ott,summary.ott);
+        return names;
+    }
     void checkInstalled(){
-        // A helper can return success for a pre-existing but incomplete folder.
-        // Verify the final file / scanner result before showing success.
-        for(const auto product:direct){
-            const auto issue=brand(product)+ko(" 설치 확인 실패");
-            const bool found=product==AddOn::famisynth?hasFami:
-                             product==AddOn::ott?summary.ott:summary.supermassive;
-            if(found)errors.removeString(issue);
-            else if(!failedProducts.contains(product))errors.addIfNotAlreadyThere(issue);
-        }
+        // The helper can return success for an earlier but incomplete folder.
+        const auto issue=brand(AddOn::famisynth)+ko(" 설치 확인 실패");
+        if(hasFami)errors.removeString(issue);
+        else if(plan.famisynth&&!failedProducts.contains(AddOn::famisynth))errors.addIfNotAlreadyThere(issue);
     }
     bool registrationsChanged()const{
         return (plan.supermassive&&summary.supermassive&&!savedSuper)||
@@ -277,7 +300,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
                (plan.essentials&&summary.found.size()>savedEffects);
     }
     void beginScan(bool keepRun=false) {
-        if(fetching||view||confirming||finishing)return;
+        if(view||confirming||finishing)return;
         if(!keepRun){endAutomatic();errors.clear();}
         worker.stop();problems.clear();
         hasFami=setup::famisynthInstalled();
@@ -293,46 +316,14 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         reflect();
         startTimer(24);
     }
-    static String brand(setup::AddOn kind){
-        return kind==setup::AddOn::famisynth?"FAMISYNTH-II":kind==setup::AddOn::ott?"Xfer OTT":"ValhallaSupermassive";
-    }
-    void acquire(setup::AddOn kind) {
-        if(scanning || fetching || automatic || confirming) return;
-        const bool isFami=kind==setup::AddOn::famisynth,isOtt=kind==setup::AddOn::ott;
-       #if JUCE_WINDOWS
-        const String method=ko(isFami?"제작사 mu-station에서 직접 받아 파일을 확인한 뒤 화또루 폴더에 저장합니다."
-                               :isOtt?"제작사 설치 파일과 7-Zip 26.06을 각 공식 주소에서 받아 확인하고, VST3만 꺼내 화또루 전용 폴더에 저장합니다."
-                                     :"제작사 설치 파일과 innoextract 1.9를 각 공식 주소에서 받아 확인하고, VST3만 꺼내 화또루 전용 폴더에 저장합니다.");
-       #else
-        const String method=ko(isFami?"제작사 mu-station에서 직접 받아 파일을 확인한 뒤 화또루 전용 폴더에 저장합니다."
-                                     :"제작사에서 직접 받아 서명을 확인한 뒤 화또루 전용 폴더에 저장합니다.");
-       #endif
-        const String info=method+"\n\n"+(isFami?setup::famisynthFolder():setup::privateFolder()).getFullPathName()
-            + ko("\n\n개인 사용 전용입니다. 이 폴더는 다른 사람에게 보내지 마세요.\n제작사의 사용 조건을 확인했고 동의하시나요?");
-        const String page=isFami?"https://mu-station.chillout.jp/plugins/FAMISYNTH-II/index.html"
-                         :isOtt?"https://xferrecords.com/freeware":"https://valhalladsp.com/policies/";
-        auto options=MessageBoxOptions().withIconType(MessageBoxIconType::QuestionIcon).withTitle(brand(kind))
-            .withMessage(info).withAssociatedComponent(this).withButton(ko("동의하고 받기")).withButton(ko("사용 조건 보기")).withButton(ko("취소"));
-        AlertWindow::showAsync(options,[safe=SafePointer<SetupPanel>(this),kind,page](int code) {
-            if(!safe || safe->view || safe->finishing || safe->scanning || safe->fetching || safe->automatic || safe->confirming)return;
-            if(code==1)safe->startDownload(kind);
-            if(code==2){URL(page).launchInDefaultBrowser();safe->acquire(kind);}
-        });
-    }
-    void startDownload(setup::AddOn kind) {
-        if(!extraJob.start(kind)) {
-            message=ko("설치 도구를 열 수 없습니다. 앱의 설치 파일을 확인해 주세요.");
-            repaint(); return;
-        }
-        fetching=true;
-        message=brand(kind)+ko(" 다운로드 및 파일 확인 중…");
-        reflect();
-        startTimer(350);
+    static String brand(AddOn kind){
+        return kind==AddOn::essentials?"Kilohearts Essentials":kind==AddOn::famisynth?"FAMISYNTH-II":
+               kind==AddOn::ott?"Xfer OTT":"ValhallaSupermassive";
     }
     void timerCallback() override {
         if(automatic&&!scanning){
             if(!watch.running()){pollRecommended();return;}
-            const auto event=watch.poll(Time::getMillisecondCounterHiRes(),setup::essentialsStamp());
+            const auto event=watch.poll(Time::getMillisecondCounterHiRes(),setup::effectsStamp());
             if(event==setup::InstallWatch::Event::scan)beginScan(true);
             if(event==setup::InstallWatch::Event::expired){
                 endAutomatic();
@@ -340,21 +331,6 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
                 reflect();
             }
             return;
-        }
-        if(fetching) {
-            const int code=extraJob.poll();
-            if(code<0)return;
-            fetching=false;
-            stopTimer();
-            if(code==0){beginScan();return;}
-            switch(code) {
-                case 2:message=ko("다운로드 실패 · 인터넷 연결을 확인해 주세요.");break;
-                case 3:case 5:message=ko("파일을 확인할 수 없습니다. 공식 사이트에서 받은 설치 파일을 확인해 주세요.");break;
-                case 6:message=ko("기존 파일이 있어 중단했습니다. 전용 폴더를 확인해 주세요.");break;
-                case 8:message=ko("임시 파일 정리 실패 · 디스크 이미지를 꺼낸 뒤 다시 확인해 주세요.");break;
-                default:message=ko("설치에 실패했습니다. 인터넷 연결과 설치 폴더를 확인해 주세요.");break;
-            }
-            reflect();return;
         }
         if(next<queue.size()) {
             const auto& file=queue[next];
@@ -383,15 +359,16 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             // uses its own instrument folder and only needs a browser refresh.
             const bool persist=afterInstall&&focus.empty()&&registrationsChanged();
             const bool refreshFami=afterInstall&&plan.famisynth&&hasFami&&!savedFami;
-            if(automatic&&watch.running()&&!summary.missing.isEmpty()){
-                message=ko("Kilohearts Installer → VST3 → Install   ·   설치 확인 중…");
-                if(!errors.isEmpty())message=errors.joinIntoString(" · ")+ko("   ·   Kilohearts 설치 확인 중…");
+            const auto open=awaited();
+            if(automatic&&watch.running()&&!open.isEmpty()){
+                message=ko("설치기에서 VST3를 골라 설치하세요   ·   대기 중: ")+open.joinIntoString(", ");
+                if(!errors.isEmpty())message=errors.joinIntoString(" · ")+ko("   ·   대기 중: ")+open.joinIntoString(", ");
                 startTimer(2200);
             }else{
                 endAutomatic();
                 message=afterInstall?ko("플러그인 확인 완료"):String();
                 if(!problems.isEmpty())message=ko("확인 실패 ")+String(problems.size())+ko("개   ·   ‘플러그인 점검’에서 확인하세요.");
-                if(!errors.isEmpty())message=errors.joinIntoString(" · ")+ko("   ·   다시 시도하거나 직접 설치하세요.");
+                if(!errors.isEmpty())message=errors.joinIntoString(" · ")+ko("   ·   공식 페이지에서 직접 받아 설치하세요.");
             }
             if(persist||refreshFami){
                 if(!persist||setup::save(plugins)){
@@ -407,24 +384,23 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     }
     void reflect() {
         agree.setVisible(confirming);decline.setVisible(confirming);
-        readTerms.setVisible(confirming&&plan.supermassive);
-        readLicence.setVisible(confirming&&plan.essentials);
-        const bool idle=!scanning&&!fetching&&!automatic&&!confirming&&!finishing;
+        for(auto* b:{&readLicence,&readSuper,&readOtt,&readFami})b->setVisible(false);
+        if(confirming)for(const auto item:asked())termsOf(item).setVisible(true);
         const bool showing=!confirming&&!view;
         for(auto* b:{&claim,&installer,&kh,&details})b->setVisible(showing&&shows(AddOn::essentials));
-        for(auto* b:{&super,&terms})b->setVisible(showing&&shows(AddOn::supermassive));
-        for(auto* b:{&ott,&xfer})b->setVisible(showing&&shows(AddOn::ott));
-        for(auto* b:{&fami,&famiTerms})b->setVisible(showing&&shows(AddOn::famisynth));
-        for(auto* b:{&folder,&details,&check}) b->setEnabled(idle);
+        for(auto* b:{&super,&superPage})b->setVisible(showing&&shows(AddOn::supermassive));
+        for(auto* b:{&ott,&ottPage})b->setVisible(showing&&shows(AddOn::ott));
+        for(auto* b:{&fami,&famiPage})b->setVisible(showing&&shows(AddOn::famisynth));
+        for(auto* b:{&folder,&details,&check}) b->setEnabled(idle());
         scan.setButtonText(scanning?ko("확인 중지"):ko("다시 확인"));
-        scan.setEnabled(idle||watch.running()||scanning);
-        help.setEnabled(!automatic&&!confirming&&!finishing&&!fetching);
+        scan.setEnabled(idle()||watch.running()||scanning);
+        help.setEnabled(!automatic&&!confirming&&!finishing);
         const bool full=focus.empty(),running=installingVCSL();
-        const bool canInstall=idle&&(full?canStartBundle():!setup::InstallPlan::focused(summary,focus).empty());
+        const bool canInstall=idle()&&(full?canStartBundle():!setup::InstallPlan::focused(summary,hasFami,focus).empty());
         const bool showGroup=shows(AddOn::essentials)&&shows(AddOn::supermassive);
         install.setVisible(showing&&(showGroup||automatic));
         const bool pluginsReady=full?setup::InstallPlan::recommended(summary,hasFami).empty():
-                                       setup::InstallPlan::focused(summary,focus).empty();
+                                       setup::InstallPlan::focused(summary,hasFami,focus).empty();
         const bool complete=pluginsReady&&(!full||!vcslMissing);
         install.setButtonText(watch.running()?ko("설치 확인 중지"):automatic?ko("설치 중…"):
             running&&pluginsReady?ko("VCSL 설치 중…"):!scanning&&complete?ko("추천 항목 설치됨"):
@@ -439,32 +415,35 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
                 download.library=="vcsl"&&download.sampleProblem?ko("다시 시도"):ko("설치"));
             vcsl.setTooltip(libraryDetail());
         }
-        kh.setEnabled(idle&&!summary.missing.isEmpty());
+        kh.setEnabled(idle()&&!summary.missing.isEmpty());
         kh.setButtonText(summary.missing.isEmpty()?ko("연결됨"):ko("설치 도구 열기"));
-        proceed.setEnabled(idle);
-        proceed.setColour(TextButton::buttonColourId,idle&&!canInstall?accent:panel);
-        proceed.setColour(TextButton::textColourOffId,idle&&!canInstall?bg:ink);
+        proceed.setEnabled(idle());
+        proceed.setColour(TextButton::buttonColourId,idle()&&!canInstall?accent:panel);
+        proceed.setColour(TextButton::textColourOffId,idle()&&!canInstall?bg:ink);
         fami.setButtonText(hasFami?ko("연결됨"):ko("설치"));
-        fami.setEnabled(idle&&!hasFami);
-        super.setEnabled(idle && !summary.supermassive);
-        ott.setEnabled(idle && !summary.ott);
+        fami.setEnabled(idle()&&!hasFami);
+        super.setEnabled(idle() && !summary.supermassive);
+        ott.setEnabled(idle() && !summary.ott);
         super.setButtonText(summary.supermassive?ko("연결됨"):ko("설치"));
         ott.setButtonText(summary.ott?ko("연결됨"):ko("설치"));
         repaint();
     }
     bool keyPressed(const KeyPress& k)override{
         if(confirming&&k==KeyPress::escapeKey){showConsent(false);return true;}
-        if(!view&&!confirming&&!automatic&&!fetching&&!finishing&&k.getKeyCode()==KeyPress::F1Key){help.triggerClick();return true;}
+        if(!view&&!confirming&&!automatic&&!finishing&&k.getKeyCode()==KeyPress::F1Key){help.triggerClick();return true;}
         return false;
     }
     void resized() override {
         help.setBounds(getWidth()-272,26,112,30);
         int r=getWidth()-42;
         install.setBounds(getWidth()-268,71,240,38);
-        decline.setBounds(r-288,460,105,38);
-        agree.setBounds(r-172,460,172,38);
-        readLicence.setBounds(r-150,192,132,34);
-        readTerms.setBounds(r-150,314,132,34);
+        int row=consentTop;
+        if(confirming)for(const auto item:asked()){
+            termsOf(item).setBounds(r-120,row+22,120,32);
+            row+=consentStep;
+        }
+        decline.setBounds(r-288,row+12,105,38);
+        agree.setBounds(r-172,row+12,172,38);
         int y=122;
         if(focus.empty()){vcsl.setBounds(r-138,y+19,138,32);y+=78;}
         if(shows(AddOn::essentials)){
@@ -475,17 +454,17 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             y+=98;
         }
         if(shows(AddOn::supermassive)){
-            terms.setBounds(r-234,y+20,88,32);
+            superPage.setBounds(r-250,y+20,104,32);
             super.setBounds(r-138,y+20,138,32);
             y+=80;
         }
         if(shows(AddOn::ott)){
-            xfer.setBounds(r-234,y+18,88,32);
+            ottPage.setBounds(r-250,y+18,104,32);
             ott.setBounds(r-138,y+18,138,32);
             y+=76;
         }
         if(shows(AddOn::famisynth)){
-            famiTerms.setBounds(r-234,y+18,88,32);
+            famiPage.setBounds(r-250,y+18,104,32);
             fami.setBounds(r-138,y+18,138,32);
         }
         folder.setBounds(28, getHeight()-60,116,36);
@@ -506,24 +485,18 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         g.setImageResamplingQuality(Graphics::lowResamplingQuality);g.drawImage(logo,{24,18,48,48});
         label("HWADDORU",84,30,220,18,ink,true);
         if(confirming){
-            label(ko("추천 플러그인 설치"),28,82,w-56,22,ink,true);
-            label(ko("이미 연결한 항목은 건너뜁니다. 설치 파일은 각 제작사에서 직접 받습니다."),28,115,w-56,14,muted);
-            auto section=[&](int y,const String& title,const String& line1,const String& line2){
-                g.setColour(panel);g.fillRoundedRectangle(28.f,(float)y,(float)w-56,110.f,6.f);
-                label(title,50,y+13,w-265,17,ink,true);
-                label(line1,50,y+44,w-246,14,ink);
-                label(line2,50,y+70,w-100,14,muted);
-            };
-            if(plan.essentials)section(160,"Kilohearts Essentials",
-                    ko("공식 Installer에서 약관에 동의하고 본인 계정으로 인증하세요."),
-                    ko("설치 형식을 물으면 VST3를 선택하고 Install을 누르세요."));
-            if(plan.supermassive)section(282,"ValhallaSupermassive",
-                    ko("사용 조건에 동의하면 제작사에서 VST3를 받습니다."),
-                   #if JUCE_WINDOWS
-                    ko("파일 검증 후 innoextract로 화또루 전용 폴더에 설치합니다. 이 폴더를 공유하지 마세요."));
-                   #else
-                    ko("제작사 서명을 확인해 화또루 전용 폴더에 설치합니다. 이 폴더를 공유하지 마세요."));
-                   #endif
+            label(ko("설치할 플러그인"),28,82,w-56,22,ink,true);
+            label(withLibrary?ko("각 제작사의 공식 주소에서 받습니다. VCSL 다운로드도 함께 시작합니다.")
+                             :ko("각 제작사의 공식 주소에서 받습니다."),28,115,w-56,14,muted);
+            int y=consentTop;
+            for(const auto item:asked()){
+                g.setColour(panel);g.fillRoundedRectangle(28.f,(float)y,(float)w-56,76.f,6.f);
+                label(brand(item),50,y+12,w-240,17,ink,true);
+                label(item==AddOn::essentials?ko("공식 설치기를 엽니다. 제작사 계정으로 로그인한 뒤 VST3를 설치하세요."):
+                      item==AddOn::famisynth?ko("제작사의 ZIP을 받아 화또루 전용 폴더에 풉니다."):
+                      ko("공식 설치기를 엽니다. 설치 형식에 VST3를 포함하세요."),50,y+41,w-240,14,muted);
+                y+=consentStep;
+            }
             return;
         }
         if(focus.empty()&&!scanning){
@@ -531,8 +504,6 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             label(ko("설치됨 ")+String(installed)+" / 5",w-150,27,122,14,muted,false,Justification::centredRight);
         }
         label(focus.empty()?ko("추천 설정"):ko("플러그인 설치"),28,78,180,21,ink,true);
-        if(focus.empty()&&!scanning&&(!summary.supermassive||!summary.ott||!hasFami))
-            label(ko("‘모두 설치’ 시 각 제품의 사용 조건에 동의"),155,79,w-440,14,muted,false,Justification::centredRight);
         auto card=[&](int y,int h,String kind,String name,bool done) {
             g.setColour(panel);g.fillRoundedRectangle(28.f,(float)y,(float)(w-56),(float)h,6.f);
             g.setColour(done?accent:line);g.fillRect(28,y+12,3,h-24);
@@ -554,23 +525,23 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         }
         if(shows(AddOn::supermassive)){
             card(y,72,ko("효과"),"ValhallaSupermassive",summary.supermassive);
-            label(ko("Reverb · Delay"),106,y+38,w-406,14,muted);
+            label(ko("Reverb · Delay"),106,y+38,w-422,14,muted);
             y+=80;
         }
         if(shows(AddOn::ott)){
             card(y,68,ko("효과"),"Xfer OTT",summary.ott);
-            label("Multiband Compressor",106,y+35,w-406,14,muted);
+            label("Multiband Compressor",106,y+35,w-422,14,muted);
             y+=76;
         }
         if(shows(AddOn::famisynth)){
             card(y,68,ko("악기"),"FAMISYNTH-II",hasFami);
            #if JUCE_MAC
-            label(ko("8-bit Synthesizer  ·  Rosetta 필요"),106,y+35,w-406,14,muted);
+            label(ko("8-bit Synthesizer  ·  Rosetta 필요"),106,y+35,w-422,14,muted);
            #else
-            label("8-bit Synthesizer",106,y+35,w-406,14,muted);
+            label("8-bit Synthesizer",106,y+35,w-422,14,muted);
            #endif
         }
-        g.setFont(galmuri(14));g.setColour(scanning||fetching?accent:errors.isEmpty()?ink:warning);
+        g.setFont(galmuri(14));g.setColour(scanning?accent:errors.isEmpty()?ink:warning);
         g.drawFittedText(message,28,getHeight()-136,w-56,50,Justification::centredLeft,2);
         g.setColour(line);g.drawHorizontalLine(getHeight()-82,28.f,(float)w-28.f);
         if(!scanning){
@@ -583,7 +554,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     }
     TextButton vcsl;
     update::State download;
-    bool observing=false,vcslMissing=true,savedSuper=false,savedOtt=false,savedFami=false;
+    bool observing=false,vcslMissing=true,withLibrary=false,savedSuper=false,savedOtt=false,savedFami=false;
     int savedEffects=0;
     std::function<void()> requestLibrary=[this]{
         if(!update::service().fetchSamples("vcsl"))message=ko("VCSL 시작 실패 · 다시 시도하세요.");
@@ -600,7 +571,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         return (item==AddOn::essentials?khJob:extraJob).poll();
     };
     TextButton install,agree{ko("동의하고 설치")},decline{ko("취소")};
-    TextButton readTerms{ko("사용 조건")},readLicence{ko("사용 약관")};
+    TextButton readLicence{ko("사용 약관")},readSuper{ko("사용 조건")},readOtt{ko("사용 조건")},readFami{ko("사용 조건")};
     setup::AddOnTask khJob,extraJob;
     setup::InstallWatch watch;
     bool hasFami=false,confirming=false,automatic=false,finishing=false;
@@ -616,13 +587,14 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     setup::Summary summary;
     std::vector<File> locations,queue;
     size_t next=0;
-    bool scanning=false,fetching=false;
+    bool scanning=false;
     String message;
     std::function<void(bool)> ready;
     const setup::Selection focus;
+    const setup::Selection everything{AddOn::essentials,AddOn::supermassive,AddOn::ott,AddOn::famisynth};
     std::unique_ptr<FileChooser> chooser;
     TextButton kh,claim{ko("Essentials 받기")},installer{ko("공식 사이트")},details{ko("목록")};
-    TextButton super,ott,terms{ko("사용 조건")},xfer{ko("사용 조건")},famiTerms{ko("사용 조건")},folder{ko("폴더 선택")},scan{ko("다시 확인")},proceed;
+    TextButton super,ott,superPage{ko("공식 페이지")},ottPage{ko("공식 페이지")},famiPage{ko("공식 페이지")},folder{ko("폴더 선택")},scan{ko("다시 확인")},proceed;
 };
 }
 bool verifySetupPanel(){
@@ -635,10 +607,10 @@ bool verifySetupPanel(){
     if(all.install.getButtonText()!=ko("모두 설치")||!all.proceed.isEnabled()||!all.install.isEnabled()||!all.kh.isEnabled()||
        !all.super.isEnabled()||!all.ott.isEnabled()||!all.fami.isEnabled())return false;
     all.kh.onClick();
-    if(!all.confirming||!all.plan.essentials||all.plan.supermassive||!all.readLicence.isVisible()||
-       all.readTerms.isVisible()||all.proceed.isVisible())return false;
+    if(!all.confirming||all.asked()!=std::vector<AddOn>{AddOn::essentials}||!all.readLicence.isVisible()||
+       all.readSuper.isVisible()||all.proceed.isVisible())return false;
     all.decline.onClick();
-    if(!all.proceed.isVisible()||!all.proceed.isEnabled()||all.automatic||all.fetching)return false;
+    if(!all.proceed.isVisible()||!all.proceed.isEnabled()||all.automatic)return false;
     int libraries=0;
     all.requestLibrary=[&]{++libraries;};
     std::vector<AddOn> started;
@@ -662,12 +634,23 @@ bool verifySetupPanel(){
         if(!(present&8))expected.push_back(AddOn::ott);
         if(!(present&16))expected.push_back(AddOn::famisynth);
         all.reflect();libraries=0;started.clear();
-        if(!all.vcsl.isVisible()||!all.famiTerms.isVisible()||all.install.isEnabled()!=(present!=31))return false;
+        if(!all.vcsl.isVisible()||!all.famiPage.isVisible()||all.install.isEnabled()!=(present!=31))return false;
         all.install.onClick();
+        if(!expected.empty()){
+            // Consent comes first, with the terms of every product in reach.
+            if(!all.confirming||all.automatic||libraries||!started.empty()||all.asked()!=expected)return false;
+            for(const auto item:expected)
+                if(!all.termsOf(item).isVisible()||all.termsOf(item).getBottom()>all.agree.getY())return false;
+            if(all.agree.getBottom()>all.getHeight())return false;
+            all.decline.onClick();
+            if(all.confirming||all.automatic||libraries||!started.empty())return false;
+            all.install.onClick();all.agree.onClick();
+        }
         if(all.confirming||libraries!=!(present&1)||all.automatic!=!expected.empty())return false;
         if(all.automatic){
             all.install.onClick(); // extra clicks cannot start duplicate installs
             if(!drain()||!all.errors.isEmpty())return false;
+            if(all.awaited().size()!=!(present&2)+!(present&4)+!(present&8))return false;
         }
         if(started!=expected||libraries!=!(present&1))return false;
         if(present==23){
@@ -679,9 +662,9 @@ bool verifySetupPanel(){
     all.summary=setup::status(all.plugins);all.hasFami=false;started.clear();
     all.startTask=[&](AddOn item){started.push_back(item);return item!=AddOn::supermassive;};
     all.pollTask=[](AddOn item){return item==AddOn::ott?2:0;};
-    all.install.onClick();
+    all.install.onClick();all.agree.onClick();
     if(!drain()||started!=std::vector<AddOn>{AddOn::essentials,AddOn::supermassive,AddOn::ott,AddOn::famisynth}||
-       all.errors.size()!=2||libraries)return false;
+       all.errors.size()!=2||all.awaited()!=StringArray{"Kilohearts Essentials"}||libraries)return false;
     all.checkInstalled();
     if(all.errors.size()!=3||!all.errors[2].contains("FAMISYNTH-II"))return false;
     all.hasFami=true;all.checkInstalled();
@@ -694,9 +677,9 @@ bool verifySetupPanel(){
     all.download.library="vcsl";all.download.done=12;all.download.total=48;
     all.reflect();all.install.onClick();
     if(libraries||all.install.isEnabled()||!all.vcsl.isEnabled()||!all.libraryDetail().contains("25%"))return false;
-    all.fetching=true;all.reflect();all.help.onClick();
+    all.automatic=true;all.reflect();all.help.onClick();
     if(all.view||all.help.isEnabled())return false;
-    all.fetching=false;all.download={};all.summary.ott=true;all.hasFami=true;
+    all.automatic=false;all.download={};all.summary.ott=true;all.hasFami=true;
     all.reflect();
     if(!all.proceed.isEnabled()||!all.install.isEnabled()||all.ott.isEnabled()||all.fami.isEnabled())return false;
     SetupPanel selected({},{AddOn::essentials,AddOn::supermassive});
@@ -705,7 +688,7 @@ bool verifySetupPanel(){
     selected.requestLibrary=[&]{++libraries;};
     selected.install.onClick();
     if(!selected.confirming||!selected.plan.essentials||!selected.plan.supermassive||selected.plan.ott||selected.plan.famisynth||
-       !selected.readTerms.isVisible()||!selected.readLicence.isVisible()||libraries)return false;
+       !selected.readSuper.isVisible()||!selected.readLicence.isVisible()||libraries)return false;
     selected.decline.onClick();
     if(selected.confirming||selected.automatic||selected.vcsl.isVisible())return false;
     SetupPanel focused({},{AddOn::ott});

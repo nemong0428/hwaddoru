@@ -83,7 +83,7 @@ def embed_notices(folder, resources):
 
 def refuse_vendor_files(folder):
     """FAMISYNTH-II, the effects and Microsoft's runtime come from their makers, never from us."""
-    allowed = {'Kilohearts-mac.sh', 'FAMISYNTH-II-mac.sh', 'PrivatePlugins-mac.sh'}
+    allowed = {'Kilohearts-mac.sh', 'FAMISYNTH-II-mac.sh'}
     words = ('famisynth', 'privateplugins', 'vc_redist', 'supermassive', 'ott.vst3', 'kilohearts', '.aupreset', '.vstpreset', '.component', '.sem')
     for path in folder.rglob('*'):
         name = path.relative_to(folder).as_posix().lower()

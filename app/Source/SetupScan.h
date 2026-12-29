@@ -11,7 +11,7 @@ enum class AddOn { essentials, supermassive, ott, famisynth };
 using Selection = std::set<AddOn>;
 std::optional<AddOn> suggestion(const juce::PluginDescription&);
 bool famisynthInstalled();
-juce::File privateFolder();
+juce::File privateFolder(); // effects that earlier versions installed
 juce::File bundledFolder();
 juce::File manifest();
 

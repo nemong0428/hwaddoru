@@ -637,7 +637,7 @@ Piano Roll에서 Home을 누르거나 위쪽 눈금의 맨 처음을 클릭한 �
 
 ■ 악보 출처와 실습용 변경
 W. A. Mozart, 〈Ah, vous dirai-je, Maman〉 주제에 의한 12개의 변주곡 K.265. Breitkopf & Härtel의 1878년판 Mozarts Werke, Serie XXI, No. 6 첫 페이지 TEMA에서 가져왔습니다. 공개 도메인 악보의 첫 여덟 마디를 바탕으로 오른손 선율을 쉽게 정리했습니다. 반복 기호와 왼손은 생략하고 장식과 리듬을 단순화했습니다. 96 BPM은 연습용 설정입니다. 외부 녹음은 사용하지 않았습니다.
-https://vmirror.imslp.org/files/imglnks/usimg/b/b3/IMSLP56885-PMLP55775-Mozart_Werke_Breitkopf_Serie_21_KV265.pdf#page=1
+https://imslp.org/wiki/12_Variations_on_%27Ah,_vous_dirai-je_maman%27,_K.265/300e_(Mozart,_Wolfgang_Amadeus)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 사용 가이드  ·  따라 하기  01
@@ -1041,16 +1041,18 @@ F8로 Browser를 열고 음색을 한 번 클릭한 뒤 ‘미리 듣기’를 �
 효과 · Kilohearts Essentials에는 효과 34개가 있습니다. ValhallaSupermassive는 잔향과 메아리를 만들고, Xfer OTT는 주파수 대역별로 소리의 강약을 조절합니다.
 악기 · FAMISYNTH-II는 옛 게임기 소리를 내는 신시사이저입니다. macOS에서 사용하려면 Rosetta가 필요합니다.
 
-ValhallaSupermassive, Xfer OTT, FAMISYNTH-II를 새로 받기 전에 각 항목의 ‘사용 조건’을 확인하세요. ‘모두 설치’를 누르면 세 제품 중 새로 받는 항목의 사용 조건에 동의하게 됩니다.
+설치를 누르면 받을 제품과 각 제작사의 사용 조건 링크가 나옵니다. 확인한 뒤 ‘동의하고 설치’를 누르세요. 파일은 각 제작사의 공식 주소에서 바로 받습니다.
+
+ValhallaSupermassive와 Xfer OTT는 제작사의 공식 설치기가 열립니다. 설치 형식에 VST3를 포함해 설치를 마치면 자동으로 연결됩니다. FAMISYNTH-II는 받은 파일을 화또루가 전용 폴더에 풉니다.
 
 Kilohearts Installer가 열리면 제작사 계정으로 로그인하세요. 무료 라이선스가 필요하면 ‘Essentials 받기’를 누르세요. 형식을 묻는 경우 VST3를 고르고 Install을 누릅니다.
 
 ■ 플러그인 개별 설치와 연결 확인
-‘창 → 추천 설정…’에서 ValhallaSupermassive, Xfer OTT, FAMISYNTH-II 중 원하는 항목의 ‘사용 조건’을 확인하세요. 해당 줄의 ‘설치’를 누른 뒤 조건에 동의하면 ‘동의하고 받기’를 누르세요. Kilohearts Essentials는 ‘설치 도구 열기’로 시작합니다.
+‘창 → 추천 설정…’에서 원하는 항목의 ‘설치’를 누르세요. Kilohearts Essentials는 ‘설치 도구 열기’로 시작합니다. 자동으로 받지 못했다면 ‘공식 페이지’에서 직접 받아 설치하세요.
 
 확인이 끝나면 ‘적용하고 닫기’를 누르세요. 일부만 연결해도 저장됩니다. OTT는 Mixer의 Insert에서, FAMISYNTH-II는 악기 목록에서 고르세요.
 
-‘설치 확인 중지’는 자동 검색을 멈춥니다. 이미 열린 Kilohearts Installer는 별도로 종료하세요. 직접 설치했다면 ‘다시 확인’을 누르세요. 설치 위치가 다르면 ‘폴더 선택’으로 VST3 폴더를 지정하세요.
+‘설치 확인 중지’는 자동 검색을 멈춥니다. 이미 열린 설치기는 별도로 종료하세요. 직접 설치했다면 ‘다시 확인’을 누르세요. 설치 위치가 다르면 ‘폴더 선택’으로 VST3 폴더를 지정하세요.
 
 ■ 소리 라이브러리 개별 설치
 다른 피아노가 필요하면 Salamander Grand Piano, 오케스트라 주법을 더하려면 VSCO 2 CE를 ‘창 → 소리 라이브러리…’에서 따로 설치하세요. 여기서 VCSL만 설치할 수도 있습니다. 다운로드 용량과 설치 후 차지할 공간을 확인한 뒤 원하는 줄에서 ‘설치’를 누르세요.
@@ -1058,9 +1060,9 @@ Kilohearts Installer가 열리면 제작사 계정으로 로그인하세요. 무
 기존 샘플이 있다면 ‘폴더 연결’로 위치를 지정하세요. 설치한 음색이 빠졌거나 열리지 않으면 ‘검사·복구’를 누르세요.
 
 ■ 내 플러그인 보관 위치
-Mac에서는 Finder에서 Shift+Cmd+G를 누르고 ~/Library/Hwaddoru를 입력하세요. Supermassive와 OTT는 PrivatePlugins에, FAMISYNTH-II는 같은 위치의 FAMISYNTH-II 폴더에 있습니다. Windows에서는 Hwaddoru.exe 옆의 PrivatePlugins와 Instruments/FAMISYNTH-II에 저장됩니다.
+설치기로 설치한 VST3는 Mac의 ‘라이브러리/Audio/Plug-Ins/VST3’와 Windows의 C:\Program Files\Common Files\VST3에 있습니다. FAMISYNTH-II는 Mac의 ~/Library/Hwaddoru/FAMISYNTH-II, Windows의 Hwaddoru.exe 옆 Instruments/FAMISYNTH-II에 저장됩니다.
 
-프로젝트를 공유할 때는 이 플러그인 폴더를 제외하세요. 공유받은 사람은 곡에 쓰인 플러그인만 제작사에서 직접 받으면 됩니다.
+프로젝트를 공유할 때 플러그인 파일은 함께 보내지 마세요. 공유받은 사람은 곡에 쓰인 플러그인만 제작사에서 직접 받으면 됩니다.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 사용 가이드  ·  기능별 참고서  02
@@ -3063,6 +3065,8 @@ Hwaddoru 1.0.0
 Salamander Grand Piano V3 · Alexander Holm · CC BY 3.0
 Retuned · Markus Fiedler
 VCSL · VSCO 2 Community Edition · Versilian Studios · CC0
+Monginst의 Hikari Grand · Salamander Grand Piano(CC BY 3.0)와 VCSL(CC0)을 편집
+TimGM6mb · Tim Brechbill, David Bolton · GPLv2
 
 ■ 악기와 기반 소프트웨어
 Monginst · nemong
@@ -3071,6 +3075,9 @@ FAMISYNTH-II · mu-station
 Vial 1.0.6 · GPLv3
 JUCE · Raw Material Software · AGPLv3
 Galmuri · SIL Open Font License 1.1
+
+VST® is a registered trademark of Steinberg Media Technologies GmbH.
+ASIO® is a registered trademark of Steinberg Media Technologies GmbH.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 악기와 믹싱  ·  음색 실습  01
@@ -3210,7 +3217,7 @@ FAMISYNTH-II
 같은 파형에서 Bit Rate와 Wave Shape를 따로 바꿔 보세요. 첫 번째는 소리의 거친 정도를, 두 번째는 파형의 모양을 비교하는 실험입니다. FAMISYNTH-II는 ‘창 → 추천 설정…’에서 설치합니다.
 
 ■ 1. 전용 트랙 만들기
-아직 설치하지 않았다면 ‘창 → 추천 설정…’에서 FAMISYNTH-II의 ‘사용 조건’을 확인한 뒤 ‘설치’를 누르세요. Mac에서는 Intel용 AU를 실행하기 위해 Rosetta가 필요합니다.
+아직 설치하지 않았다면 ‘창 → 추천 설정…’에서 FAMISYNTH-II의 ‘설치’를 누르고 사용 조건을 확인한 뒤 ‘동의하고 설치’를 누르세요. Mac에서는 Intel용 AU를 실행하기 위해 Rosetta가 필요합니다.
 
 ‘연결됨’이 보이면 ‘적용하고 닫기’를 누르세요. F8 → Synths에서 FAMISYNTH-II를 고르고 ‘+ 새 트랙’을 누른 뒤 F4로 악기 창을 엽니다. FAMISYNTH-II는 추가 Layer로 사용할 수 없습니다. 다른 악기와 겹치려면 같은 음표를 두 트랙에 복사하세요.
 

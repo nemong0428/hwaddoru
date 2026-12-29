@@ -9,11 +9,11 @@
       },
       {
         "heading": "모두 설치",
-        "body": "시작 화면의 ‘추천 설정’ 또는 작업 화면의 ‘창 → 추천 설정…’을 여세요. ‘모두 설치’를 누르면 목록에 있는 다섯 항목 중 아직 설치하지 않은 항목만 받습니다. 다섯 항목은 하나씩 설치할 수도 있습니다.\n\n음원 · VCSL은 건반과 타악기 등 183개 음색을 추가합니다. 다운로드 용량은 약 4.04 GB, 설치 후 크기는 약 6.12 GB입니다.\n효과 · Kilohearts Essentials에는 효과 34개가 있습니다. ValhallaSupermassive는 잔향과 메아리를 만들고, Xfer OTT는 주파수 대역별로 소리의 강약을 조절합니다.\n악기 · FAMISYNTH-II는 옛 게임기 소리를 내는 신시사이저입니다. macOS에서 사용하려면 Rosetta가 필요합니다.\n\nValhallaSupermassive, Xfer OTT, FAMISYNTH-II를 새로 받기 전에 각 항목의 ‘사용 조건’을 확인하세요. ‘모두 설치’를 누르면 세 제품 중 새로 받는 항목의 사용 조건에 동의하게 됩니다.\n\nKilohearts Installer가 열리면 제작사 계정으로 로그인하세요. 무료 라이선스가 필요하면 ‘Essentials 받기’를 누르세요. 형식을 묻는 경우 VST3를 고르고 Install을 누릅니다."
+        "body": "시작 화면의 ‘추천 설정’ 또는 작업 화면의 ‘창 → 추천 설정…’을 여세요. ‘모두 설치’를 누르면 목록에 있는 다섯 항목 중 아직 설치하지 않은 항목만 받습니다. 다섯 항목은 하나씩 설치할 수도 있습니다.\n\n음원 · VCSL은 건반과 타악기 등 183개 음색을 추가합니다. 다운로드 용량은 약 4.04 GB, 설치 후 크기는 약 6.12 GB입니다.\n효과 · Kilohearts Essentials에는 효과 34개가 있습니다. ValhallaSupermassive는 잔향과 메아리를 만들고, Xfer OTT는 주파수 대역별로 소리의 강약을 조절합니다.\n악기 · FAMISYNTH-II는 옛 게임기 소리를 내는 신시사이저입니다. macOS에서 사용하려면 Rosetta가 필요합니다.\n\n설치를 누르면 받을 제품과 각 제작사의 사용 조건 링크가 나옵니다. 확인한 뒤 ‘동의하고 설치’를 누르세요. 파일은 각 제작사의 공식 주소에서 바로 받습니다.\n\nValhallaSupermassive와 Xfer OTT는 제작사의 공식 설치기가 열립니다. 설치 형식에 VST3를 포함해 설치를 마치면 자동으로 연결됩니다. FAMISYNTH-II는 받은 파일을 화또루가 전용 폴더에 풉니다.\n\nKilohearts Installer가 열리면 제작사 계정으로 로그인하세요. 무료 라이선스가 필요하면 ‘Essentials 받기’를 누르세요. 형식을 묻는 경우 VST3를 고르고 Install을 누릅니다."
       },
       {
         "heading": "플러그인 개별 설치와 연결 확인",
-        "body": "‘창 → 추천 설정…’에서 ValhallaSupermassive, Xfer OTT, FAMISYNTH-II 중 원하는 항목의 ‘사용 조건’을 확인하세요. 해당 줄의 ‘설치’를 누른 뒤 조건에 동의하면 ‘동의하고 받기’를 누르세요. Kilohearts Essentials는 ‘설치 도구 열기’로 시작합니다.\n\n확인이 끝나면 ‘적용하고 닫기’를 누르세요. 일부만 연결해도 저장됩니다. OTT는 Mixer의 Insert에서, FAMISYNTH-II는 악기 목록에서 고르세요.\n\n‘설치 확인 중지’는 자동 검색을 멈춥니다. 이미 열린 Kilohearts Installer는 별도로 종료하세요. 직접 설치했다면 ‘다시 확인’을 누르세요. 설치 위치가 다르면 ‘폴더 선택’으로 VST3 폴더를 지정하세요."
+        "body": "‘창 → 추천 설정…’에서 원하는 항목의 ‘설치’를 누르세요. Kilohearts Essentials는 ‘설치 도구 열기’로 시작합니다. 자동으로 받지 못했다면 ‘공식 페이지’에서 직접 받아 설치하세요.\n\n확인이 끝나면 ‘적용하고 닫기’를 누르세요. 일부만 연결해도 저장됩니다. OTT는 Mixer의 Insert에서, FAMISYNTH-II는 악기 목록에서 고르세요.\n\n‘설치 확인 중지’는 자동 검색을 멈춥니다. 이미 열린 설치기는 별도로 종료하세요. 직접 설치했다면 ‘다시 확인’을 누르세요. 설치 위치가 다르면 ‘폴더 선택’으로 VST3 폴더를 지정하세요."
       },
       {
         "heading": "소리 라이브러리 개별 설치",
@@ -21,7 +21,7 @@
       },
       {
         "heading": "내 플러그인 보관 위치",
-        "body": "Mac에서는 Finder에서 Shift+Cmd+G를 누르고 ~/Library/Hwaddoru를 입력하세요. Supermassive와 OTT는 PrivatePlugins에, FAMISYNTH-II는 같은 위치의 FAMISYNTH-II 폴더에 있습니다. Windows에서는 Hwaddoru.exe 옆의 PrivatePlugins와 Instruments/FAMISYNTH-II에 저장됩니다.\n\n프로젝트를 공유할 때는 이 플러그인 폴더를 제외하세요. 공유받은 사람은 곡에 쓰인 플러그인만 제작사에서 직접 받으면 됩니다."
+        "body": "설치기로 설치한 VST3는 Mac의 ‘라이브러리/Audio/Plug-Ins/VST3’와 Windows의 C:\\Program Files\\Common Files\\VST3에 있습니다. FAMISYNTH-II는 Mac의 ~/Library/Hwaddoru/FAMISYNTH-II, Windows의 Hwaddoru.exe 옆 Instruments/FAMISYNTH-II에 저장됩니다.\n\n프로젝트를 공유할 때 플러그인 파일은 함께 보내지 마세요. 공유받은 사람은 곡에 쓰인 플러그인만 제작사에서 직접 받으면 됩니다."
       }
     ]
   },
@@ -2133,11 +2133,11 @@
       },
       {
         "heading": "샘플 악기",
-        "body": "Salamander Grand Piano V3 · Alexander Holm · CC BY 3.0\nRetuned · Markus Fiedler\nVCSL · VSCO 2 Community Edition · Versilian Studios · CC0"
+        "body": "Salamander Grand Piano V3 · Alexander Holm · CC BY 3.0\nRetuned · Markus Fiedler\nVCSL · VSCO 2 Community Edition · Versilian Studios · CC0\nMonginst의 Hikari Grand · Salamander Grand Piano(CC BY 3.0)와 VCSL(CC0)을 편집\nTimGM6mb · Tim Brechbill, David Bolton · GPLv2"
       },
       {
         "heading": "악기와 기반 소프트웨어",
-        "body": "Monginst · nemong\nSANA 8BIT · Masaki Mori · GPLv3\nFAMISYNTH-II · mu-station\nVial 1.0.6 · GPLv3\nJUCE · Raw Material Software · AGPLv3\nGalmuri · SIL Open Font License 1.1"
+        "body": "Monginst · nemong\nSANA 8BIT · Masaki Mori · GPLv3\nFAMISYNTH-II · mu-station\nVial 1.0.6 · GPLv3\nJUCE · Raw Material Software · AGPLv3\nGalmuri · SIL Open Font License 1.1\n\nVST® is a registered trademark of Steinberg Media Technologies GmbH.\nASIO® is a registered trademark of Steinberg Media Technologies GmbH."
       }
     ]
   }

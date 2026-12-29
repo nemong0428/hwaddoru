@@ -438,5 +438,10 @@
     "file": "DrumSampler.png",
     "caption": "음량, 팬, 음정과 재생 구간을 패드마다 따로 정합니다.",
     "after": 1
+  },
+  "reference-67": {
+    "file": "VST-Compatible.png",
+    "caption": "VST is a registered trademark of Steinberg Media Technologies GmbH.",
+    "after": 3
   }
 }

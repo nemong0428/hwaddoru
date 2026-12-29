@@ -1,18 +1,19 @@
-"""Fetch official FAMISYNTH-II assets for a local personal build."""
-import argparse,hashlib,io,urllib.request,zipfile
+"""Unpack an official FAMISYNTH-II ZIP for a local personal build.
+
+Download it yourself from https://mu-station.chillout.jp/plugins/FAMISYNTH-II/index.html"""
+import argparse,hashlib,io,zipfile
 from pathlib import Path
 parser=argparse.ArgumentParser()
-parser.add_argument('--archive',type=Path,help='Existing official FAMISYNTH-II archive')
+parser.add_argument('archive',type=Path,help='official FAMISYNTH-II archive')
 parser.add_argument('--platform',choices=['mac','windows'],default='mac')
 args=parser.parse_args()
 name,expected={
  'mac':('FAMISYNTH-II_MacAU.zip','c97ebe7775d7c38372301c5c918c8e0ab642f918856c6f192b5f359c37be2341'),
  'windows':('FAMISYNTH-II_Win64bitVST3.zip','33c4190877707a4dc54ae749fe4b5ef61ea95a6adee8e502df507bf4ad888b66')
 }[args.platform]
-url='https://mu-station.chillout.jp/plugins/FAMISYNTH-II/'+name
-data=args.archive.read_bytes() if args.archive else urllib.request.urlopen(url,timeout=30).read()
+data=args.archive.read_bytes()
 if hashlib.sha256(data).hexdigest()!=expected:
-    raise SystemExit('Vendor archive differs from the verified 3.0.4 archive; review the new version before use.')
+    raise SystemExit(f'This is not the verified {name}: the archive differs from the verified 3.0.4 archive; review the new version before use.')
 base=Path(__file__).resolve().parents[2]/'work/deps/FAMISYNTH-II'/args.platform
 with zipfile.ZipFile(io.BytesIO(data)) as archive:
     for name in archive.namelist():

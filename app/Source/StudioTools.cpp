@@ -270,7 +270,9 @@ void Studio::showCredits(){
         .withTitle("Hwaddoru " JUCE_APPLICATION_VERSION_STRING)
         .withMessage(ko("Hwaddoru, Copyright (C) 2026 nemong\nhttps://github.com/nemong0428/hwaddoru\n\n"
                         "GNU AGPL v3 및 추가 조항에 따라 수정하고 재배포할 수 있습니다. 품질과 특정 목적에 대한 적합성을 보증하지 않습니다.\n\n"
-                        "악기, 샘플, 글꼴은 각 저작자의 라이선스를 따릅니다."))
+                        "악기, 샘플, 글꼴은 각 저작자의 라이선스를 따릅니다.\n\n"
+                        "VST® is a registered trademark of Steinberg Media Technologies GmbH.\n"
+                        "ASIO® is a registered trademark of Steinberg Media Technologies GmbH."))
         .withButton(ko("라이선스 보기")).withButton(ko("소스 코드")).withButton(ko("닫기"))
         .withAssociatedComponent(this),[folder](int result){
             if(result==2)URL("https://github.com/nemong0428/hwaddoru/releases").launchInDefaultBrowser();

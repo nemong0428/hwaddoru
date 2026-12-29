@@ -28,10 +28,11 @@ Windows 보안 안내
 • Xfer OTT · 멀티밴드 컴프레서
 • FAMISYNTH-II · 옛 게임기 소리를 내는 신시사이저
 
-ValhallaSupermassive, Xfer OTT, FAMISYNTH-II를 새로 받을 때는 각 항목의 ‘사용 조건’을 먼저 확인하세요. ‘모두 설치’를 누르면 세 제품 중 새로 받는 항목의 사용 조건에 동의하게 됩니다. 개별 설치는 해당 항목의 ‘설치’를 누르세요.
+설치를 누르면 받을 제품과 각 제작사의 사용 조건 링크가 나옵니다. 확인한 뒤 ‘동의하고 설치’를 누르세요.
+ValhallaSupermassive와 Xfer OTT는 제작사의 공식 설치기가 열립니다. 설치 형식에 VST3를 포함해 설치를 마치면 자동으로 연결됩니다.
 Kilohearts Installer에서 제작사 계정으로 로그인해 Windows x64 VST3 설치를 마치세요. 무료 라이선스가 필요하면 ‘Essentials 받기’를 누르세요.
-직접 설치했다면 ‘다시 확인’을 누르세요. 다른 위치에 설치한 경우 ‘폴더 선택’으로 신뢰하는 VST3 폴더를 지정하세요.
-전용 폴더에 받은 플러그인은 다른 사람에게 보내지 마세요.
+자동으로 받지 못한 제품은 ‘공식 페이지’에서 받아 설치하세요. 직접 설치했다면 ‘다시 확인’을 누르세요. 다른 위치에 설치한 경우 ‘폴더 선택’으로 신뢰하는 VST3 폴더를 지정하세요.
+설치한 플러그인 파일은 다른 사람에게 보내지 마세요.
 
 FAMISYNTH-II를 직접 설치할 때는 제작사 ZIP의 ‘into VST3 folder’ 안에 있는 FAMISYNTH-II 폴더를 Instruments에 복사하세요. .vstpreset 파일은 Instruments/FAMISYNTH-II/Presets에 넣고 화또루를 다시 여세요.
 
@@ -61,3 +62,6 @@ MSVCP140이나 VCRUNTIME140 오류가 나면 Microsoft에서 Visual C++ x64 재�
 프로젝트를 저장한 뒤 ‘프로젝트 → 프로젝트 이동 점검 · 파일 수집…’에서 ‘파일 수집’을 선택하세요. 새로 만들어진 폴더 전체를 옮기세요. 사용한 소리 라이브러리와 개인 플러그인은 새 컴퓨터에도 준비해야 합니다.
 
 라이선스는 LICENSE.txt, ADDITIONAL-TERMS.txt, THIRD_PARTY_NOTICES.txt와 Licenses 폴더에 있습니다.
+
+VST® is a registered trademark of Steinberg Media Technologies GmbH.
+ASIO® is a registered trademark of Steinberg Media Technologies GmbH.

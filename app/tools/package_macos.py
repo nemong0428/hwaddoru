@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='hwaddoru-release-') as tmp:
             raise ValueError('App identity or version does not match this release')
         if (app/'Contents/Helpers/lame').read_bytes() != (root/'app/Assets/Encoders/macos/lame').read_bytes():
             raise ValueError('LAME executable does not match build inputs')
-        permitted={'GM','RecentFilesMenuTemplate.nib','AppIcon.icns','PrivatePlugins-mac.sh','FAMISYNTH-II-mac.sh','Kilohearts-mac.sh'}
+        permitted={'GM','RecentFilesMenuTemplate.nib','AppIcon.icns','Installers-mac.sh','FAMISYNTH-II-mac.sh','Kilohearts-mac.sh'}
         if any(p.name not in permitted for p in resources.iterdir()):
             raise ValueError('Unexpected resource in the compiled app. Use a clean release build.')
         if {p.name for p in (resources/'GM').iterdir()}!={'TimGM6mb.sf2','COPYRIGHT','GPL-2.0.txt'}:
@@ -81,8 +81,8 @@ with tempfile.TemporaryDirectory(prefix='hwaddoru-release-') as tmp:
     stage_vial_source(args.vial_build, folder)
     stage_notices(folder, args.deps)
     embed_notices(folder, resources)
-    for script in ('PrivatePlugins-mac.sh','FAMISYNTH-II-mac.sh','Kilohearts-mac.sh'):
-        copy(root/'app/tools'/script,app/'Contents/Resources'/script)
+    for script in ('Installers-mac.sh','FAMISYNTH-II-mac.sh','Kilohearts-mac.sh'):
+        copy(root/'app/tools'/script,resources/script)
     if args.private:
         validate_samples()
         (app/'Contents/Resources/SharedSamples.local').write_text('workspace\n', encoding='ascii')

@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/nemong0428/hwaddoru/releases/latest"><img src="https://img.shields.io/github/v/release/nemong0428/hwaddoru?style=flat&color=4b80ca" alt="최신 릴리즈"></a>
-  <img src="https://img.shields.io/badge/macOS-12%2B-68c2d3?style=flat&logo=apple&logoColor=white" alt="macOS 12 이상">
+  <img src="https://img.shields.io/badge/macOS-12%2B-68c2d3?style=flat" alt="macOS 12 이상">
   <img src="https://img.shields.io/badge/Windows-x64-68c2d3?style=flat" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-a2dcc7?style=flat" alt="AGPL-3.0 라이선스"></a>
 </p>
@@ -40,7 +40,7 @@
 | **오디오 편집** | Warp, Slice, Time Stretch, Formant, 스펙트럼 편집과 노이즈 감소 |
 | **Mixer** | Bus 최대 16개, Send, Sidechain, 트랙별 Insert 8개, 믹스 A/B와 레퍼런스 비교 |
 | **Automation** | Touch, Latch, Trim 기록과 MIDI Learn |
-| **플러그인** | VST3 악기와 이펙트를 독립 프로세스에서 실행 |
+| **플러그인** | VST® 3 악기와 이펙트를 독립 프로세스에서 실행 |
 | **내보내기** | WAV, FLAC, MP3와 트랙별·Bus별 스템 |
 
 <table>
@@ -111,7 +111,7 @@
 - **Xfer OTT**는 주파수 대역별로 소리의 강약을 조절하는 컴프레서입니다.
 - **FAMISYNTH-II**는 옛 게임기 소리를 내는 신시사이저입니다. macOS에서 사용하려면 Rosetta가 필요합니다.
 
-ValhallaSupermassive, Xfer OTT, FAMISYNTH-II를 새로 받기 전에 각 항목의 `사용 조건`을 확인하세요. 일괄 설치 버튼을 누르면 세 제품 중 새로 받는 항목의 사용 조건에 동의하게 됩니다.
+설치 파일은 각 제작사의 공식 주소에서 바로 받습니다. 받기 전에 제작사별 사용 조건 링크를 보여 주며, 동의하면 공식 설치기가 열립니다. FAMISYNTH-II는 설치기가 없어 전용 폴더에 바로 풉니다.
 
 Kilohearts Installer가 열리면 제작사 계정으로 로그인해 VST3 설치를 마치세요.
 
@@ -155,6 +155,10 @@ cmake --build build/mac --target Hwaddoru --parallel 4
 화또루의 소스 코드는 [GNU AGPL v3](LICENSE)와 [추가 조건](ADDITIONAL-TERMS.txt)에 따라 배포합니다. 수정하거나 다시 배포할 때는 원작자와 이 저장소 주소를 남기고, 수정판임을 표시해 주세요.
 
 악기, 샘플, 글꼴에는 각각의 라이선스가 적용됩니다. 전체 목록은 [서드파티 고지](app/THIRD_PARTY_NOTICES.txt)에 있습니다.
+
+<img src="docs/readme/vst-compatible.png" width="110" alt="VST Compatible">
+
+VST is a registered trademark of Steinberg Media Technologies GmbH. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
 
 ## 고마운 프로젝트
 

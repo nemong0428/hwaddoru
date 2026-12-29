@@ -111,8 +111,9 @@ VCSL을 자동으로 받지 않습니다.
 시작 화면의 ‘추천 설정’ 또는 ‘창 → 추천 설정…’에서 ‘모두 설치’를
 누르면 VCSL 183개 음색, Kilohearts Essentials 34개 효과, ValhallaSupermassive,
 Xfer OTT, FAMISYNTH-II 중 미설치 항목만 받습니다. 다섯 항목은 각각 설치할
-수도 있습니다. ValhallaSupermassive, Xfer OTT, FAMISYNTH-II를 새로 받기
-전에 각 제작사의 ‘사용 조건’을 확인하세요. Kilohearts Installer에서는 제작사
+수도 있습니다. 받기 전에 제작사별 사용 조건을 보여 주고, 동의하면 공식
+주소에서 받은 설치기를 그대로 엽니다. FAMISYNTH-II는 설치기가 없어 제작사
+ZIP을 전용 폴더에 풉니다. Kilohearts Installer에서는 제작사
 계정으로 로그인해 VST3 설치를 마칩니다. macOS에서 FAMISYNTH-II를 쓰려면
 Rosetta가 필요합니다. Salamander Grand Piano와 VSCO 2 CE는
 ‘창 → 소리 라이브러리…’에서 따로 설치합니다.

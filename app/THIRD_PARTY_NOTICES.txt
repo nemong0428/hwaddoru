@@ -24,12 +24,14 @@ https://github.com/juce-framework/JUCE
   This software is based in part on the work of the Independent JPEG Group.
   PlutoVG contains code from FreeType. Portions of this software are copyright
   (c) The FreeType Project (https://freetype.org). All rights reserved.
+  The source archive also has JUCE modules that Hwaddoru does not use, with their own
+  notices. See app/ThirdParty/Chromium-LICENSE.txt for juce_animation.
 
 ASIO SDK 2.3 (Windows) · Copyright (c) Steinberg Media Technologies GmbH · GPLv3 option
 
 SANA 8BIT VST · Copyright Masaki Mori and contributors · GPLv3
 https://github.com/m-masaki72/SANA_8BIT_VST
-  Modified by nemong for Hwaddoru on 2026-12-28. The changes include Korean
+  Modified by nemong for Hwaddoru between 2026-11-01 and 2026-12-29. The changes include Korean
   labels, colours, rendering, echo timing, pitch bend and a JUCE low-pass filter.
   See app/ThirdParty/Hwaddoru-SANA-full.patch and Hwaddoru-SANA-DspUtils.h.
   app/tools/fetch_deps.py applies both to the pinned SANA source.
@@ -72,14 +74,19 @@ https://github.com/mtytel/vital/tree/636ca0ef517a4db087a6a08a6a8a5e704e21f836
   endorsed by the original author. The vendor's presets and online services are not
   included. It uses JUCE 6.0.5 and its VST 3 SDK under their GPLv3 options. The
   complete source and build scripts are in Vial-1.0.6-source.zip inside each package.
-  Its fonts are listed in Licenses/Vial-fonts.
+  Its fonts are listed in Licenses/Vial-fonts. It also contains JSON for Modern C++ 3.1.2,
+  Copyright (c) 2013-2018 Niels Lohmann, with code by Florian Loitsch and Bjoern
+  Hoehrmann (MIT), kissfft (BSD-3-Clause) and concurrentqueue (BSD-2-Clause). Its JUCE
+  carries older versions of zlib, libpng, jpeglib, FLAC, Ogg and Vorbis under the same
+  licences as in Licenses/JUCE. Their notices are in the Vial source archive.
 
 
 Monginst · nemong · plug-in code under AGPLv3
   The VST3 includes a custom bank with Salamander Grand Piano (CC BY 3.0) and
   Versilian Community Sample Library (CC0) piano recordings, listed below. The bank
-  is embedded and does not require a separate sample download. Its creators, source
-  links, changes, licence terms and additional notices are in Licenses/Monginst.
+  is separate data under those licences, not under the AGPL. It is embedded and does
+  not require a separate sample download. Its creators, source links, changes, licence
+  terms and additional notices are in Licenses/Monginst.
   The release source archive includes app/Monginst, with the modified TinySoundFont
   code (MIT), the bank and the plug-in build files.
 
@@ -104,13 +111,18 @@ https://github.com/sgossner/VSCO-2-CE/tree/28092772094b2d9f1148d84cea97f4545b8c6
 NOT INCLUDED
 
 These products belong to their publishers. Each user gets them from the publisher
-under the publisher's terms. Do not pass on the copies Hwaddoru downloads for you.
+under the publisher's terms. After the user agrees, Hwaddoru downloads from the
+publisher's own address to that user's computer. It opens the official installers of
+the first three unchanged and unpacks the FAMISYNTH-II archive, which has none. None of
+these files are in the packages or on servers of this project.
   Kilohearts Essentials   https://kilohearts.com/products/kilohearts_essentials
   ValhallaSupermassive    https://valhalladsp.com/shop/reverb/valhalla-supermassive/
   Xfer OTT                https://xferrecords.com/freeware
   FAMISYNTH-II            https://mu-station.chillout.jp/plugins/FAMISYNTH-II/index.html
-VST is a trademark of Steinberg Media Technologies GmbH. ASIO is a trademark and
-software of Steinberg Media Technologies GmbH. Hwaddoru is not affiliated with these
+VST is a registered trademark of Steinberg Media Technologies GmbH.
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+The VST Compatible Logo is used unmodified under the Steinberg VST Usage Guidelines and
+is not covered by the licence of Hwaddoru. Hwaddoru is not affiliated with these
 companies.
 
 

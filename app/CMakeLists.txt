@@ -55,7 +55,7 @@ if(MSVC)
 endif()
 
 if(APPLE)
-    foreach(script IN ITEMS Kilohearts-mac.sh PrivatePlugins-mac.sh FAMISYNTH-II-mac.sh)
+    foreach(script IN ITEMS Kilohearts-mac.sh Installers-mac.sh FAMISYNTH-II-mac.sh)
         set_source_files_properties("tools/${script}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
         target_sources(Hwaddoru PRIVATE "tools/${script}")
     endforeach()
@@ -81,7 +81,7 @@ if(WIN32)
                 "$<TARGET_FILE_DIR:Hwaddoru>/Instruments/FAMISYNTH-II"
             VERBATIM)
     elseif(HWADDORU_PRIVATE_FAMI)
-        message(WARNING "FAMISYNTH-II is not bundled. Run python app/tools/fetch_famisynth.py --platform windows before configuring.")
+        message(WARNING "FAMISYNTH-II is not bundled. Run python app/tools/fetch_famisynth.py ARCHIVE --platform windows before configuring.")
     endif()
 endif()
 target_link_libraries(Hwaddoru PRIVATE
@@ -129,7 +129,7 @@ endif()
 if(APPLE)
     set(FAMI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../work/deps/FAMISYNTH-II/mac" CACHE PATH "Official FAMISYNTH-II macOS assets for private build")
     # The engine helper matches the vendor's component. Without a local copy it is built for
-    # Intel, the only architecture the vendor publishes, and each user fetches the component.
+    # Intel, the only architecture the vendor publishes, and each user installs the component.
     execute_process(COMMAND /usr/bin/lipo -archs "${FAMI_DIR}/FAMISYNTH-II.component/Contents/MacOS/SeAu" OUTPUT_VARIABLE FAMI_ARCHS OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     if(FAMI_ARCHS MATCHES "arm64")
         set(FAMI_HELPER_ARCH arm64)

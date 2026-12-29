@@ -18,6 +18,31 @@
  #undef small
 
 namespace hw::setup {
+// The caller has verified the file and holds it open against replacement.
+inline int launchInstaller(const juce::File& installer) {
+    const std::wstring path(installer.getFullPathName().toWideCharPointer());
+    const std::wstring parent(installer.getParentDirectory().getFullPathName().toWideCharPointer());
+    // Preserve Internet-zone prompts even though the browser was not involved.
+    const HANDLE zone=CreateFileW((path+L":Zone.Identifier").c_str(),GENERIC_WRITE,FILE_SHARE_READ,
+                                  nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(zone==INVALID_HANDLE_VALUE)return 1;
+    constexpr char payload[]="[ZoneTransfer]\r\nZoneId=3\r\n";
+    DWORD written=0;
+    const bool marked=WriteFile(zone,payload,sizeof(payload)-1,&written,nullptr) && written==sizeof(payload)-1;
+    CloseHandle(zone);
+    if(!marked)return 1;
+    SHELLEXECUTEINFOW open{};
+    open.cbSize=sizeof(open);
+    open.fMask=SEE_MASK_NOASYNC;
+    open.lpVerb=L"open";
+    open.lpFile=path.c_str();
+    open.lpDirectory=parent.c_str();
+    open.nShow=SW_SHOWNORMAL;
+    const auto com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
+    const bool opened=ShellExecuteExW(&open)!=FALSE;
+    if(SUCCEEDED(com))CoUninitialize();
+    return opened?0:1;
+}
 // Called on the install worker. Only the verified vendor UI handles credentials,
 // licence acceptance and elevation. Keep the file and its directory in place
 // from signature verification until Windows has launched the installer.
@@ -73,26 +98,7 @@ inline int launchKilohearts(const juce::File& installer) {
     WinVerifyTrust(nullptr,&action,&trust);
     if(!verified)return 3;
 
-    // Preserve Internet-zone prompts even though the browser was not involved.
-    {
-        Locked zone{CreateFileW((path+L":Zone.Identifier").c_str(),GENERIC_WRITE,FILE_SHARE_READ,
-                                nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr)};
-        constexpr char payload[]="[ZoneTransfer]\r\nZoneId=3\r\n";
-        DWORD written=0;
-        if(zone.h==INVALID_HANDLE_VALUE || !WriteFile(zone.h,payload,sizeof(payload)-1,&written,nullptr)
-           || written!=sizeof(payload)-1)return 1;
-    }
-    SHELLEXECUTEINFOW open{};
-    open.cbSize=sizeof(open);
-    open.fMask=SEE_MASK_NOASYNC;
-    open.lpVerb=L"open";
-    open.lpFile=path.c_str();
-    open.lpDirectory=parent.c_str();
-    open.nShow=SW_SHOWNORMAL;
-    const auto com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
-    const bool opened=ShellExecuteExW(&open)!=FALSE;
-    if(SUCCEEDED(com))CoUninitialize();
-    return opened?0:1;
+    return launchInstaller(installer);
 }
 }
 #endif

@@ -1,4 +1,5 @@
 #include "Fami.h"
+#include "RequiredSetup.h"
 #include "Audio.h"
 #include "Appearance.h"
 #include "FamiProtocol.h"
@@ -20,12 +21,6 @@ extern char** environ;
 namespace hw {
 using namespace juce;
 #if JUCE_MAC
-// Each user fetches the instrument from its maker. A private build may carry its own copy.
-File famiFolder(){
-    const auto own=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Hwaddoru/FAMISYNTH-II");
-    if(own.getChildFile("FAMISYNTH-II.component").isDirectory())return own;
-    return File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getParentDirectory().getChildFile("Resources/FAMISYNTH-II");
-}
 namespace {
 class FamiConnection {
     int fd=-1;pid_t child=-1;
@@ -88,11 +83,11 @@ public:
     mutable CriticalSection lock;MidiBuffer previewMidi;int previewRemaining=0;String error;std::atomic<bool> modified{false},renderHealthy{true},previewRequested{false};
     FamiProcessor(double rate,int block):AudioProcessor(BusesProperties().withOutput("Output",AudioChannelSet::stereo(),true)){
         auto contents=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getParentDirectory();
-        auto resources=famiFolder();auto helper=contents.getChildFile("Helpers/FamiEngine");auto component=resources.getChildFile("FAMISYNTH-II.component");
+        auto helper=contents.getChildFile("Helpers/FamiEngine");auto component=setup::famisynthFolder().getChildFile("FAMISYNTH-II.component");
         if(!helper.existsAsFile()||!component.isDirectory()){error=String::fromUTF8("FAMISYNTH-II 미설치 · 창 → 추천 설정");return;}
         connection=std::make_unique<FamiConnection>(helper,component);fami::Init cfg{rate,(uint32_t)jlimit(1,(int)fami::maxFrames,block),0};
         if(!connection->call(fami::init,&cfg,sizeof(cfg),15000)){error=String::fromUTF8("FAMISYNTH-II 원본 AU 시작 실패");if(!connection->reply.empty())error+=String::fromUTF8(" · ")+String::fromUTF8((const char*)connection->reply.data(),(int)connection->reply.size());return;}
-        presets=resources.getChildFile("Presets").findChildFiles(File::findFiles,false,"*.aupreset");presets.sort();
+        presets=setup::famisynthPresets();
         if(presets.size()>program){
             MemoryBlock state;presets[program].loadFileAsData(state);
             if(connection->call(fami::setState,state.getData(),state.getSize()))savedPreset=state;
@@ -114,7 +109,7 @@ public:
         if(isNonRealtime()||Time::getMillisecondCounterHiRes()<nextRetry)return false;
         nextRetry=Time::getMillisecondCounterHiRes()+1000;
         auto contents=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getParentDirectory();
-        connection=std::make_unique<FamiConnection>(contents.getChildFile("Helpers/FamiEngine"),famiFolder().getChildFile("FAMISYNTH-II.component"));
+        connection=std::make_unique<FamiConnection>(contents.getChildFile("Helpers/FamiEngine"),setup::famisynthFolder().getChildFile("FAMISYNTH-II.component"));
         fami::Init init{getSampleRate(),(uint32_t)getBlockSize(),0};
         if(!connection->call(fami::init,&init,sizeof(init)))return false;
         if(!savedPreset.isEmpty())connection->call(fami::setState,savedPreset.getData(),savedPreset.getSize());
@@ -203,8 +198,11 @@ static double toneLevel(const std::vector<float>& x,double hz,double rate){
     return std::hypot(re,im)*4./n;
 }
 static StringArray missingFamiModules(){
-    auto resources=famiFolder();
-    StringArray lines,missing;int listed=0;resources.getChildFile("sem list.txt").readLines(lines);
+    const auto resources=setup::famisynthFolder();
+    // A signed private build keeps the vendor's module list beside the component.
+    auto list=resources.getChildFile("FAMISYNTH-II.component/sem list.txt");
+    if(!list.existsAsFile())list=resources.getChildFile("sem list.txt");
+    StringArray lines,missing;int listed=0;list.readLines(lines);
     for(const auto& line:lines){
         const auto name=line.trim().upToFirstOccurrenceOf(" ",false,false);if(!name.endsWith(".sem"))continue;++listed;
         if(!resources.getChildFile("FAMISYNTH-II.component/Contents/PlugIns/"+name+"/Contents/MacOS/"+name.dropLastCharacters(4)).existsAsFile())missing.add(name);
@@ -236,7 +234,7 @@ static void checkFamiPitch(AudioPluginFormatManager& formats,const std::function
 }
 bool runFamiTests(const File& dir){
     dir.createDirectory();StringArray report;int failures=0;auto check=[&](bool pass,const String&name){report.add((pass?"PASS  ":"FAIL  ")+name);if(!pass)++failures;};
-    const auto missing=missingFamiModules();check(missing.isEmpty(),"All original sound modules are bundled "+missing.joinIntoString(", "));
+    const auto missing=missingFamiModules();check(missing.isEmpty(),"All original sound modules are present "+missing.joinIntoString(", "));
     AudioPluginFormatManager formats;addDefaultFormatsToManager(formats);String error;
     checkFamiPitch(formats,check);
     auto first=createFamiInstrument(48000,512,formats,error);check(first!=nullptr,"Original Intel FAMISYNTH-II initializes inside bundled helper: "+error);
@@ -417,14 +415,13 @@ std::unique_ptr<AudioProcessor> createFamiInstrument(double rate,int block,Audio
 #if JUCE_MAC
     auto result=std::make_unique<FamiProcessor>(rate,block);if(!result->ready()){error=result->error.isNotEmpty()?result->error:String::fromUTF8("FAMISYNTH-II 엔진 연결 실패");return nullptr;}return result;
 #elif JUCE_WINDOWS
-    auto root=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getChildFile("Instruments/FAMISYNTH-II");
-    auto file=root.getChildFile("FAMISYNTH-II.vst3");
+    const auto file=setup::famisynthFolder().getChildFile("FAMISYNTH-II.vst3");
     if(!file.exists()){error=String::fromUTF8("FAMISYNTH-II 미설치 · 창 → 추천 설정");return {};}
     for(auto* format:formats.getFormats())if(format->fileMightContainThisPluginType(file.getFullPathName())){
         OwnedArray<PluginDescription> found;format->findAllTypesForFile(found,file.getFullPathName());
         for(auto* d:found)if(d->isInstrument){
             auto p=formats.createPluginInstance(*d,rate,block,error);
-            if(p){MemoryBlock patch;if(auto* client=p->getVST3Client();client!=nullptr&&root.getChildFile("Presets/19SquareBasic.vstpreset").loadFileAsData(patch))client->setPreset(patch);return p;}
+            if(p){MemoryBlock patch;if(auto* client=p->getVST3Client();client!=nullptr&&file.getSiblingFile("Presets/19SquareBasic.vstpreset").loadFileAsData(patch))client->setPreset(patch);return p;}
         }
     }
     if(error.isEmpty())error=String::fromUTF8("FAMISYNTH-II VST3를 열 수 없음 · x64 C++ 런타임을 확인하세요");return {};

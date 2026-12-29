@@ -1,24 +1,67 @@
 #include "RequiredSetup.h"
-#include "Fami.h"
 #include "KiloheartsWin.h"
-#include "PrivateWin.h"
+#include "InstallerWin.h"
 
 namespace hw::setup {
 using namespace juce;
 
-File famisynthFolder(){
+namespace {
+#if JUCE_MAC
+constexpr const char* famiBinary="FAMISYNTH-II.component/Contents/MacOS/SeAu";
+#else
+constexpr const char* famiBinary="FAMISYNTH-II.vst3";
+#endif
+}
+File famisynthFolder(const std::vector<File>& places){
+    // The Windows instrument needs the other files of its folder, so keep them together.
+    for(const auto& place:places)
+        for(const auto& folder:{place,place.getChildFile("FAMISYNTH-II")})
+            if(folder.getChildFile(famiBinary).existsAsFile())return folder;
+    return {};
+}
+// Hwaddoru unpacks the maker's ZIP here. The app update keeps this folder.
+static File ownFamisynth(){
    #if JUCE_MAC
     return privateFolder().getSiblingFile("FAMISYNTH-II");
    #else
     return File::getSpecialLocation(File::currentExecutableFile).getSiblingFile("Instruments/FAMISYNTH-II");
    #endif
 }
-bool famisynthInstalled(){
+File famisynthFolder(){
+    const auto exe=File::getSpecialLocation(File::currentExecutableFile);
    #if JUCE_MAC
-    return famiFolder().getChildFile("FAMISYNTH-II.component/Contents/MacOS/SeAu").existsAsFile();
+    return famisynthFolder({privateFolder().getParentDirectory(),
+                            exe.getParentDirectory().getParentDirectory().getChildFile("Resources"),
+                            File::getSpecialLocation(File::userHomeDirectory).getChildFile("Library/Audio/Plug-Ins/Components"),
+                            File("/Library/Audio/Plug-Ins/Components")});
+   #elif JUCE_WINDOWS
+    return famisynthFolder({exe.getSiblingFile("Instruments"),
+                            File::getSpecialLocation(File::windowsLocalAppData).getChildFile("Programs/Common/VST3"),
+                            File::getSpecialLocation(File::windowsProgramFilesCommon).getChildFile("VST3")});
    #else
-    return famisynthFolder().getChildFile("FAMISYNTH-II.vst3").existsAsFile();
+    return famisynthFolder({exe.getSiblingFile("Instruments")});
    #endif
+}
+bool famisynthInstalled(){return famisynthFolder()!=File();}
+Array<File> famisynthPresets(){
+   #if JUCE_MAC
+    const char* pattern="*.aupreset";
+   #else
+    const char* pattern="*.vstpreset";
+   #endif
+    const auto home=famisynthFolder();
+    if(home==File())return {};
+    auto files=home.getChildFile("Presets").findChildFiles(File::findFiles,false,pattern);
+   #if JUCE_MAC
+    // The maker suggests Library/Audio/Presets. Other makers keep large folders there,
+    // so only a folder of this instrument is read, on its own or under the maker's name.
+    for(const auto& root:{File::getSpecialLocation(File::userHomeDirectory).getChildFile("Library/Audio/Presets"),File("/Library/Audio/Presets")})
+        for(const auto& place:{root,root.getChildFile("mu-station")})
+            for(const auto& folder:place.findChildFiles(File::findDirectories,false,"*FAMISYNTH*"))
+                if(files.isEmpty())files=folder.findChildFiles(File::findFiles,true,pattern);
+   #endif
+    files.sort();
+    return files;
 }
 // The same selection as app/tools/fetch_famisynth.py. A ZIP folder never becomes an output path.
 int unpackFamisynth(const File& archive,const File& target,const std::function<bool()>& cancelled){
@@ -122,21 +165,19 @@ struct AddOnTask::Job {
             return code;
         }
         const auto stop=[this]{return cancelled.load();};
-        auto fetch=[&](const char* address,const win::Pinned& item){return download(address,dir.getChildFile(item.name),item.size);};
         if(product==AddOn::famisynth){
             const auto zip=dir.getChildFile("famisynth.zip");
             if(auto code=download("https://mu-station.chillout.jp/plugins/FAMISYNTH-II/FAMISYNTH-II_Win64bitVST3.zip",zip,2156635))return code;
-            return unpackFamisynth(zip,famisynthFolder(),stop);
+            return unpackFamisynth(zip,ownFamisynth(),stop);
         }
-        if(product==AddOn::ott){
-            if(auto code=fetch("https://xferrecords.com/product_downloads/25/freeware",win::ottSetup))return code;
-            if(auto code=fetch("https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",win::sevenSmall))return code;
-            if(auto code=fetch("https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",win::sevenSetup))return code;
-            return win::installOtt(dir,privateFolder(),stop);
-        }
-        if(auto code=fetch("https://valhallaproduction.s3.us-west-2.amazonaws.com/supermassive/ValhallaSupermassiveWin_V6_0_1.zip",win::supermassiveZip))return code;
-        if(auto code=fetch("https://constexpr.org/innoextract/files/innoextract-1.9-windows.zip",win::innoZip))return code;
-        return win::installSupermassive(dir,privateFolder(),stop);
+        const bool isOtt=product==AddOn::ott;
+        const auto& item=isOtt?win::ottSetup:win::supermassiveZip;
+        if(auto code=download(isOtt?"https://xferrecords.com/product_downloads/25/freeware"
+                                   :"https://valhallaproduction.s3.us-west-2.amazonaws.com/supermassive/ValhallaSupermassiveWin_V6_0_1.zip",
+                              dir.getChildFile(item.name),item.size))return code;
+        const int code=isOtt?win::openOtt(dir,stop):win::openSupermassive(dir,stop);
+        cleanup.keep=code==0; // The installer reads itself while its window is open.
+        return code;
     }
 };
 
@@ -154,14 +195,14 @@ AddOnTask::~AddOnTask()=default;
 bool AddOnTask::start(AddOn product){
     auto scripts=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getParentDirectory().getChildFile("Resources");
     const bool effect=product==AddOn::supermassive||product==AddOn::ott;
-    const auto script=scripts.getChildFile(effect?"PrivatePlugins-mac.sh":product==AddOn::famisynth?"FAMISYNTH-II-mac.sh":"Kilohearts-mac.sh");
+    const auto script=scripts.getChildFile(effect?"Installers-mac.sh":product==AddOn::famisynth?"FAMISYNTH-II-mac.sh":"Kilohearts-mac.sh");
     if(script.isSymbolicLink()||!script.existsAsFile())return false;
     session=std::make_unique<TemporaryFile>();
     const auto& token=session->getFile();
     if(token.exists()||token.isSymbolicLink()||token.create().failed())return false;
     StringArray args{"/bin/bash",script.getFullPathName(),"--session",token.getFullPathName()};
-    if(effect)args.addArray({product==AddOn::ott?"ott":"supermassive",privateFolder().getFullPathName()});
-    if(product==AddOn::famisynth)args.add(famisynthFolder().getFullPathName());
+    if(effect)args.add(product==AddOn::ott?"ott":"supermassive");
+    if(product==AddOn::famisynth)args.add(ownFamisynth().getFullPathName());
     return child.start(args,0);
 }
 int AddOnTask::poll(){
@@ -176,11 +217,12 @@ bool verifyRequiredSetup(){
     example.missing.add("Delay");
     const auto all=InstallPlan::recommended(example,false);
     if(!all.essentials||all.localJobs()!=std::vector<AddOn>{AddOn::supermassive,AddOn::ott,AddOn::famisynth})return false;
-    const auto onlyKh=InstallPlan::focused(example,{AddOn::essentials});
-    const auto onlySuper=InstallPlan::focused(example,{AddOn::supermassive});
+    const auto onlyKh=InstallPlan::focused(example,false,{AddOn::essentials});
+    const auto onlySuper=InstallPlan::focused(example,false,{AddOn::supermassive});
     if(!onlyKh.essentials||!onlyKh.localJobs().empty()||onlySuper.essentials||
        onlySuper.localJobs()!=std::vector<AddOn>{AddOn::supermassive}||
-       !InstallPlan::focused(example,{AddOn::ott,AddOn::famisynth}).empty())return false;
+       InstallPlan::focused(example,false,{AddOn::ott,AddOn::famisynth}).localJobs()!=std::vector<AddOn>{AddOn::ott,AddOn::famisynth}||
+       !InstallPlan::focused(example,true,{AddOn::famisynth}).empty())return false;
     example.supermassive=true;
     example.missing.clear();
     if(InstallPlan::recommended(example,true).localJobs()!=std::vector<AddOn>{AddOn::ott})return false;
@@ -207,18 +249,12 @@ bool verifyRequiredSetup(){
     if(!file.replaceWithText("plug-in"))return false;
     // Anything but the vendor's exact archive is refused before a folder appears.
     if(unpackFamisynth(file,dir.getChildFile("fami"),never)!=3||dir.getChildFile("fami").exists())return false;
-   #if JUCE_WINDOWS
-    const auto hash=SHA256(file).toHexString();
-    const win::Pinned plugin{"Test.vst3",file.getSize(),hash.toRawUTF8()};
-    const auto folder=dir.getChildFile(String::fromUTF8("전용 폴더 🌠"));
-    if(win::place(file,folder,plugin,[]{return true;})!=1||folder.getChildFile(plugin.name).exists())return false;
-    if(win::place(dir.getChildFile("none.vst3"),folder,plugin,never)!=3)return false;
-    if(win::place(file,folder,plugin,never)!=0||win::place(file,folder,plugin,never)!=0)return false;
-    if(folder.getNumberOfChildFiles(File::findFilesAndDirectories)!=1||folder.getChildFile(plugin.name).loadFileAsString()!="plug-in")return false;
-    // The user's own file with the same name stays.
-    if(!folder.getChildFile(plugin.name).replaceWithText("other"))return false;
-    if(win::place(file,folder,plugin,never)!=6||folder.getChildFile(plugin.name).loadFileAsString()!="other")return false;
-   #endif
+    // Found in its own folder or directly in a plug-in folder. An empty folder is not enough.
+    const auto first=dir.getChildFile("first"),second=dir.getChildFile("second");
+    if(first.getChildFile("FAMISYNTH-II").createDirectory().failed()||famisynthFolder({first,second})!=File())return false;
+    const auto direct=second.getChildFile(famiBinary),nested=first.getChildFile("FAMISYNTH-II").getChildFile(famiBinary);
+    if(direct.create().failed()||famisynthFolder({first,second})!=second)return false;
+    if(nested.create().failed()||famisynthFolder({first,second})!=first.getChildFile("FAMISYNTH-II"))return false;
     return true;
 }
 }

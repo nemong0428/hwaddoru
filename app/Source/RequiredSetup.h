@@ -3,16 +3,19 @@
 #include <functional>
 
 namespace hw::setup {
-// Project repair and the Kilohearts-only dialog offer a narrower set
-// than the explicit beginner bundle. They never imply consent to extras.
+// The missing products one consent covers: everything, one row or what a project needs.
 struct InstallPlan {
     bool essentials=false,supermassive=false,ott=false,famisynth=false;
     static InstallPlan recommended(const Summary& s,bool hasFami){
         return {!s.missing.isEmpty(),!s.supermassive,!s.ott,!hasFami};
     }
-    static InstallPlan focused(const Summary& s,const Selection& allowed){
-        return {!s.missing.isEmpty()&&allowed.contains(AddOn::essentials),
-                !s.supermassive&&allowed.contains(AddOn::supermassive)};
+    static InstallPlan focused(const Summary& s,bool hasFami,const Selection& allowed){
+        auto plan=recommended(s,hasFami);
+        plan.essentials&=allowed.contains(AddOn::essentials);
+        plan.supermassive&=allowed.contains(AddOn::supermassive);
+        plan.ott&=allowed.contains(AddOn::ott);
+        plan.famisynth&=allowed.contains(AddOn::famisynth);
+        return plan;
     }
     bool empty() const {return !essentials&&!supermassive&&!ott&&!famisynth;}
     std::vector<AddOn> localJobs() const {
@@ -57,18 +60,23 @@ private:
 
 // Polling covers the vendor's standard VST3 paths. Discovery and validation still
 // run in the isolated scanner before a result can be saved.
-juce::String essentialsStamp();
-// Where this copy keeps the FAMISYNTH-II its user downloaded.
+juce::String effectsStamp();
+// The folder that holds FAMISYNTH-II: the copy Hwaddoru unpacked for its user, or the
+// standard plug-in folders the maker's instructions name.
 juce::File famisynthFolder();
+juce::File famisynthFolder(const std::vector<juce::File>& places);
+// The maker's presets. They may be missing, the instrument works without them.
+juce::Array<juce::File> famisynthPresets();
 // Puts the vendor's verified Windows ZIP into a new folder. Same result codes as RequiredTask.
 int unpackFamisynth(const juce::File& zip,const juce::File& target,const std::function<bool()>& cancelled);
 bool verifyRequiredSetup();
 
-// 2 download failed, 3 or 5 unexpected file, 6 existing files in the way, 8 cleanup failed.
+// Essentials, Supermassive and OTT open the official installer. FAMISYNTH-II has none, so its
+// ZIP is unpacked. 2 download failed, 3 to 5 unexpected file, 6 existing files in the way, 8 cleanup failed.
 class AddOnTask {
 public:
     bool start(AddOn);
-    int poll(); // -1 busy, 0 successful launch/installation, positive error
+    int poll(); // -1 busy, 0 installer opened or files ready, positive error
     ~AddOnTask();
 private:
    #if JUCE_WINDOWS

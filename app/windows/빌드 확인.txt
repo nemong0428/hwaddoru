@@ -32,9 +32,9 @@
 첫 사용과 재열기
 • 시작 화면의 ‘추천 설정’과 ‘창 → 추천 설정…’에서 같은 창이 열리는지 확인하세요. 제목, 단추, 설치 상태와 안내문에 갈무리 글꼴이 적용되고 글자가 잘리지 않아야 합니다.
 • Kilohearts Essentials의 ‘설치 도구 열기’를 누른 뒤 ‘취소’를 선택하세요. 다운로드가 시작되지 않아야 합니다. 창을 닫고 다시 실행해도 추천 설정이 자동으로 열리지 않아야 합니다.
-• ValhallaSupermassive, Xfer OTT, FAMISYNTH-II에 ‘사용 조건’과 ‘설치’가 각각 표시돼야 합니다. 각 ‘사용 조건’으로 해당 제작사의 안내가 열리는지 확인하세요. 개별 설치에서 취소하면 내려받지 않아야 합니다.
-• 새 시험 환경에서 ValhallaSupermassive만 설치하고 ‘적용하고 닫기’로 저장한 다음 재실행하세요. 나머지 네 항목의 설치가 시작되지 않아야 합니다.
-• 각 제작사의 사용 조건을 확인한 뒤 ‘모두 설치’를 누르세요. 이미 연결된 ValhallaSupermassive는 건너뛰고 VCSL, Kilohearts Essentials, Xfer OTT, FAMISYNTH-II의 설치가 시작돼야 합니다. Salamander Grand Piano와 VSCO 2 CE는 ‘창 → 소리 라이브러리…’에서 개별 설치할 때만 받아야 합니다.
+• ValhallaSupermassive, Xfer OTT, FAMISYNTH-II에 ‘공식 페이지’와 ‘설치’가 각각 표시돼야 합니다. ‘설치’를 누르면 사용 조건 링크가 있는 확인 화면이 나와야 합니다. ‘취소’를 누르면 내려받지 않아야 합니다.
+• 새 시험 환경에서 ValhallaSupermassive만 설치하세요. 제작사 설치기가 그대로 열려야 하고, 설치를 마치면 자동으로 연결돼야 합니다. ‘적용하고 닫기’로 저장한 다음 재실행하세요. 나머지 네 항목의 설치가 시작되지 않아야 합니다.
+• ‘모두 설치’를 누르고 확인 화면에서 각 사용 조건을 읽은 뒤 ‘동의하고 설치’를 누르세요. 이미 연결된 ValhallaSupermassive는 건너뛰고 VCSL, Kilohearts Essentials, Xfer OTT, FAMISYNTH-II의 설치가 시작돼야 합니다. Salamander Grand Piano와 VSCO 2 CE는 ‘창 → 소리 라이브러리…’에서 개별 설치할 때만 받아야 합니다.
 • Kilohearts Installer를 연 다음 자동 확인을 중지해도 설치 도구가 계속 실행되는지 확인하세요. 제작사 계정으로 로그인해 VST3 설치를 마치고 ‘다시 확인’ 후 ‘적용하고 닫기’로 저장하세요.
 • 다시 열어 VCSL 183개 음색, Kilohearts Essentials의 효과 34개, ValhallaSupermassive, Xfer OTT, FAMISYNTH-II가 연결됐는지 확인하세요. 다섯 항목이 모두 설치되면 중복 다운로드가 없어야 합니다.
 • 시험용 프로젝트에 필요한 플러그인을 찾지 못했을 때는 설치 없이 계속한 다음 사본을 저장하세요. 다시 연결하면 설정, 자동화와 라우팅이 그대로인지 확인하세요.
