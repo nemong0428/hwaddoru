@@ -177,7 +177,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         if(!idle())return;
         KnownPluginList saved;
         if(!setup::save(plugins)||!setup::load(saved)){
-            message=ko("확인 결과를 저장하지 못했습니다. 폴더 권한과 VST3 경로를 확인해 주세요.");
+            message=ko("확인 결과 저장 실패");
             reflect();return;
         }
         finishing=true;
@@ -298,7 +298,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
         for(const auto& [item,text]:errors)lines.add(text);
         return lines.joinIntoString(" · ");
     }
-    String scanFailures()const{return ko("확인 실패 ")+String(problems.size())+ko("개");}
+    String scanFailures()const{return ko("플러그인 확인 실패 ")+String(problems.size())+ko("개");}
     bool registrationsChanged()const{
         return (plan.supermassive&&summary.supermassive&&!savedSuper)||
                (plan.ott&&summary.ott&&!savedOtt)||
@@ -337,7 +337,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             if(event==setup::InstallWatch::Event::expired){
                 endAutomatic();
                 message=ko("자동 확인 시간 초과 · 설치 후 ‘다시 확인’");
-                if(!problems.isEmpty())message=scanFailures()+ko("   ·   ‘플러그인 점검’에서 확인하세요.");
+                if(!problems.isEmpty())message=scanFailures();
                 reflect();
             }
             return;
@@ -371,15 +371,15 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
             const bool refreshFami=afterInstall&&plan.famisynth&&hasFami&&!savedFami;
             const auto open=awaited();
             if(automatic&&watch.running()&&!open.isEmpty()){
-                message=ko("설치기에서 VST3를 골라 설치하세요   ·   대기 중: ")+open.joinIntoString(", ");
+                message=open.joinIntoString(", ")+ko("   ·   설치 대기 중");
                 if(!errors.empty()||!problems.isEmpty())
-                    message=(errors.empty()?scanFailures():errorText())+ko("   ·   대기 중: ")+open.joinIntoString(", ");
+                    message=(errors.empty()?scanFailures():errorText())+ko("   ·   ")+open.joinIntoString(", ")+ko(" 설치 대기 중");
                 startTimer(2200);
             }else{
                 endAutomatic();
                 message=afterInstall?ko("플러그인 확인 완료"):String();
-                if(!problems.isEmpty())message=scanFailures()+ko("   ·   ‘플러그인 점검’에서 확인하세요.");
-                if(!errors.empty())message=errorText()+ko("   ·   공식 페이지에서 직접 받아 설치하세요.");
+                if(!problems.isEmpty())message=scanFailures();
+                if(!errors.empty())message=errorText();
             }
             if(persist||refreshFami){
                 if(!persist||setup::save(plugins)){
@@ -388,7 +388,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
                     if(ready)MessageManager::callAsync([safe=SafePointer<SetupPanel>(this),callback=ready]{
                         if(safe&&!safe->finishing)callback(false);
                     });
-                }else message=ko("플러그인 설정 저장 실패 · ‘적용하고 닫기’로 다시 시도하세요.");
+                }else message=ko("플러그인 설정 저장 실패");
             }
         }
         reflect();
@@ -568,7 +568,7 @@ struct SetupPanel final : Component, private Timer, private ChangeListener {
     bool observing=false,vcslMissing=true,withLibrary=false,savedSuper=false,savedOtt=false,savedFami=false;
     int savedEffects=0;
     std::function<void()> requestLibrary=[this]{
-        if(!update::service().fetchSamples("vcsl"))message=ko("VCSL 시작 실패 · 다시 시도하세요.");
+        if(!update::service().fetchSamples("vcsl"))message=ko("VCSL 시작 실패");
         syncLibrary();reflect();
     };
     setup::InstallPlan plan;
