@@ -1,9 +1,10 @@
 #pragma once
 // Written by app/tools/package_samples.py. The archives never change once they are
-// published, so every later release keeps using the copies attached to v1.0.0.
+// published. The parts in LibraryParts.h have a prerelease of their own, so that the
+// page of an app version lists only the app.
 namespace hw::update {
 struct SamplePack {const char* name;long long size,unpacked;const char* sha256;};
-inline constexpr const char* samplePackTag="v1.0.0";
+inline constexpr const char* samplePackTag="libraries-v1";
 inline constexpr SamplePack samplePacks[]={
     {"Hwaddoru-Samples-1.zip",1680999401LL,2234928334LL,
      "d5d17ba7ba2c6ff8d36088be256c6d843c8d64077d50192ec7b83bcdafd56067"},

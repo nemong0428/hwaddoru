@@ -595,7 +595,7 @@ bool verify(){
     auto v=[](const char* s){return *Version::parse(s);};
     bool ok=v("1.0.1").newerThan(v("1.0.0"))&&v("v1.10.0").newerThan(v("1.9.9"))&&v("1.0.0").newerThan(v("1.0.0-rc.9"))
         &&v("1.0.0-rc.10").newerThan(v("1.0.0-rc.9"))&&!v("1.0.0").newerThan(v("v1.0.0"))&&!v("1.0.0-rc.1").newerThan(v("1.0.0"));
-    for(auto* s:{"","1.0","1.0.0.0","1.0.x","1.0.0-beta","1.0.0-rc.","1.0.0-rc.0","../1.0.0","1.0.0-rc.1/2","999999.0.0","01.2.3","1.2.03","1.2.3-rc.01"})ok=ok&&!Version::parse(s);
+    for(auto* s:{"","1.0","1.0.0.0","1.0.x","1.0.0-beta","1.0.0-rc.","1.0.0-rc.0","../1.0.0","1.0.0-rc.1/2","999999.0.0","01.2.3","1.2.03","1.2.3-rc.01","libraries-v1"})ok=ok&&!Version::parse(s);
 
     const String source="https://github.com/nemong0428/hwaddoru/releases/download/",hash=String::repeatedString("ab",32);
     auto answer=[&](String url,String digest,String size="2048",String extra="false"){

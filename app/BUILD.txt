@@ -117,9 +117,11 @@ Xfer OTT, FAMISYNTH-II 중 미설치 항목만 받습니다. 다섯 항목은 �
 Rosetta가 필요합니다. Salamander Grand Piano와 VSCO 2 CE는
 ‘창 → 소리 라이브러리…’에서 따로 설치합니다.
 
-라이브러리 릴리즈 자산은 v1.0.0에 유지합니다. 기존 Hwaddoru-Samples-1.zip부터
+라이브러리는 앱과 따로 libraries-v1 태그의 릴리즈에 둡니다. 이 릴리즈는
+Pre-release로 게시해 최신 버전으로 표시되지 않게 하세요. 기존 Hwaddoru-Samples-1.zip부터
 -4.zip과 SamplePacks.h의 값은 바꾸지 마세요. 새 파일은 LibraryParts.h가 고정한
-다음 23개입니다. 배포 페이지에 이 파일들이 있어야 온라인 설치가 가능합니다.
+다음 23개입니다. libraries-v1에 이 파일들이 있어야 온라인 설치가 가능합니다.
+앱 새 버전을 낼 때 다시 올릴 필요는 없습니다.
 
   Hwaddoru-vcsl-v1-00.zip ~ 12.zip          4,040,795,523 → 6,119,630,086 바이트
   Hwaddoru-salamander-v1-00.zip ~ 03.zip      671,629,594 → 1,201,004,041 바이트
