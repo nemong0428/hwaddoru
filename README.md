@@ -75,7 +75,7 @@
 | | macOS | Windows |
 | --- | --- | --- |
 | **지원 환경** | macOS 12 이상, Apple Silicon | 64비트(x64) |
-| **다운로드** | `Hwaddoru-1.0.0-macOS.zip` | `Hwaddoru-1.0.0-Windows-x64.zip` |
+| **다운로드** | `Hwaddoru-1.0.1-macOS.zip` | `Hwaddoru-1.0.1-Windows-x64.zip` |
 
 - **macOS**에서 ZIP을 풀고 `Hwaddoru.app`만 응용 프로그램으로 옮긴 뒤 엽니다. 폴더째로 옮기면 앱에서 업데이트하지 못할 수 있습니다.
 - **Windows**에서 쓰기 가능한 로컬 폴더에 ZIP 전체를 풀고 `Hwaddoru.exe`를 실행합니다. `Instruments`와 `Encoders` 폴더는 실행 파일 옆에 둡니다.
