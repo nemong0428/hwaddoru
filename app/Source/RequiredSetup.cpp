@@ -263,15 +263,16 @@ bool verifyRequiredSetup(){
     if(dir.createDirectory().failed())return false;
     const ScopeGuard cleanup{[&]{dir.deleteRecursively(false);}};
     const auto never=[]{return false;};
-    // Old installer copies go, new ones and other folders stay.
+    // Old installer copies go, new ones and other folders stay. The limit moves instead of
+    // the dates: JUCE cannot change the date of a folder on Windows.
     const auto cache=dir.getChildFile("cache");
-    for(auto* name:{"ott.old","ott.new","other.old","Hwaddoru-0123456789abcdef0123456789abcdef","Hwaddoru-notes"}){
-        const auto folder=cache.getChildFile(name);
-        if(folder.createDirectory().failed()||!folder.setLastModificationTime(Time::getCurrentTime()-RelativeTime::days(String(name)=="ott.new"?0:3)))return false;
-    }
+    for(auto* name:{"ott.a1","supermassive.a1","other.a1","Hwaddoru-0123456789abcdef0123456789abcdef","Hwaddoru-notes"})
+        if(cache.getChildFile(name).createDirectory().failed())return false;
+    const auto left=[&]{return cache.getNumberOfChildFiles(File::findDirectories);};
     tidyInstallers(cache,"*",Time::getCurrentTime()-RelativeTime::days(1));
-    if(cache.getChildFile("ott.old").exists()||cache.getChildFile("Hwaddoru-0123456789abcdef0123456789abcdef").exists()||
-       cache.getNumberOfChildFiles(File::findDirectories)!=3)return false;
+    if(left()!=5)return false;
+    tidyInstallers(cache,"*",Time::getCurrentTime()+RelativeTime::days(1));
+    if(left()!=2||!cache.getChildFile("other.a1").exists()||!cache.getChildFile("Hwaddoru-notes").exists())return false;
     const auto file=dir.getChildFile("source.vst3");
     if(!file.replaceWithText("plug-in"))return false;
     // Anything but the vendor's exact archive is refused before a folder appears.
