@@ -49,6 +49,30 @@
     check(error.isEmpty()&&defaultPiano(fresh.tracks.front())&&engine->processor(0)&&
           isolate22::remote23(engine->processor(0))==bundled&&sounds(),
           bundled?"Isolated Monginst Hikari Grand sounds in safe mode":"Missing bundled piano starts and sounds with GM");
+    check(verifyMonginstState(),"Changing the Monginst sound in a saved state keeps its knobs");
+    if(bundled){
+        // The same note with each sound, each from the state a fresh choice writes.
+        const auto render=[&](int sound,String& kept){
+            auto p=testPiano();
+            p.tracks[0].pluginState=withMonginstSound({},sound);
+            AudioBuffer<float> all(2,512*40),block(2,512);all.clear();
+            if(engine->setProject(p,true).isNotEmpty())return all;
+            engine->seek(0);engine->setPlaying(true);
+            for(int i=0;i<40;++i){
+                engine->process(block,0,512);
+                for(int c=0;c<2;++c)all.copyFrom(c,i*512,block,c,0,512);
+            }
+            engine->setPlaying(false);engine->captureStates(p);
+            kept=soundLabel(p.tracks[0]);
+            return all;
+        };
+        String first,second;
+        const auto hikari=render(0,first);auto jazz=render(1,second);
+        const float loud=jazz.getMagnitude(0,jazz.getNumSamples());
+        for(int c=0;c<2;++c)jazz.addFrom(c,0,hikari,c,0,jazz.getNumSamples(),-1.f);
+        check(first=="Hikari Grand"&&second=="Nozomi Jazz"&&hikari.getMagnitude(0,512*40)>.001f&&loud>.001f&&
+              jazz.getMagnitude(0,jazz.getNumSamples())>.001f,"Each Monginst sound plays from its own state and is named after it");
+    }
     // Test state and disconnection against a distinct track, even if the
     // first startup fell back to GM. An initial failure still fails above.
     auto original=testPiano();

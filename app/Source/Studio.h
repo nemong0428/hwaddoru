@@ -422,7 +422,7 @@ public:
     bool openStart25(bool startup=false); void openCleanup25();
     void loadFile(const juce::File&); void openFromOutside(const juce::File&); void loadPlugin(); void openInstrument(); void openMonginst(); void exportAudio(); void audioSettings();
     bool setSamplePatch(const juce::String& trackId, const juce::String& library, const juce::String& patch);
-    bool setInstrumentPlugin(const juce::PluginDescription&,const juce::String& trackId={});
+    bool setInstrumentPlugin(const juce::PluginDescription&,const juce::String& trackId={},int sound=-1);
     void requestClose(std::function<void()>);
     bool applyMainChip(const juce::String& state);
     // The windows to open again after a render. The project does not change while

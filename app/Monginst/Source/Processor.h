@@ -21,6 +21,24 @@ inline constexpr std::array<Range,Count> ranges{{
     {"pan","Pan","%", -100,100,1,0,0},
     {"output","Output","dB", -60,12,.1f,0,-6}
 }};
+// The original parameter IDs and ranges must stay stable for existing projects.
+inline constexpr const char* instruments[]{"Hikari Grand","Nozomi Jazz"};
+inline constexpr auto jazzRanges=[]{
+    auto r=ranges;
+    r[Release]={"jazzRelease","Jazz Release","%",10,400,1,100,100};
+    r[HighRelease]={"jazzHighRelease","Jazz Upper Keys","%",10,400,1,100,100};
+    r[LowRelease]={"jazzLowRelease","Jazz Lower Keys","%",10,400,1,100,100};
+    r[Attack].id="jazzAttack";r[Attack].name="Jazz Attack";
+    r[Velocity].id="jazzVelocity";r[Velocity].name="Jazz Velocity";
+    r[Tune].id="jazzTune";r[Tune].name="Jazz Tune";
+    r[Brightness].id="jazzBrightness";r[Brightness].name="Jazz Brightness";
+    r[Body].id="jazzBody";r[Body].name="Jazz Body";
+    r[Width].id="jazzWidth";r[Width].name="Jazz Stereo Width";
+    r[Pan].id="jazzPan";r[Pan].name="Jazz Pan";
+    r[Output].id="jazzOutput";r[Output].name="Jazz Output";
+    return r;
+}();
+inline constexpr const auto& controlsFor(int which){return which==1?jazzRanges:ranges;}
 using Values = std::array<float,Count>;
 struct Patch { const char* name; Values v; };
 inline constexpr std::array<Patch,5> patches{{
@@ -30,7 +48,22 @@ inline constexpr std::array<Patch,5> patches{{
     {"Warm Verse",{155,16,52,1.2f,117,0,-2.6f,1.2f,88,0,-.5f}},
     {"Open Grand",{290,37,82,.6f,105,0,.4f,.5f,121,0,-1.4f}}
 }};
-juce::String valueText(int,float,bool unit=true);
+inline constexpr std::array<Patch,5> jazzPatches{{
+    {"Original",   {100,100,100,0,100,0,0,0,100,0,0}},
+    {"Rhythm",     {68,95,85,0,92,0,1.2f,-.9f,88,0,-.8f}},
+    {"Solo",       {110,115,90,0,86,0,1.8f,.3f,103,0,-1.5f}},
+    {"Late Night", {125,115,98,1.4f,110,0,-2.8f,1.6f,92,0,-.8f}},
+    {"Ballad",     {165,108,92,.8f,105,0,-.8f,.6f,120,0,-1.2f}}
+}};
+inline constexpr const auto& patchesFor(int which){return which==1?jazzPatches:patches;}
+inline float jazzRelease(float base,int key,float overall,float high,float low){
+    // Blend keyboard ranges across C3–C5. Preserve the bank's per-note
+    // dampers (including the undamped treble) exactly at factory settings.
+    if(overall==100 && high==100 && low==100)return base;
+    const float mix=juce::jlimit(0.f,1.f,(key-48)/24.f);
+    return juce::jlimit(.0008f,8.f,base*(overall*.01f)*((low+(high-low)*mix)*.01f));
+}
+juce::String valueText(int,float,bool unit=true,int which=0);
 class Piano final: public juce::AudioProcessor {
 public:
     Piano();
@@ -46,19 +79,22 @@ public:
     bool acceptsMidi() const override {return true;}
     bool producesMidi() const override {return false;}
     bool isMidiEffect() const override {return false;}
-    double getTailLengthSeconds() const override {return 3.0;}
+    double getTailLengthSeconds() const override {return instrument()?8.0:3.0;}
     bool hasEditor() const override {return true;}
     juce::AudioProcessorEditor* createEditor() override;
     int getNumPrograms() override {return 1;}
     int getCurrentProgram() override {return 0;}
     void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override {return "Hikari Grand";}
+    const juce::String getProgramName(int) override {return instruments[instrument()];}
     void changeProgramName(int,const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*,int) override;
     juce::AudioProcessorValueTreeState state;
-    std::array<std::atomic<float>*, Count> raw{};
-    float val(int i) const noexcept {return raw[(size_t)i]->load(std::memory_order_relaxed);}
+    int instrument() const noexcept {return selected->load(std::memory_order_relaxed)>=.5f?1:0;}
+    void setInstrument(int which);
+    float val(int i,int which) const noexcept {return raw[which][(size_t)i]->load(std::memory_order_relaxed);}
+    float val(int i) const noexcept {return val(i,instrument());}
+    std::atomic<float> c2Release{0},c6Release{0};
     void loadPatch(int index);
     int currentPatch() const;
     std::atomic<int> audition{0}; // velocity * 128 + MIDI key, zero to release
@@ -67,6 +103,8 @@ public:
     std::array<std::atomic<bool>,128> lit{};
     std::array<std::atomic<float>,2> meter{};
 private:
+    std::atomic<float>* selected=nullptr;
+    std::array<std::atomic<float>*,Count> raw[2]{};
     struct Engine;
     std::unique_ptr<Engine> engine;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Piano)

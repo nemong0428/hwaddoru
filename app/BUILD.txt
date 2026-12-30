@@ -56,7 +56,7 @@ SDK는 Microsoft 라이선스를 확인하고 직접 준비합니다. xwin splat
 4. 악기와 배포 파일
 
 Monginst는 Hwaddoru 타깃과 함께 빌드됩니다. 음원은
-app/Monginst/Resources/PopCutGrand.bank에서 읽어 VST3에 내장합니다.
+app/Monginst/Resources/Monginst.bank.tar.xz를 빌드 중에 풀어 VST3에 내장합니다.
 클래스 ID는 별도 설치판과 같습니다. 기존 프로젝트를 열 때는 앱의
 PlugIns 폴더가 우선입니다. 음원과 글꼴 조건은 app/Monginst/CREDITS.txt에
 있습니다. 별도 SF2 파일은 필요하지 않습니다.
@@ -78,7 +78,7 @@ PE 형식과 파일별 SHA-256을 검사합니다. 배포판에는 Vial, Mongins
 SANA 8BIT, LAME, 가이드와 라이선스 고지가 들어갑니다. Kilohearts Essentials,
 ValhallaSupermassive, OTT, FAMISYNTH-II의 바이너리는 포함하지 않습니다.
 외부 플러그인은 모두 선택 사항입니다. 기본 트랙의 Piano와 추가하는 피아노는
-내장 Monginst의 Hikari Grand를 사용합니다. 초기화 실패 시 새 트랙만
+Monginst의 첫 음색 Hikari Grand를 사용합니다. 초기화 실패 시 새 트랙만
 GM 피아노로 전환하고 상태 표시줄에 알립니다. MIDI와 기존 파일에 저장된
 선택은 유지합니다.
 

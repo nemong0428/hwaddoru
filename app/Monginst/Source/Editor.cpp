@@ -81,17 +81,25 @@ const String tips[]={
     String::fromUTF8("0%는 모노, 100%는 기본 스테레오 폭입니다."),
     String::fromUTF8("좌우 밸런스를 조정합니다. C는 중앙입니다."),
     String::fromUTF8("전체 출력 레벨입니다. 미터가 빨간색이면 낮춰 주세요.")};
+String help(int id,int which) {
+    if(which==1){
+        if(id==Release)return String::fromUTF8("건반마다 다른 여운을 함께 조절합니다. 100%가 원음입니다.");
+        if(id==HighRelease)return String::fromUTF8("C5 이상 건반의 여운을 조절합니다. 중간 음역으로 갈수록 효과가 줄어듭니다.");
+        if(id==LowRelease)return String::fromUTF8("C3 이하 건반의 여운을 조절합니다. 중간 음역으로 갈수록 효과가 줄어듭니다.");
+    }
+    return tips[id];
+}
 struct Dial:Component {
     Slider knob{Slider::RotaryHorizontalVerticalDrag,Slider::NoTextBox};
     Label value;
     Style& style;
-    int id;
+    int id,which;
     Colour colour;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> link;
-    Dial(Style& f,Piano& p,int index,Colour c):style(f),id(index),colour(c){
-        const auto& a=ranges[id];
+    Dial(Style& f,Piano& p,int index,Colour c,int piano):style(f),id(index),which(piano),colour(c){
+        const auto& a=controlsFor(which)[id];
         addAndMakeVisible(knob);addAndMakeVisible(value);
-        knob.setName(a.name);knob.setTitle(labels[id]);knob.setTooltip(tips[id]);
+        knob.setName(a.name);knob.setTitle(labels[id]);knob.setTooltip(help(id,which));
         knob.setColour(Slider::rotarySliderFillColourId,c);
         knob.setMouseDragSensitivity(180);
         knob.setRotaryParameters(1.22f*MathConstants<float>::pi,2.78f*MathConstants<float>::pi,true);
@@ -119,7 +127,7 @@ struct Dial:Component {
         knob.onValueChange=[this]{if(!value.isBeingEdited())refresh();};
         refresh();
     }
-    void refresh(){value.setText(valueText(id,float(knob.getValue())),dontSendNotification);}
+    void refresh(){value.setText(valueText(id,float(knob.getValue()),true,which),dontSendNotification);}
     void paint(Graphics& g) override{
         text(g,style,labels[id],getLocalBounds().withHeight(20),15,paper,Justification::centred);
     }
@@ -134,14 +142,20 @@ struct Envelope:Component {
     Envelope(Piano& a,Style& b):p(a),f(b){}
     void paint(Graphics& g) override{
         auto b=getLocalBounds();g.setColour(tray);g.fillRoundedRectangle(b.toFloat(),3);
-        const float scale=p.val(Release)*.01f;
-        float fast=jlimit(.8f,2350.f,p.val(HighRelease)*scale);
-        float slow=jlimit(.8f,2350.f,p.val(LowRelease)*scale);
+        const int which=p.instrument();
+        const float overall=p.val(Release,which),high=p.val(HighRelease,which),low=p.val(LowRelease,which);
+        if(which && (p.c2Release<=0||p.c6Release<=0)){
+            text(g,f,String::fromUTF8("오디오 대기"),b,15,muted,Justification::centred);
+            return;
+        }
+        const float fast=which?1000.f*jazzRelease(p.c6Release,84,overall,high,low):jlimit(.8f,2350.f,high*overall*.01f);
+        const float slow=which?1000.f*jazzRelease(p.c2Release,36,overall,high,low):jlimit(.8f,2350.f,low*overall*.01f);
         auto legend=[&](int x,Colour c,String n,float v){
             g.setColour(c);g.fillRect(x,13,10,3);
             text(g,f,n+"  "+String(v,1)+" ms",{x+17,3,142,23},14,c);
         };
-        legend(14,cyan,String::fromUTF8("고역"),fast);legend(171,gold,String::fromUTF8("저역"),slow);
+        legend(14,cyan,which?String::fromUTF8("고역 C6"):String::fromUTF8("고역"),fast);
+        legend(171,gold,which?String::fromUTF8("저역 C2"):String::fromUTF8("저역"),slow);
         text(g,f,String::fromUTF8("건반을 뗀 뒤"),{getWidth()-125,3,112,23},13,muted,Justification::centredRight);
         const int x0=14,y0=34,x1=getWidth()-14,y1=getHeight()-22;
         float top=std::max(fast,slow),unit=std::pow(10.f,std::floor(std::log10(top)));
@@ -233,6 +247,10 @@ struct Panel:Component,private Timer {
     Piano& p;
     Style f;
     std::array<std::unique_ptr<Dial>,Count> dials;
+    TextButton hikari{instruments[0]},jazz{instruments[1]};
+    int which=-1;
+    int lastUsed[2]{};
+    bool wasReady=false;
     Envelope envelope;
     Keyboard keyboard;
     TextButton prev{"<"},next{">"},select{"Original"},original{String::fromUTF8("초기화")},stop{String::fromUTF8("음 끄기")};
@@ -244,10 +262,17 @@ struct Panel:Component,private Timer {
     const Rect left{14,69,460,292},right{484,69,398,292},bottom{14,371,868,189};
     Panel(Piano& owner):p(owner),envelope(p,f),keyboard(f,p){
         setLookAndFeel(&f);setOpaque(true);
-        for(int i=0;i<Count;i++){
-            dials[i]=std::make_unique<Dial>(f,p,i,i==LowRelease?gold:i==Body||i==Tune?gold:i==Brightness||i==Velocity?violet:cyan);
-            addAndMakeVisible(*dials[i]);
+        for(auto* tab:{&hikari,&jazz}){
+            addAndMakeVisible(*tab);
+            tab->setColour(TextButton::buttonColourId,tray);
+            tab->setColour(TextButton::buttonOnColourId,control);
+            tab->setColour(TextButton::textColourOffId,muted);
+            tab->setColour(TextButton::textColourOnId,cyan);
+            tab->setMouseCursor(MouseCursor::PointingHandCursor);
+            tab->setTooltip(tab==&jazz?String::fromUTF8("자연스러운 여운의 재즈 피아노"):String::fromUTF8("짧고 또렷한 릴리즈 컷 피아노"));
+            tab->onClick=[this,tab]{p.setInstrument(tab==&jazz?1:0);timerCallback();};
         }
+        bind(p.instrument());
         addAndMakeVisible(envelope);addAndMakeVisible(keyboard);
         for(auto* b:{&prev,&next,&select,&original,&stop}){
             addAndMakeVisible(*b);b->setWantsKeyboardFocus(false);
@@ -262,20 +287,35 @@ struct Panel:Component,private Timer {
         original.onClick=[this]{load(0);};
         select.onClick=[this]{
             PopupMenu m;m.setLookAndFeel(&f);
-            for(size_t i=0;i<patches.size();i++)m.addItem((int)i+1,patches[i].name,true,(int)i==choice);
+            const auto& group=patchesFor(which);
+            for(size_t i=0;i<group.size();i++)m.addItem((int)i+1,group[i].name,true,(int)i==choice);
             m.showMenuAsync(PopupMenu::Options().withTargetComponent(select).withMinimumWidth(select.getWidth()).withParentComponent(this),
-              [safe=Component::SafePointer<Panel>(this)](int n){if(safe&&n>0)safe->load(n-1);});
+              [safe=Component::SafePointer<Panel>(this),bank=which](int n){if(safe&&n>0&&bank==safe->p.instrument())safe->load(n-1);});
         };
         stop.onClick=[this]{p.panic=true;};
         setSize(W,H);timerCallback();startTimerHz(30);
     }
     ~Panel() override{stopTimer();p.audition=0;setLookAndFeel(nullptr);}
     void load(int i){p.loadPatch(i);timerCallback();envelope.repaint();}
+    void bind(int target){
+        if(which>=0)lastUsed[which]=lastPreset;
+        which=target;choice=-2;lastPreset=lastUsed[which];
+        hikari.setToggleState(which==0,dontSendNotification);
+        jazz.setToggleState(which==1,dontSendNotification);
+        for(int i=0;i<Count;i++){
+            auto colour=i==LowRelease||i==Body||i==Tune?gold:i==Brightness||i==Velocity?violet:cyan;
+            dials[i]=std::make_unique<Dial>(f,p,i,colour,which);
+            addAndMakeVisible(*dials[i]);
+        }
+        resized();repaint();
+    }
     void timerCallback() override{
+        if(auto selected=p.instrument();which!=selected)bind(selected);
+        if(p.ready!=wasReady){wasReady=p.ready;envelope.repaint();}
         int id=p.currentPatch();
         if(id!=choice){
             choice=id;if(id>=0)lastPreset=id;
-            select.setButtonText(id<0?"Custom":patches[(size_t)id].name);
+            select.setButtonText(id<0?"Custom":patchesFor(which)[(size_t)id].name);
         }
         for(int i=0;i<3;i++){
             auto v=p.val(i);if(v!=last[i]){last[i]=v;envelope.repaint();}
@@ -288,6 +328,7 @@ struct Panel:Component,private Timer {
         repaint(520,371,357,53);repaint(18,373,371,34);repaint(22,517,840,42);
     }
     void resized() override{
+        hikari.setBounds(136,16,112,34);jazz.setBounds(252,16,108,34);
         prev.setBounds(425,16,33,34);select.setBounds(462,16,178,34);next.setBounds(644,16,33,34);
         original.setBounds(692,16,87,34);stop.setBounds(786,16,96,34);
         envelope.setBounds(26,112,436,111);
@@ -305,10 +346,9 @@ struct Panel:Component,private Timer {
             g.setColour(bg);g.fillRect(12+8*i,16,7,21);
             g.setColour(Colour(0xff5e6b82));g.fillRect(13+8*i,16,5,19);
         }
-        text(g,f,"MONGINST",{70,7,164,22},14,cyan,Justification::centredLeft,true);
-        text(g,f,"Hikari Grand",{69,25,320,30},24,paper,Justification::centredLeft,true);
+        text(g,f,"MONGINST",{60,16,75,34},15,cyan,Justification::centredLeft,true);
         text(g,f,String::fromUTF8("프리셋"),{338,16,77,34},15,muted,Justification::centredRight);
-        section(g,f,left,String::fromUTF8("릴리즈 컷"));
+        section(g,f,left,String::fromUTF8(which?"건반별 릴리즈":"릴리즈 컷"));
         section(g,f,right,String::fromUTF8("터치와 음색"));
         section(g,f,bottom,String::fromUTF8("건반"));
         text(g,f,"RELEASE",{285,69,174,31},13,muted,Justification::centredRight);
@@ -316,7 +356,7 @@ struct Panel:Component,private Timer {
         g.setColour(edge);g.drawHorizontalLine(229,495,870);
         text(g,f,String::fromUTF8("A0  –  C8"),{87,372,145,31},14,muted);
         int notes=(int)p.voices.load();
-        text(g,f, String(notes)+" / 96", {234,372,130,31},14,notes?cyan:muted);
+        text(g,f, String(notes)+(which?" / 192":" / 96"), {234,372,130,31},14,notes?cyan:muted);
         text(g,f,String::fromUTF8("발음 수"),{173,372,62,31},14,muted);
         text(g,f,"OUT",{540,372,47,31},13,muted);
         for(int c=0;c<2;c++){
@@ -338,7 +378,7 @@ struct Panel:Component,private Timer {
         text(g,f,p.ready?String(roundToInt(p.getSampleRate()))+" Hz   /   Stereo":String::fromUTF8("오디오 대기"),{42,520,280,38},14,muted);
         auto tip=String(String::fromUTF8("노브 두 번 클릭  초기화     /     숫자 두 번 클릭  직접 입력"));
         if(keyboard.hover>=0)tip=MidiMessage::getMidiNoteName(keyboard.hover,true,true,4)+"    MIDI "+String(keyboard.hover);
-        else for(int i=0;i<Count;i++)if(dials[i]->isMouseOverOrDragging(true)){tip=tips[i];break;}
+        else for(int i=0;i<Count;i++)if(dials[i]->isMouseOverOrDragging(true)){tip=help(i,which);break;}
         text(g,f,tip,{269,520,601,38},14,muted,Justification::centredRight);
     }
 };

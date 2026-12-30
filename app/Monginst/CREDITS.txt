@@ -1,4 +1,4 @@
-Monginst   /   Hikari Grand
+Monginst   /   Hikari Grand · Nozomi Jazz
 
 Salamander Grand Piano V3+20161209  ·  Yamaha C5
 Samples and original SFZ by Alexander Holm
@@ -22,6 +22,18 @@ Hikari Grand 제작 내역
 두 라이브러리의 그랜드 피아노 샘플을 건반별로 조합하고 음정과 좌우 균형을
 조정했습니다. 첫 타격의 질감과 음역별 밝기를 다듬고 짧은 릴리스를 적용했습니다.
 건반별 공명과 저음의 좌우 폭을 다듬고, 건반을 누르는 동안의 감쇠를 조절했습니다.
+
+Nozomi Jazz 제작 내역
+
+Salamander Grand Piano V3의 야마하 C5 스테레오 녹음으로 37개 음역에
+각각 네 단계의 타건 세기를 배치했습니다. 음정과 건반별 음량, 좌우 균형을 조절하고
+일부 샘플의 타건 초반에 합성 배음을 섞었습니다. 저음의 기본음과 배음이 잦아드는
+속도를 다듬고 낮은 도에는 다른 저음 건반의 녹음을 조율해 더했습니다.
+고음에 섞인 저주파 잡음과 순간적으로 튀는 피크를 줄였습니다.
+타건 세기에 따라 첫 소리와 뒤따르는 현의 배음을 조절했습니다.
+샘플은 32 kHz 또는 44.1 kHz, 16비트 스테레오입니다.
+참고곡의 녹음과 연주 데이터는 악기에 포함하지 않았습니다.
+
 재배포 시 원본 저작자, 출처, 라이선스와 변경 내역을 함께 전달해 주세요.
 
 VST3 구성 요소
@@ -30,7 +42,7 @@ Monginst 플러그인 코드 · GNU AGPL v3 (Licenses/AGPL-3.0.txt)
 JUCE · Raw Material Software Limited · AGPL v3 (Licenses/JUCE.md)
 VST 3 SDK · Steinberg Media Technologies GmbH · MIT
 TinySoundFont · Bernhard Schelling, Steve Folta · MIT
-  어택과 릴리즈를 샘플 단위로 처리하도록 수정했습니다.
+  어택과 릴리즈를 샘플 단위로 처리하고 샘플을 복사하지 않고 읽도록 수정했습니다.
 Galmuri11 및 Galmuri11 Bold · Lee Minseo · SIL Open Font License 1.1
 
 플러그인 소스는 Hwaddoru-<version>-source.zip의 app/Monginst에 있습니다.

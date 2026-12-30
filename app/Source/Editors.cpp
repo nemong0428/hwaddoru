@@ -260,7 +260,7 @@ private:
     bool owns(const Track& t) const { return (monginst?isMonginst(t):t.instrument==library) && t.frozenFile.isEmpty(); }
     // Empty while the track still plays another instrument.
     String playing(const Track& t) const {
-        if (monginst) return isMonginst(t)?patches[0]:String();
+        if (monginst) return isMonginst(t)?soundLabel(t):String();
         return t.samplePatch.isEmpty()&&!patches.isEmpty()?patches[0]:t.samplePatch;
     }
     bool hasBrowser() const { return monginst || patches.size()>1; }
@@ -400,7 +400,7 @@ private:
         if (filtering || !isPositiveAndBelow(row,matches.size()) || matches[row]==current || (trackIndex()<0 && !monginst)) return;
         if (monginst) {
             const Component::SafePointer<SampleEditor> safe(this);
-            const bool loaded=studio.setInstrumentPlugin(setup::monginst(),trackId);
+            const bool loaded=studio.setInstrumentPlugin(setup::monginst(),trackId,patches.indexOf(matches[row]));
             if (!safe) return;
             if (!loaded) { filter(); return; }
             timerCallback();

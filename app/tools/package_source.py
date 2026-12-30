@@ -91,11 +91,11 @@ def add_tree(archive, base, target):
             raise ValueError(f'Unexpected item in source tree: {path}')
         if not path.is_file():
             continue
-        if path.suffix.lower() in ('.exe', '.sf2', '.wav', '.pcm', '.mp3', '.mid', '.bank', '.gz') and (
+        if path.suffix.lower() in ('.exe', '.sf2', '.wav', '.pcm', '.mp3', '.mid', '.bank', '.gz', '.xz') and (
                 (target / rel).as_posix() not in (
                     'app/Assets/Encoders/windows/lame.exe', 'app/Assets/GM/TimGM6mb.sf2',
                     'app/Guide/practice/Mozart-K265.mid', 'app/Guide/practice/Mozart-K265.mp3',
-                    'app/Monginst/Resources/PopCutGrand.bank', 'app/ThirdParty/lame_3.100.orig.tar.gz')):
+                    'app/Monginst/Resources/Monginst.bank.tar.xz', 'app/ThirdParty/lame_3.100.orig.tar.gz')):
             raise ValueError(f'Unreviewed release asset: {path}')
         # macOS returns decomposed Hangul. Windows looks up the exact spelling used by the build scripts.
         member = unicodedata.normalize('NFC', (Path('Hwaddoru-source') / target / rel).as_posix())

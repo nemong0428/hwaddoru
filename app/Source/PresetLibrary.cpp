@@ -1,4 +1,5 @@
 #include "SearchText.h"
+#include "InstrumentLabel.h"
 #include "PresetLibrary.h"
 #include "VelocityControl25.h"
 #include "SetupScan.h"
@@ -51,7 +52,7 @@ String pluginName(const String& xml) {
 }
 
 String voiceName(const Track& t) {
-    if (t.instrument=="vst3") return pluginName(t.pluginXml);
+    if (t.instrument=="vst3") return isMonginst(t) ? soundLabel(t) : pluginName(t.pluginXml);
     if (t.instrument=="gm") return t.midiChannel==10 ? String("GM Drums") : String("GM  ") + MidiMessage::getGMInstrumentName(t.gmProgram);
     if (isSampleLibrary(t.instrument)) return instrumentName(t.instrument) + "  " + samplePatchName(t.instrument,t.samplePatch);
     return instrumentName(t.instrument);

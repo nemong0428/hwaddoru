@@ -150,6 +150,7 @@ struct Preset {
     String kind, patch, title, group;
     int program = 0;
     bool drums = false;
+    int sound = -1; // of Monginst
     String key, searchable, range, pluginXml;
     String displayName, titleKey;
     Roles tags;
@@ -157,7 +158,7 @@ struct Preset {
     bool fits(Role tag) const { return tag==Role::any || tags.test((size_t)tag); }
     bool layerable() const {
         return isSampleLibrary(kind) || kind=="gm" || kind=="sana" ||
-               (kind=="vst3" && (key=="vst3|Vial" || key=="vst3|Monginst") && pluginXml.isNotEmpty());
+               (kind=="vst3" && (key=="vst3|Vial" || sound>=0) && pluginXml.isNotEmpty());
     }
     String shortTitle() const {
         if (source!=vcsl && source!=vsco) return title;
@@ -186,7 +187,7 @@ struct Preset {
     }
     bool loaded(const Track& t) const {
         if (t.instrument != kind || t.frozenFile.isNotEmpty()) return false;
-        if (kind == "vst3") return t.pluginXml == pluginXml;
+        if (kind == "vst3") return t.pluginXml == pluginXml && (sound<0 || monginstSound(t.pluginState)==sound);
         if (kind == "gm")
             return t.gmProgram == program && (t.midiChannel == 10) == drums && t.pluginXml.isEmpty();
         if (isSampleLibrary(kind))
@@ -202,8 +203,9 @@ struct Preset {
         t.samplePatch = patch;
         t.sampleSwitch = -1;
         t.gmProgram = program;
+        // Another sound of Monginst keeps the knobs of both.
+        t.pluginState = sound>=0 ? withMonginstSound(t.pluginXml==pluginXml ? t.pluginState : String(),sound) : String();
         t.pluginXml = pluginXml;
-        t.pluginState.clear();
         t.frozenFile.clear();
         t.freezeStamp.clear();
     }
@@ -264,11 +266,16 @@ std::vector<Preset> buildCatalog(const KnownPluginList* installed=nullptr) {
     if(installed) {
         const auto d=setup::monginst();
         if(File(d.fileOrIdentifier).exists()){
-            add(mong,"vst3",{},monginstSounds()[0],"Piano");
-            auto& p=result.back();
-            p.key="vst3|Monginst";
-            p.pluginXml=d.createXml()->toString();
-            p.searchable+=normalise(ko("Monginst 몽인스트 히카리 그랜드 PopCutGrand 팝컷 그랜드 릴리즈컷 피아노 Jpop piano"));
+            // The first sound had this key before there were others. Favourites still use it.
+            const char* words[]{"히카리 그랜드 PopCutGrand 팝컷 그랜드 릴리즈컷 Jpop","노조미 재즈 Jazz 어쿠스틱 acoustic"};
+            for(int i=0;i<monginstSounds().size();++i){
+                add(mong,"vst3",{},monginstSounds()[i],"Piano");
+                auto& p=result.back();
+                p.key=i?"vst3|Monginst|"+monginstSounds()[i]:String("vst3|Monginst");
+                p.sound=i;
+                p.pluginXml=d.createXml()->toString();
+                p.searchable+=normalise(ko("Monginst 몽인스트 피아노 piano ")+ko(words[i]));
+            }
         }
     }
     if(installed)for(const auto& d:installed->getTypes())
@@ -766,7 +773,8 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
             }
             p->assign(candidate.tracks[(size_t)index]);
             candidate.validateSidechains();
-            const auto error = studio.audio.setProject(candidate);
+            // The sounds of Monginst differ only in their state.
+            const auto error = studio.audio.setProject(candidate, !addTrack && p->sound>=0 && isMonginst(*t));
             if (!studio.audio.processor(index)) {
                 studio.audio.setProject(project, true);
                 studio.refreshInspector();
@@ -850,7 +858,7 @@ bool verifyBrowser10() {
             Track layer;
             p.assign(layer);
             if (!p.loaded(layer) || !layer.clips.empty() || !layer.audioClips.empty() ||
-                !layer.layers.empty() || !layer.pluginState.isEmpty() || !layer.frozenFile.isEmpty()) return false;
+                !layer.layers.empty() || monginstSound(layer.pluginState)!=jmax(0,p.sound) || !layer.frozenFile.isEmpty()) return false;
         }
     }
     auto match=[&](String id,Role tag,StringArray words) {
@@ -861,7 +869,8 @@ bool verifyBrowser10() {
     if (File(setup::monginst().fileOrIdentifier).exists() &&
         (!match("vst3|Monginst",Role::keys,{"Monginst","Hikari Grand",ko("히카리그랜드"),"piano",ko("릴리즈컷")}) ||
          !match("vst3|Monginst",Role::keys,{"popcutgrand",ko("팝컷그랜드")}) ||
-          match("vst3|Monginst",Role::synth,{}))) return false;
+          match("vst3|Monginst",Role::synth,{}) || match("vst3|Monginst",Role::keys,StringArray(ko("노조미"))) ||
+         !match("vst3|Monginst|Nozomi Jazz",Role::keys,{"Monginst",ko("노조미재즈"),"piano"}))) return false;
     if (chips!=2 || found.count()!=std::size(roles)-1 ||
         !match("gm|0",Role::keys,{ko("건반"),"Piano"}) ||
         !match("gm|10",Role::bells,{ko("오르골"),"GM"}) ||

@@ -757,7 +757,7 @@ void Studio::tempoChanged28(){
 // projects must never show a fallback warning.
 static String newPianoStatus(const Project& project,int index,const String& normal={}){
     if(isPositiveAndBelow(index,(int)project.tracks.size())&&project.tracks[(size_t)index].instrument=="gm")
-        return String::fromUTF8("Hikari Grand 로드 실패 · GM 피아노 사용 중 · 악기 → Monginst에서 재시도");
+        return String::fromUTF8("Monginst 로드 실패 · GM 피아노 사용 중 · 악기 → Monginst에서 재시도");
     return normal;
 }
 void Studio::changed(bool refresh,int newPiano){
@@ -1150,7 +1150,7 @@ void Studio::loadChosenPlugin(const PluginDescription& chosen){
     // A saved project needs this entry even if the app never closes normally.
     if(auto list=audio.plugins.createXml())list->writeTo(studioData("plugins.xml"));
 }
-bool Studio::setInstrumentPlugin(const PluginDescription& desc,const String& trackId){
+bool Studio::setInstrumentPlugin(const PluginDescription& desc,const String& trackId,int sound){
     if(!track()||busy())return false;
     int index=selectedTrack;
     if(trackId.isNotEmpty()){
@@ -1164,7 +1164,9 @@ bool Studio::setInstrumentPlugin(const PluginDescription& desc,const String& tra
     auto& t=candidate.tracks[(size_t)index];
     t.grid={};t.drumPads.clear();
     t.instrument="vst3";t.samplePatch.clear();t.sampleSwitch=-1;t.frozenFile.clear();t.freezeStamp.clear();
-    t.pluginXml=desc.createXml()->toString();t.pluginState={};
+    // Another sound of Monginst keeps the knobs of both.
+    t.pluginState=setup::bundledMonginst(desc)&&sound>=0?withMonginstSound(isMonginst(project.tracks[(size_t)index])?t.pluginState:String(),sound):String();
+    t.pluginXml=desc.createXml()->toString();
     candidate.validateSidechains();
     instrumentViews.erase(t.id);
     if(auto found=sampleViews23.find(t.id);found!=sampleViews23.end()&&!(found->second.kind=="monginst"&&setup::bundledMonginst(desc)))
@@ -1175,7 +1177,7 @@ bool Studio::setInstrumentPlugin(const PluginDescription& desc,const String& tra
         showError(error.isEmpty()?tr("Could not load this instrument."):error);return false;
     }
     recordUndo();project=std::move(candidate);dirty=true;
-    refreshInspector();arrangement.repaint();piano.repaint();showStatus(tr("Loaded ")+desc.name+tr(" / existing notes preserved"));
+    refreshInspector();arrangement.repaint();piano.repaint();showStatus(tr("Loaded ")+(sound>=0?soundLabel(project.tracks[(size_t)index]):desc.name)+tr(" / existing notes preserved"));
     return true;
 }
 bool Studio::setSamplePatch(const String& trackId, const String& library, const String& patch) {

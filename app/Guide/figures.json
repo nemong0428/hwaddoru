@@ -434,7 +434,7 @@
     "caption": "왼쪽이 Monginst에 들어 있는 음색 목록입니다. 오른쪽에서 고른 음색의 음량과 Reverb를 조절합니다.",
     "after": 1
   },
-  "sound-16": {
+  "sound-17": {
     "file": "DrumSampler.png",
     "caption": "음량, 팬, 음정과 재생 구간을 패드마다 따로 정합니다.",
     "after": 1

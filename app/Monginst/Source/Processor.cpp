@@ -9,40 +9,54 @@
 #include "Data.h"
 namespace mong {
 using namespace juce;
-String valueText(int i,float x,bool unit){
+String valueText(int i,float x,bool unit,int which){
+    const auto& spec=controlsFor(which)[i];
     if (std::abs(x)<.0005f) x=0;
     if(i==Pan&&unit) return x==0 ? "C" : String(x<0?"L ":"R ")+String(roundToInt(std::abs(x)));
-    String v(x,ranges[i].step<1?1:0);
-    if(ranges[i].lo<0&&x>0)v="+"+v;
-    return v+(unit?String(" ")+ranges[i].unit:String());
+    String v(x,spec.step<1?1:0);
+    if(spec.lo<0&&x>0)v="+"+v;
+    return v+(unit?String(" ")+spec.unit:String());
 }
 static AudioProcessorValueTreeState::ParameterLayout parameters(){
     AudioProcessorValueTreeState::ParameterLayout layout;
-    for(int i=0;i<Count;i++){
-        auto& a=ranges[i];NormalisableRange<float> r(a.lo,a.hi);
+    for(int which:{0,1})for(int i=0;i<Count;i++){
+        auto& a=controlsFor(which)[i];NormalisableRange<float> r(a.lo,a.hi);
         r.setSkewForCentre(a.centre);
         auto attr=AudioParameterFloatAttributes().withLabel(a.unit)
-            .withStringFromValueFunction([i](float x,int){return valueText(i,x,false);})
+            .withStringFromValueFunction([i,which](float x,int){return valueText(i,x,false,which);})
             .withValueFromStringFunction([](const String& s){return s.getFloatValue();});
         layout.add(std::make_unique<AudioParameterFloat>(ParameterID(a.id,1),a.name,r,a.def,attr));
     }
+    layout.add(std::make_unique<AudioParameterChoice>(ParameterID("instrument",1),"Instrument",
+               StringArray{instruments[0],instruments[1]},0));
     return layout;
 }
 Piano::Piano():AudioProcessor(BusesProperties().withOutput("Output",AudioChannelSet::stereo(),true)),
                state(*this,nullptr,"MonginstPiano",parameters()){
-    for(int i=0;i<Count;i++)raw[i]=state.getRawParameterValue(ranges[i].id);
+    selected=state.getRawParameterValue("instrument");
+    for(int which:{0,1})for(int i=0;i<Count;i++)
+        raw[which][i]=state.getRawParameterValue(controlsFor(which)[i].id);
+}
+void Piano::setInstrument(int which){
+    if(!isPositiveAndBelow(which,2)||instrument()==which)return;
+    auto* p=state.getParameter("instrument");
+    p->beginChangeGesture();p->setValueNotifyingHost((float)which);p->endChangeGesture();
 }
 void Piano::loadPatch(int n){
-    if(!isPositiveAndBelow(n,(int)patches.size()))return;
+    const int which=instrument();
+    const auto& table=patchesFor(which);
+    if(!isPositiveAndBelow(n,(int)table.size()))return;
     for(int i=0;i<Count;i++){
-        auto* p=state.getParameter(ranges[i].id);
-        p->beginChangeGesture();p->setValueNotifyingHost(p->convertTo0to1(patches[n].v[i]));p->endChangeGesture();
+        auto* p=state.getParameter(controlsFor(which)[i].id);
+        p->beginChangeGesture();p->setValueNotifyingHost(p->convertTo0to1(table[n].v[i]));p->endChangeGesture();
     }
 }
 int Piano::currentPatch() const{
-    for(size_t n=0;n<patches.size();n++){
+    const int which=instrument();
+    const auto& table=patchesFor(which);
+    for(size_t n=0;n<table.size();n++){
         bool ok=true;
-        for(int i=0;i<Count;i++)if(std::abs(val(i)-patches[n].v[i])>.001f){ok=false;break;}
+        for(int i=0;i<Count;i++)if(std::abs(val(i,which)-table[n].v[i])>.001f){ok=false;break;}
         if(ok)return (int)n;
     }
     return -1;
@@ -54,10 +68,21 @@ void Piano::setStateInformation(const void* ptr,int size){
     if(ptr==nullptr||size<=0||size>1024*1024)return;
     if(auto doc=getXmlFromBinary(ptr,size);doc&&doc->hasTagName(state.state.getType())){
         auto tree=ValueTree::fromXml(*doc);
-        for(auto& r:ranges){
-            auto c=tree.getChildWithProperty("id",r.id);
-            if(!c.isValid()||!c.hasProperty("value")||!std::isfinite(float(c.getProperty("value"))))return;
-        }
+        // A missing control takes its default: projects from before Nozomi Jazz have only the
+        // first eleven, and a new track names nothing but its sound. replaceState would
+        // otherwise keep whatever this instance played before.
+        const auto complete=[&](const char* id,float usual){
+            auto c=tree.getChildWithProperty("id",id);
+            if(c.isValid())return c.hasProperty("value")&&std::isfinite(float(c.getProperty("value")));
+            ValueTree item("PARAM");
+            item.setProperty("id",id,nullptr);item.setProperty("value",usual,nullptr);
+            tree.appendChild(item,nullptr);
+            return true;
+        };
+        for(int which:{0,1})for(const auto& r:controlsFor(which))if(!complete(r.id,r.def))return;
+        if(!complete("instrument",0))return;
+        const float choice=tree.getChildWithProperty("id","instrument").getProperty("value");
+        if(choice!=0.f&&choice!=1.f)return;
         state.replaceState(tree);
     }
 }
@@ -65,6 +90,13 @@ void Piano::setStateInformation(const void* ptr,int size){
 struct SharedSamples {
     std::mutex lock;
     tsf* source=pianoData.bytes ? tsf_load_memory(pianoData.bytes,pianoData.size) : nullptr;
+    // The samples stay in the plug-in file, shared by every process. Read each page once now,
+    // so that a first note does not wait for the disk on the audio thread.
+    SharedSamples(){
+        volatile unsigned char seen=0;
+        if(source)for(int at=0;at<pianoData.size;at+=4096)seen=pianoData.bytes[at];
+        ignoreUnused(seen);
+    }
     ~SharedSamples(){tsf_close(source);}
 };
 struct Piano::Engine {
@@ -75,7 +107,8 @@ struct Piano::Engine {
     float bass[2]{},top[2]{},bassCoef=0,topCoef=0;
     SmoothedValue<float> gains[5];
     float tuning=0,attack=0,vel=1,fast=0,slow=0;
-    int preview=0;
+    int preview=0,active=0;
+    float overall=100;
     tsf_channel initial{};
     Engine(){
         std::lock_guard<std::mutex> g(samples->lock);
@@ -83,7 +116,16 @@ struct Piano::Engine {
     }
     ~Engine(){std::lock_guard<std::mutex> g(samples->lock);tsf_close(font);}
     bool prepare(Piano& p,double sr){
-        if(!font||sr<8000||sr>768000)return false;
+        if(!font||sr<8000||sr>768000||tsf_get_presetindex(font,0,0)!=0||tsf_get_presetindex(font,0,1)!=1)return false;
+        const auto duration=[this](int key){
+            const auto& jazz=font->presets[1];
+            for(int i=0;i<jazz.regionNum;++i){
+                const auto& r=jazz.regions[i];
+                if(r.lokey<=key&&r.hikey>=key&&r.lovel<=90&&r.hivel>=90)return r.ampenv.release;
+            }
+            return 0.f;
+        };
+        p.c2Release=duration(36);p.c6Release=duration(84);
         tsf_set_output(font,TSF_STEREO_UNWEAVED,roundToInt(sr),0);
         if(!tsf_set_max_voices(font,maxVoices)||!tsf_channel_init(font,previewChannel))return false;
         for(int i=0;i<=previewChannel;++i)tsf_channel_set_presetindex(font,i,0);
@@ -98,20 +140,30 @@ struct Piano::Engine {
         for(int i=0;i<font->voiceNum;++i)font->voices[i].playingPreset=-1;
         for(int c=0;c<=previewChannel;++c)font->channels->channels[c]=initial;
         bass[0]=bass[1]=top[0]=top[1]=0;
-        tuning=0;preview=0;
+        tuning=0;preview=0;active=0;
     }
     void sync(Piano& p,bool init=false){
+        if(const int wanted=p.instrument();wanted!=active){
+            active=wanted;
+            for(int c=0;c<=previewChannel;++c){
+                tsf_channel_sounds_off_all(font,c);
+                tsf_channel_set_presetindex(font,c,active);
+            }
+            preview=0;
+        }
         auto read=[&](int i){
-            auto x=p.val(i);const auto& r=ranges[i];
+            auto x=p.val(i,active);const auto& r=controlsFor(active)[i];
             return !std::isfinite(x)||std::abs(x-r.def)<.0008f?r.def:jlimit(r.lo,r.hi,x);
         };
-        float scale=read(Release)/100.f;
+        overall=read(Release);
+        float scale=overall/100.f;
         auto duration=[&](int i){
             const float time=read(i);
             if(time==ranges[i].def&&scale==1.f)return 0.f; // exact SF2 timecents
             return jlimit(.0008f,2.35f,time*.001f*scale);
         };
-        fast=duration(HighRelease);slow=duration(LowRelease);
+        fast=active?read(HighRelease):duration(HighRelease);
+        slow=active?read(LowRelease):duration(LowRelease);
         attack=read(Attack)*.001f;vel=read(Velocity)*.01f;
         float t=read(Tune)*.01f;
         if(t!=tuning){
@@ -130,6 +182,10 @@ struct Piano::Engine {
     }
     void setRelease(tsf_voice& v) const{
         auto base=v.region->ampenv.release;
+        if(v.playingPreset==1){
+            v.ampenv.parameters.release=jazzRelease(base,v.playingKey,overall,fast,slow);
+            return;
+        }
         float rel=base<.02f?fast:slow;
         v.ampenv.parameters.release=rel>0?rel:base;
     }
@@ -141,7 +197,7 @@ struct Piano::Engine {
         };
         for(int i=0;i<font->voiceNum;i++){
             auto& v=font->voices[i];
-            if(v.playingPreset<0){if(++slots==4)return;}
+            if(v.playingPreset<0){if(++slots==(active?2:4))return;}
             else if(!victim||rank(v)<rank(*victim))victim=&v;
         }
         if(!victim)return;
@@ -243,7 +299,7 @@ void Piano::processBlock(AudioBuffer<float>& out,MidiBuffer& midi){
         const auto& v=e.font->voices[i];
         if(v.playingPreset>=0){
             if(v.ampenv.segment<TSF_SEGMENT_RELEASE)held[(size_t)v.playingKey]=true;
-            ++n;
+            n+=v.playingPreset==1?2:1;
         }
     }
     voices.store((n+3)/4,std::memory_order_relaxed);

@@ -32,7 +32,7 @@ String searchKey(String key){
         {"오토메이션편집","Automation"},{"레이어","Layer"},{"벨로시티","Velocity"},
         {"리버브","Reverb"},{"딜레이","Delay"},{"플레이리스트","Playlist"},
         {"템포","BPM"},{"파미신스","FAMISYNTH"},{"사나","SANA"},{"바이얼","Vial"},
-        {"몽인스트","Monginst"},{"히카리","Hikari Grand"},{"히카리그랜드","Hikari Grand"},
+        {"몽인스트","Monginst"},{"히카리","Hikari Grand"},{"히카리그랜드","Hikari Grand"},{"노조미","Nozomi Jazz"},{"노조미재즈","Nozomi Jazz"},
         {"팝컷","Hikari Grand"},{"팝컷그랜드","Hikari Grand"},{"popcut","Hikari Grand"},{"popcutgrand","Hikari Grand"},
         {"익스포트","내보내기"},{"피아노롤","Piano Roll"},{"피아노롤편집","Piano Roll"},
         {"스텝그리드","Step Grid"},{"스텝시퀀서","Step Grid"},{"채널랙","Step Grid"},{"드럼샘플러","Drum Sampler"},

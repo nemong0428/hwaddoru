@@ -1399,7 +1399,7 @@ void chooseDefaultPiano(Track& t){
         return;
     }
     t.instrument="vst3";
-    t.pluginXml=piano.createXml()->toString(); // Hikari Grand is its sole program.
+    t.pluginXml=piano.createXml()->toString(); // An empty state plays Hikari Grand.
 }
 bool fallbackNewPiano(Track& t){
     if(t.instrument!="vst3"||t.pluginState.isNotEmpty()||t.frozenFile.isNotEmpty())return false;

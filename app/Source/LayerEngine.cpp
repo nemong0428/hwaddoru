@@ -193,7 +193,7 @@ String layerName(const InstrumentLayer& l){
         auto n=samplePatchName(l.instrument,l.samplePatch);
         return n.isEmpty()||l.instrument=="salamander"?sampleLibraryName(l.instrument):n;
     }
-    if(l.instrument=="monginst")return monginstSounds()[0];
+    if(l.instrument=="monginst")return monginstSounds()[monginstSound(l.state)];
     if(l.instrument=="vial")return "Vial";
     if(l.instrument=="gm")return l.drums?String("GM Drums"):String(MidiMessage::getGMInstrumentName(l.gmProgram));
     return instrumentName(l.instrument);

@@ -1,4 +1,4 @@
-// Embed unmodified local data with the assembler to avoid expanding 73 MB into a C++ initializer.
+// Embed unmodified local data with the assembler to avoid expanding the bank into a C++ initializer.
 asm(R"mn(
 .section __TEXT,__const
 .p2align 4

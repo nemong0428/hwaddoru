@@ -1,6 +1,7 @@
 # 패치는 줄 끝까지 원본과 같아야 적용된다.
 *.patch -text -whitespace
 *.bank binary
+*.xz binary
 *.sf2 binary
 *.sh text eol=lf
 *.cmd -text whitespace=cr-at-eol
