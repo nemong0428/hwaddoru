@@ -369,7 +369,7 @@ public:
             return (v > .05 ? "+" : "") + String(v, 1) + " dB";
         };
         valueFromTextFunction = [](const String& text) {
-            if (text.contains(ko("∞")) || text.containsIgnoreCase("inf")) return -72.;
+            if (text.containsChar(0x221e) || text.containsIgnoreCase("inf")) return -72.;
             return text.replace(ko("−"), "-").getDoubleValue();
         };
         updateText();

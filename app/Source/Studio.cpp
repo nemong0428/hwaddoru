@@ -277,7 +277,7 @@ Studio::Studio():arrangement(*this),piano(*this) {
         return v<=-72?String::fromUTF8("−∞ dB"):(v>.05?"+":"")+String(v,1)+" dB";
     };
     gain.valueFromTextFunction=[](const String& text){
-        if(text.contains(String::fromUTF8("∞"))||text.containsIgnoreCase("inf"))return -72.;
+        if(text.containsChar(0x221e)||text.containsIgnoreCase("inf"))return -72.;
         return text.replace(String::fromUTF8("−"),"-").getDoubleValue();
     };
     pan.setRange(-1,1,.01);pan.setDoubleClickReturnValue(true,0);

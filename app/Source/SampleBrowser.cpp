@@ -1,3 +1,4 @@
+#include "SearchText.h"
 #include "PixelIcons.h"
 #include "EditorStyle21.h"
 #include "SampleBrowser.h"
@@ -34,7 +35,7 @@ struct Entry {
     int64 bytes=0;
     bool matches(const StringArray& query,const String& ext) const {
         if (ext.isNotEmpty() && !directory && ext!=format) return false;
-        for (const auto& word:query) if (word.isNotEmpty() && !terms.contains(word)) return false;
+        for (const auto& word:query) if (word.isNotEmpty() && !holdsText(terms,word)) return false;
         return true;
     }
 };

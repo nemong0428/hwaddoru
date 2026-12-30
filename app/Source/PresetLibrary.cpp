@@ -1,3 +1,4 @@
+#include "SearchText.h"
 #include "PresetLibrary.h"
 #include "VelocityControl25.h"
 #include "SetupScan.h"
@@ -36,7 +37,7 @@ struct Item {
         auto normalize = [](String s){ return displayText(s).toLowerCase().removeCharacters(" -_./"); };
         const auto terms = StringArray::fromTokens(query, " \t", "");
         const auto text = normalize(title + "\n" + group + "\n" + kindName(kind) + "\n" + summary);
-        for (const auto& term : terms) if (term.isNotEmpty() && !text.contains(normalize(term))) return false;
+        for (const auto& term : terms) if (term.isNotEmpty() && !holdsText(text,normalize(term))) return false;
         return true;
     }
 };

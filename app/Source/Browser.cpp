@@ -1,3 +1,4 @@
+#include "SearchText.h"
 #include "PixelIcons.h"
 #include "EditorStyle21.h"
 #include "InstrumentLabel.h"
@@ -174,7 +175,7 @@ struct Preset {
                 if (!fits(Role::bass)) return false;
             } else if (term=="chip" || term=="chiptune" || term=="8bit") {
                 if (!fits(Role::chips)) return false;
-            } else if (!searchable.contains(term)) return false;
+            } else if (!holdsText(searchable,term)) return false;
         }
         return true;
     }
@@ -537,7 +538,7 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
         if (query.isNotEmpty()) {
             auto rank=[&](int id) {
                 const auto& title=catalog[(size_t)id].titleKey;
-                return title==query ? 0 : title.startsWith(query) ? 1 : title.contains(query) ? 2 : 3;
+                return title==query ? 0 : startsWithText(title,query) ? 1 : holdsText(title,query) ? 2 : 3;
             };
             std::stable_sort(visible.begin(),visible.end(),[&](int a,int b){return rank(a)<rank(b);});
         }
