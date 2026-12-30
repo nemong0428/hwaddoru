@@ -37,7 +37,8 @@ struct Item {
         if (query.isEmpty()) return true;
         auto normalize = [](String s){ return displayText(s).toLowerCase().removeCharacters(" -_./"); };
         const auto terms = StringArray::fromTokens(query, " \t", "");
-        const auto text = normalize(title + "\n" + group + "\n" + kindName(kind) + "\n" + summary);
+        const auto text = normalize(title + "\n" + group + "\n" + kindName(kind) + "\n" + summary + "\n" +
+                                    instrument.fromFirstOccurrenceOf("|",false,false));
         for (const auto& term : terms) if (term.isNotEmpty() && !holdsText(text,normalize(term))) return false;
         return true;
     }
@@ -523,7 +524,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         const auto& t=*studio.track();
         if(t.instrument=="gm")return item.summary.startsWith("GM ");
         const String prefix=t.instrument=="vst3"?preset::pluginName(t.pluginXml):instrumentName(t.instrument);
-        return item.summary==prefix||item.summary.startsWith(prefix+" ");
+        return item.summary==prefix||startsWithText(item.summary,prefix+" ");
     }
     void checkSound(bool selected) {
         updateTarget();

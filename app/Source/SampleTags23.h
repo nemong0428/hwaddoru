@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include <map>
 #include "Language.h"
+#include "SearchText.h"
 #include <vector>
 #include <memory>
 
@@ -94,9 +95,9 @@ struct Tags23 final {
         if(keys.empty())return true;
         auto* list=find(file);
         for(auto& token:keys){
-            bool match=!token.exact&&terms.contains(token.text);
+            bool match=!token.exact&&holdsText(terms,token.text);
             if(!match&&list)for(auto& value:*list){
-                if(token.exact?(token.text.isEmpty()||fold(value)==token.text):fold(value).contains(token.text)){match=true;break;}
+                if(token.exact?(token.text.isEmpty()||fold(value)==token.text):holdsText(fold(value),token.text)){match=true;break;}
             }
             if(match==token.exclude)return false;
         }

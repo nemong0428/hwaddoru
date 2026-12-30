@@ -1,3 +1,4 @@
+#include "SearchText.h"
 #include "Help.h"
 #include "Appearance.h"
 #include "GuidePractice.h"
@@ -21,7 +22,7 @@ struct Topic {
 std::string normalized(const String& text){
     // Compare the entire UTF-8 token, including all syllables of short Hangul queries.
     const auto source=displayText(text);
-    auto result=(source.isEmpty()?text:source).toLowerCase().replace(ko("Ⅱ"),"ii").replace(ko("ⅱ"),"ii").toStdString();
+    auto result=replaceText(replaceText((source.isEmpty()?text:source).toLowerCase(),ko("Ⅱ"),"ii"),ko("ⅱ"),"ii").toStdString();
     std::erase_if(result,[](char c){return c==' '||c=='\t'||c=='\n'||c=='\r'||c=='-'||c=='_'||c=='.';});
     return result;
 }
@@ -59,7 +60,7 @@ const std::vector<Topic>& topics(){
                 t.id=prefix+"-"+String(++n);t.shelf=shelf;t.number=n;t.group=group;
                 t.title=item["title"].toString();t.intro=item["intro"].toString();
                 if(t.intro=="@HWADDORU_VERSION@")t.intro="Hwaddoru "+String(JUCE_APPLICATION_VERSION_STRING);
-                if(prefix=="manual"&&t.title.startsWith(ko("용어집"))){
+                if(prefix=="manual"&&startsWithText(t.title,ko("용어집"))){
                     t.group=ko("용어집");t.number=++glossary;
                 }
                 auto fig=figures.getProperty(Identifier(t.id),var());
@@ -73,6 +74,7 @@ const std::vector<Topic>& topics(){
                 // Keep searches for the old piano name working even when split into words.
                 if(t.lookup.find("hikarigrand")!=std::string::npos)
                     t.lookup+=normalized(ko("히카리그랜드 팝컷그랜드 PopCutGrand"));
+                if(t.lookup.find("nozomijazz")!=std::string::npos)t.lookup+=normalized(ko("노조미재즈"));
             }
         };
         read(learn_json,learn_jsonSize,0,"learn",ko("기초 수업"));
@@ -278,7 +280,7 @@ public:
         g.setColour(chosen?accent:Colour(0xffb0a7c5));g.setFont(FontOptions(13));
         g.drawText(number,10,0,24,getHeight(),Justification::centredLeft);
         g.setColour(chosen?accent:ink);g.setFont(FontOptions(15,chosen?Font::bold:Font::plain));
-        const auto title=getButtonText().replace(ko("용어집 · "),"");
+        const auto title=replaceText(getButtonText(),ko("용어집 · "),"");
         g.drawFittedText(title,36,2,getWidth()-40,getHeight()-4,Justification::centredLeft,2,.94f);
     }
 };

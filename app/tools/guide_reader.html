@@ -88,7 +88,7 @@ const previewLink=URL.createObjectURL(new Blob([Uint8Array.from(atob(preview.spl
 const byId=id=>chapters.find(c=>c.id===id);
 const index=chapters.map(c=>{
   const text=clean([c.title,c.intro,c.fig?.caption,...c.sections.flatMap(s=>[s.heading,s.body])].join(' '));
-  return text.includes('hikarigrand')?text+clean('히카리그랜드 팝컷그랜드 PopCutGrand'):text;
+  return text+(text.includes('hikarigrand')?clean('히카리그랜드 팝컷그랜드 PopCutGrand'):'')+(text.includes('nozomijazz')?clean('노조미재즈'):'');
 });
 const last=tabs.map((_,i)=>chapters.find(c=>c.tab===i)), offsets=new Map();
 let active=0,current=null,results=[],words=[],scale=17;

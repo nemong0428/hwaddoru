@@ -1,3 +1,4 @@
+#include "SearchText.h"
 #include "PixelIcons.h"
 #include "SetupScan.h"
 #include "Isolated22.h"
@@ -370,7 +371,7 @@ public:
         };
         valueFromTextFunction = [](const String& text) {
             if (text.containsChar(0x221e) || text.containsIgnoreCase("inf")) return -72.;
-            return text.replace(ko("−"), "-").getDoubleValue();
+            return replaceText(text,ko("−"),"-").getDoubleValue();
         };
         updateText();
     }

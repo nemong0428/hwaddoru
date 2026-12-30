@@ -96,6 +96,8 @@ public:
     // Reads the settings a plug-in started with, before its window can change them.
     void keepDefaults(const juce::AudioProcessor*);
     void adoptStates(const Project&);
+    // For another sound of the same plug-in. Only what differs between the two is loaded.
+    juce::String switchSound(const Project& current,const Project& next);
     int ownerIndex25(const juce::AudioProcessor*)const;
     int faultCount22()const;
     std::vector<ProcessorRow25> processorRows25()const;

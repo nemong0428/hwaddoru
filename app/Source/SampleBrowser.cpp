@@ -1009,6 +1009,9 @@ bool verifySampleBrowser10() {
     const auto& row=all.result.items[1];
     if(row.file!=f || !row.matches({"check02","tests"},"WAV") || row.matches({"check"},"MP3") ||
        row.matches({"other"},"") || extension(root.getChildFile("a.aif"))!="AIFF")return false;
+    const Tags23 tags;
+    if(!tags.matches(f,ko("노조미재즈"),Tags23::query(ko("조미"))) || tags.matches(f,ko("노이즈"),Tags23::query(ko("노조미"))) ||
+       !tags.matches(f,ko("노이즈"),Tags23::query(ko("-노조미"))))return false;
     if(dragFile(dragInfo(f))!=f || dragFile(dragInfo(root.getChildFile("skip.txt")))!=File() ||
        dragFile(var("not an internal drag"))!=File())return false;
     auto store=root.getChildFile("preferences.json");

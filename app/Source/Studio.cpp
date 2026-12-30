@@ -1,3 +1,4 @@
+#include "SearchText.h"
 #include "Folders21.h"
 #include "Isolated22.h"
 #include "SampleBrowser.h"
@@ -278,7 +279,7 @@ Studio::Studio():arrangement(*this),piano(*this) {
     };
     gain.valueFromTextFunction=[](const String& text){
         if(text.containsChar(0x221e)||text.containsIgnoreCase("inf"))return -72.;
-        return text.replace(String::fromUTF8("−"),"-").getDoubleValue();
+        return replaceText(text,String::fromUTF8("−"),"-").getDoubleValue();
     };
     pan.setRange(-1,1,.01);pan.setDoubleClickReturnValue(true,0);
     pan.setTextBoxStyle(Slider::TextBoxRight,false,62,24);
@@ -1165,13 +1166,14 @@ bool Studio::setInstrumentPlugin(const PluginDescription& desc,const String& tra
     t.grid={};t.drumPads.clear();
     t.instrument="vst3";t.samplePatch.clear();t.sampleSwitch=-1;t.frozenFile.clear();t.freezeStamp.clear();
     // Another sound of Monginst keeps the knobs of both.
-    t.pluginState=setup::bundledMonginst(desc)&&sound>=0?withMonginstSound(isMonginst(project.tracks[(size_t)index])?t.pluginState:String(),sound):String();
+    const bool sameLibrary=setup::bundledMonginst(desc)&&sound>=0&&isMonginst(project.tracks[(size_t)index]);
+    t.pluginState=setup::bundledMonginst(desc)&&sound>=0?withMonginstSound(sameLibrary?t.pluginState:String(),sound):String();
     t.pluginXml=desc.createXml()->toString();
     candidate.validateSidechains();
     instrumentViews.erase(t.id);
     if(auto found=sampleViews23.find(t.id);found!=sampleViews23.end()&&!(found->second.kind=="monginst"&&setup::bundledMonginst(desc)))
         sampleViews23.erase(found);
-    const auto error=audio.setProject(candidate,true);
+    const auto error=sameLibrary?audio.switchSound(project,candidate):audio.setProject(candidate,true);
     if(!audio.processor(index)){
         audio.setProject(project,true);refreshInspector();
         showError(error.isEmpty()?tr("Could not load this instrument."):error);return false;

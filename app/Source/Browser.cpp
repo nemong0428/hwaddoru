@@ -27,8 +27,8 @@ Colour sourceColour(int index) {
 
 // Normalise separators for names like "8-bit", "VSCO 2" and "FAMISYNTH-II".
 String normalise(const String& text) {
-    return displayText(text).toLowerCase().replace(String::fromUTF8("Ⅱ"), "ii")
-            .replace(String::fromUTF8("ⅱ"), "ii").removeCharacters(ko(" -_./&·,()'’–—"));
+    return replaceText(replaceText(displayText(text).toLowerCase(), ko("Ⅱ"), "ii"), ko("ⅱ"), "ii")
+            .removeCharacters(ko(" -_./&·,()'’–—"));
 }
 
 // Roles describe the existing patches. Membership is intentionally plural, e.g.
@@ -187,7 +187,7 @@ struct Preset {
     }
     bool loaded(const Track& t) const {
         if (t.instrument != kind || t.frozenFile.isNotEmpty()) return false;
-        if (kind == "vst3") return t.pluginXml == pluginXml && (sound<0 || monginstSound(t.pluginState)==sound);
+        if (kind == "vst3") return sound<0 ? t.pluginXml == pluginXml : isMonginst(t) && monginstSound(t.pluginState)==sound;
         if (kind == "gm")
             return t.gmProgram == program && (t.midiChannel == 10) == drums && t.pluginXml.isEmpty();
         if (isSampleLibrary(kind))
@@ -195,6 +195,8 @@ struct Preset {
         return true;
     }
     void assign(Track& t) const {
+        // Another sound of Monginst keeps the knobs of both. The saved plug-in path may be old.
+        const bool sameLibrary = sound>=0 && isMonginst(t);
         // Only GM drums require a reserved channel. Preserve other channel routing and MIDI events.
         if (drums) t.midiChannel = 10;
         else if (t.midiChannel == 10 && (t.instrument == "gm" || kind == "gm")) t.midiChannel = 0;
@@ -203,8 +205,7 @@ struct Preset {
         t.samplePatch = patch;
         t.sampleSwitch = -1;
         t.gmProgram = program;
-        // Another sound of Monginst keeps the knobs of both.
-        t.pluginState = sound>=0 ? withMonginstSound(t.pluginXml==pluginXml ? t.pluginState : String(),sound) : String();
+        t.pluginState = sound>=0 ? withMonginstSound(sameLibrary ? t.pluginState : String(),sound) : String();
         t.pluginXml = pluginXml;
         t.frozenFile.clear();
         t.freezeStamp.clear();
@@ -774,7 +775,8 @@ class LibraryBrowser final : public Component, private ListBoxModel, private Tim
             p->assign(candidate.tracks[(size_t)index]);
             candidate.validateSidechains();
             // The sounds of Monginst differ only in their state.
-            const auto error = studio.audio.setProject(candidate, !addTrack && p->sound>=0 && isMonginst(*t));
+            const auto error = !addTrack && p->sound>=0 && isMonginst(*t) ? studio.audio.switchSound(project,candidate)
+                                                                          : studio.audio.setProject(candidate);
             if (!studio.audio.processor(index)) {
                 studio.audio.setProject(project, true);
                 studio.refreshInspector();

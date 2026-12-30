@@ -1,3 +1,5 @@
+#include "Folders21.h"
+#include "SearchText.h"
 #include "Isolated22.h"
 #include "ProjectFile27.h"
 #if __has_include("AudioTests23.inc")
@@ -333,6 +335,10 @@ bool runSelfTests(const File& dir){
     check(verifyEq09(),"Parametric EQ, transitions, analyzer and project persistence");
     check(verifyPiano09(),"Piano Roll selection modes, gesture tools and controller edits");
     check(verifyPianoUpgrade(),"Multi-part Piano Roll selection, constrained edits and per-note pan");
+    const auto u8=[](const char* text){return String::fromUTF8(text);};
+    check(!folders21::contains(u8("간주/기타"),u8("가사"))&&folders21::contains(u8("가사/기타"),u8("가사"))&&
+          !holdsText(u8("몽인스트"),u8("노조미"))&&holdsText(u8("몽인스트"),u8("인스"))&&!startsWithText(u8("용량"),u8("용어집"))&&
+          replaceText(u8("‘가Ⅱ’"),u8("Ⅱ"),"ii")==u8("‘가ii’"),"Korean folder names and words match on whole characters");
     check(verifyPlaylistUpgrade(),"Time selection, split envelopes, folders and range ripple across tempo maps");
     check(verifyAutomationClips(),"Automation curves, clip slicing, track folders, per-note pan, v7 migration and overlap guards");
     check(verifyAutomationEngine(),"Automated mixer, seek, render and native per-note pan");

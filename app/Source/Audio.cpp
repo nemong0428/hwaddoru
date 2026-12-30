@@ -2000,6 +2000,11 @@ void AudioEngine::adoptStates(const Project& p){
         rack(r->rack,t.inserts);
     }
 }
+String AudioEngine::switchSound(const Project& current,const Project& next){
+    adoptStates(current);
+    const ScopedValueSetter<bool> inPlace(restoreInPlace,true);
+    return setProject(next,true);
+}
 void AudioEngine::keepDefaults(const AudioProcessor* p){
     const ScopedLock lock(configurationGuard);
     auto read=[](AudioProcessor& proc,const String& state,String& defaults){

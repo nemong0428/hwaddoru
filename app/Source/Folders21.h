@@ -1,5 +1,6 @@
 #pragma once
 #include "Model.h"
+#include "SearchText.h"
 
 namespace hw::folders21 {
 using juce::String;
@@ -29,7 +30,7 @@ inline bool valid(const String& path){
 inline bool contains(const String& path,const String& parent){
     if(parent.isEmpty())return false;
     if(path==parent)return true;
-    return path.startsWith(parent)&&path[parent.length()]=='/'&&valid(path);
+    return startsWithText(path,parent)&&path[parent.length()]=='/'&&valid(path);
 }
 inline String parent(const String& path){
     const int slash=path.lastIndexOfChar('/');
