@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 # HWADDORU_RELEASE is the version people see and the packaging scripts read. A test
 # release may add -rc.N there while the native package version stays numeric.
-project(Hwaddoru VERSION 1.0.1 LANGUAGES C CXX)
-set(HWADDORU_RELEASE "1.0.1")
+project(Hwaddoru VERSION 1.0.2 LANGUAGES C CXX)
+set(HWADDORU_RELEASE "1.0.2")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(JUCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../work/deps/JUCE" CACHE PATH "JUCE source directory")

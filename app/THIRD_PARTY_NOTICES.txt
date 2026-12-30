@@ -1,4 +1,4 @@
-Hwaddoru 1.0.1
+Hwaddoru 1.0.2
 Copyright (C) 2026 nemong. https://github.com/nemong0428/hwaddoru
 
 Hwaddoru is licensed under the GNU Affero General Public License, version 3 only,
