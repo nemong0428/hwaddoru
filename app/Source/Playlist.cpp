@@ -1,5 +1,6 @@
 #include "PixelIcons.h"
 #include "InstrumentLabel.h"
+#include "LoopTake11.h"
 #include "Studio.h"
 #include "PlaylistEdits.h"
 #include "SongSections.h"
@@ -457,7 +458,8 @@ void Arrangement::paint(Graphics& g) {
             const bool selected=picked.count({ti,ci})>0||(!selecting&&ti==studio.selectedTrack&&ci==studio.selectedClip);
             const auto tint=c.muted?secondary:colour;
             const auto label=clipBody(g,r,tint,selected,quiet||c.muted,hover25==Part{ti,ci});
-            if(r.getWidth()>22)text(g,(c.muted?String("[M]  "):String())+(c.patternId.isEmpty()?String():String("[L]  "))+c.name,
+            if(r.getWidth()>22)text(g,(c.muted?String("[M]  "):String())+(c.patternId.isEmpty()?String():String("[L]  "))+
+                 (isPositiveAndBelow(c.take,(int)c.takes.size())?"["+String(c.takes[(size_t)c.take].pass)+ko("회차]  "):String())+c.name,
                 r.toNearestInt().reduced(7,0).withTrimmedTop(4).withHeight(17),13,label);
             if(r.getWidth()<=6.f||c.notes.empty())continue;
             g.saveState(); g.reduceClipRegion(r.reduced(3).toNearestInt());
@@ -865,11 +867,26 @@ void Arrangement::mouseDown(const MouseEvent& e){
         m.addItem(2,ko("독립 복제"),canEdit);m.addItem(6,ko("연결 반복"),allMidi&&canEdit);
         m.addItem(8,ko("같은 구간의 모든 악기 반복"),ci>=0&&canEdit);
         m.addItem(7,ko("연결 해제"),ci>=0&&canEdit&&studio.clip()->patternId.isNotEmpty());
+        if(ci>=0&&!studio.clip()->takes.empty()){
+            const auto& c=*studio.clip();
+            PopupMenu takes;
+            for(int i=0;i<(int)c.takes.size();++i)
+                takes.addItem(1000+i,String(c.takes[(size_t)i].pass)+ko("회차    ")+String(loopTake::size(c,i))+ko("음"),canEdit,i==c.take);
+            takes.addSeparator();takes.addItem(1999,ko("선택한 회차만 남기기"),canEdit);
+            m.addSubMenu(ko("녹음 회차"),takes);
+        }
         m.addSeparator();m.addItem(4,ko("여기서 나누기"),canEdit);m.addItem(3,ko("삭제"),canEdit);
         const double at=std::round(beatAt(e.x)/studio.snap)*studio.snap;
         m.showMenuAsync(PopupMenu::Options(),[safe=Component::SafePointer<Arrangement>(this),at,rev=studio.revision()](int r){
             if(!safe||safe->studio.revision()!=rev||safe->studio.busy())return;
             if(r>=(int)Pick::sameTrack&&r<=(int)Pick::search){safe->selectParts((Pick)r);return;}
+            if(r>=1000&&r<=1999&&safe->studio.clip()){
+                auto& s=safe->studio;
+                if(r<1999&&r-1000==s.clip()->take)return;
+                s.checkpoint();s.piano.clearSelection();
+                if(r==1999)loopTake::flatten(*s.clip());else loopTake::choose(*s.clip(),r-1000);
+                s.changed(true);return;
+            }
             if(r==1)safe->studio.openEditor();
             if(r==2)safe->duplicateParts();
             if(r==3)safe->deleteParts();

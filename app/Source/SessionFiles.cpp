@@ -23,7 +23,7 @@ StringArray recent(const File& file){
 template<class Fn> void mediaIn(Project& p,Fn visit){
     for(auto& t:p.tracks){
         for(auto& c:t.audioClips)visit(c.file);
-        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)visit(pad.file);
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)for(auto* path:pad.files())visit(*path);
         if(t.frozenFile.isNotEmpty())visit(t.frozenFile);
         if(t.instrument=="gm"&&t.pluginXml.isNotEmpty())visit(t.pluginXml);
     }
@@ -69,7 +69,7 @@ void replaceMedia27(Project& p,const Replacements27& matches){
             }
         };
         for(auto& c:t.audioClips)replace(c.file);
-        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)replace(pad.file);
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)for(auto* path:pad.files())replace(*path);
         replace(t.frozenFile);
         if(t.instrument=="gm")replace(t.pluginXml);
         if(changed&&t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(p,t);

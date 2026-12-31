@@ -11,6 +11,8 @@ void Studio::watch25(const std::shared_ptr<AudioProcessor>& owner){
         w.trackId=t.id;
         for(int i=0;i<(int)t.inserts.size();++i)
             if(audio.effect(row,i)==owner.get()){w.slotId=t.inserts[(size_t)i].uid;break;}
+        if(row>=0)for(int c=0;c<(int)t.channels.size();++c)for(int i=0;i<(int)t.channels[(size_t)c].inserts.size();++i)
+            if(audio.effect(drumOut::engineIndex(project,row,c),i)==owner.get())w.slotId=t.channels[(size_t)c].inserts[(size_t)i].uid;
     }
     w.fingerprint=w.input?w.input->serial.load():isolate22::editSerial25(owner.get());
 }
@@ -148,6 +150,13 @@ void Studio::continueSave25(){
                     for(auto& a:old.inserts)if(a.uid==fx.uid&&a.xml==fx.xml)put(a.state,fx.state,now);});
                 fx.state=now;
             }
+            for(size_t c=0;c<t.channels.size()&&c<from.channels.size();++c)
+                for(size_t i=0;i<t.channels[c].inserts.size()&&i<from.channels[c].inserts.size();++i){
+                    auto& fx=t.channels[c].inserts[i];const auto& now=from.channels[c].inserts[i].state;
+                    if(fx.state!=now)inHistory(t,[&](Track& old,auto& put){
+                        for(auto& strip:old.channels)for(auto& a:strip.inserts)if(a.uid==fx.uid&&a.xml==fx.xml)put(a.state,fx.state,now);});
+                    fx.state=now;
+                }
         };
         copy(project.master,task.data.master);
         for(size_t i=0;i<project.tracks.size();++i)copy(project.tracks[i],task.data.tracks[i]);

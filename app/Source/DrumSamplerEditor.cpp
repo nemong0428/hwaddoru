@@ -1,5 +1,6 @@
 #include "DrumSamplerEditor.h"
 #include "DrumSampler.h"
+#include "DrumOutputs.h"
 #include "EditorStyle21.h"
 #include "SampleBrowser.h"
 #include "Studio.h"
@@ -46,32 +47,58 @@ bool linkedSample(const String& path) {
 
 // Kit presets are links. A portable relative path takes precedence when the
 // preset and its samples travel together. Keep the original link as a fallback.
-var presetData(const DrumPads& pads, const File& parent) {
+// Version 2 adds the outputs. A kit file names them by number, never by the ID of a
+// channel of the project it was saved from. A kit without outputs stays readable by 1.0.
+// Version 3 adds several samples per pad, velocity ranges, hold and envelopes.
+var presetData(const DrumPads& source, const File& parent, const std::vector<Track>& channels={}) {
+    auto pads=source;
+    Array<var> outputs;
+    for (const auto& c : channels) {
+        bool used=false;
+        const auto key=String(outputs.size()+1);
+        for (const auto& [n,pad] : source) if (pad.output==c.id) { pads[n].output=key; used=true; }
+        if (!used) continue;
+        var item(new DynamicObject());
+        auto* o=item.getDynamicObject();
+        o->setProperty("key",key);
+        o->setProperty("name",c.name);
+        o->setProperty("colour",c.colour.toString());
+        o->setProperty("gain",c.gain);
+        o->setProperty("pan",c.pan);
+        outputs.add(item);
+    }
+    if (outputs.isEmpty()) for (auto& [n,pad] : pads) pad.output.clear();
     var data(new DynamicObject());
     auto* obj = data.getDynamicObject();
     obj->setProperty("format", "HwaddoruDrumKit");
-    obj->setProperty("version", 1);
+    const bool layered = std::any_of(pads.begin(),pads.end(),[](const auto& pad){return !pad.second.plain();});
+    obj->setProperty("version", layered ? 3 : outputs.isEmpty() ? 1 : 2);
+    if (!outputs.isEmpty()) obj->setProperty("outputs", outputs);
     auto rows = encodeDrumPads(pads);
     if (auto* items = rows.getArray()) {
-        for (auto& row : *items) {
+        auto link = [&](const var& row) {
             const auto path = row["file"].toString();
-            if (!linkedSample(path)) continue;
+            if (!linkedSample(path)) return;
             const File sample(path);
             if (sample.isAChildOf(parent))
                 row.getDynamicObject()->setProperty("relative", sample.getRelativePathFrom(parent).replaceCharacter('\\','/'));
+        };
+        for (auto& row : *items) {
+            link(row);
+            if (const auto* more = row["more"].getArray()) for (const auto& sample : *more) link(sample);
         }
     }
     obj->setProperty("pads", rows);
     return data;
 }
 
-bool readPreset(var data, const File& parent, DrumPads& result) {
+bool readPreset(var data, const File& parent, DrumPads& result, std::vector<Track>* outputs=nullptr) {
     if (!data.isObject() || data["format"].toString() != "HwaddoruDrumKit"
-        || !data["version"].isInt() || (int)data["version"] != 1) return false;
+        || !data["version"].isInt() || !isPositiveAndBelow((int)data["version"]-1,3)) return false;
     auto rows = data["pads"];
     auto* items = rows.getArray();
     if (!items || items->isEmpty() || items->size()>128) return false;
-    for (auto& row : *items) {
+    auto locate = [&](const var& row) {
         if (!row.isObject() || !row["file"].isString()) return false;
         auto path = row["file"].toString();
         const auto rel = row["relative"].toString().replaceCharacter('\\','/');
@@ -92,19 +119,69 @@ bool readPreset(var data, const File& parent, DrumPads& result) {
         }
         if (!linkedSample(path)) return false;
         row.getDynamicObject()->setProperty("file",path);
+        return true;
+    };
+    for (const auto& row : *items) {
+        if (!locate(row)) return false;
+        if (const auto* more = row["more"].getArray()) for (const auto& sample : *more) if (!locate(sample)) return false;
     }
     DrumPads next;
     if (!decodeDrumPads(rows, next) || next.size() != (size_t)items->size()) return false;
+    std::map<String,String> ids;
+    std::vector<Track> channels;
+    if ((int)data["version"]==2 || data.hasProperty("outputs")) {
+        const auto* list=data["outputs"].getArray();
+        if (!list || list->size()>drumOut::perKit) return false;
+        for (const auto& row : *list) {
+            const auto key=row["key"].toString(), title=row["name"].toString();
+            const double gain=row["gain"], pan=row["pan"];
+            if (key.isEmpty() || key.length()>16 || title.length()>96 || ids.count(key)
+                || !(gain>=0 && gain<=1.5) || !(pan>=-1 && pan<=1)) return false;
+            auto& c=channels.emplace_back(drumOut::make(title,Colour::fromString(row["colour"].toString())));
+            c.gain=(float)gain; c.pan=(float)pan;
+            ids[key]=c.id;
+        }
+    }
+    // A pad whose output is missing plays in the kit output.
+    for (auto& [key,pad] : next) {
+        const auto found=ids.find(pad.output);
+        pad.output=found==ids.end() || !outputs ? String() : found->second;
+    }
+    if (outputs) *outputs=std::move(channels);
     result = std::move(next);
     return true;
 }
 
+// Copies every sample once. Two files of one name get two names.
+Result copySamples(DrumPads& pads, const File& folder) {
+    if (folder.createDirectory().failed()) return Result::fail(ko("샘플 폴더를 만들 수 없습니다."));
+    std::map<String,String> copied;
+    for (auto& [key,pad] : pads) for (auto* path : pad.files()) {
+        auto [it,fresh]=copied.try_emplace(*path);
+        if (fresh) {
+            const File source(*path);
+            const auto dest=folder.getChildFile(source.getFileName()).getNonexistentSibling();
+            if (!linkedSample(*path) || !source.existsAsFile() || !source.copyFileTo(dest))
+                return Result::fail(ko("샘플을 복사할 수 없습니다.  ")+source.getFileName());
+            it->second=dest.getFullPathName();
+        }
+        *path=it->second;
+    }
+    return Result::ok();
+}
 Result validatePresent(const DrumPads& pads, int& missing) {
     DrumPads present;
     missing = 0;
     for (const auto& [key,pad] : pads) {
-        if (!linkedSample(pad.file) || !File(pad.file).existsAsFile()) ++missing;
-        else present.emplace(key,pad);
+        auto kept=pad;
+        std::vector<DrumSample> found;
+        for (int i=0; i<pad.count(); ++i)
+            if (const auto& s=pad.sample(i); linkedSample(s.file) && File(s.file).existsAsFile()) found.push_back(s);
+            else ++missing;
+        if (found.empty()) continue;
+        static_cast<DrumSample&>(kept)=found.front();
+        kept.more.assign(found.begin()+1,found.end());
+        present.emplace(key,std::move(kept));
     }
     return present.empty() ? Result::ok() : validateDrumKit(present);
 }
@@ -128,11 +205,14 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
     TextButton loadKit{ko("키트 열기")}, saveKit{ko("키트 저장")}, browse{ko("샘플 브라우저")},
                grid{"Step Grid  F6"}, add{ko("+ 샘플 추가")}, previous{"<"}, next{">"},
                clear{ko("비우기")}, preview{ko("미리 듣기")}, reset{ko("초기화")};
-    ComboBox page, choke;
+    ComboBox page, choke, output, layer, stacking, trigger;
+    TextButton layerMenu{"..."}, soundTab{ko("소리")}, velocityTab{ko("세기 · 엔벨로프")};
+    int slot=0, sheet=0;
     TextEditor name;
-    std::array<Slider,5> params;
-    std::array<Rect,5> paramTitles;
-    Rect padsArea, inspector, waveformArea, soundInfo, chokeLabel;
+    std::array<Slider,11> params;
+    std::array<Rect,11> paramTitles;
+    Rect padsArea, inspector, waveformArea, soundInfo, chokeLabel, outputLabel, stackingLabel, triggerLabel;
+    static constexpr int newOutput=1000;
     int pitch=36, hover=-1, dropKey=-1, dragParam=-1;
     bool refreshing=false, active=false, unavailable=false;
     String status, waveformPath;
@@ -179,6 +259,21 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         const auto it = snapshot.find(pitch);
         return it==snapshot.end() ? nullptr : &it->second;
     }
+    // The sample of the pad that the sliders and the waveform show.
+    const DrumSample* sound() const {
+        const auto* pad=current();
+        return pad ? &pad->sample(jlimit(0,pad->count()-1,slot)) : nullptr;
+    }
+    static String rangeText(int low, int high) { return low==high ? String(low) : String(low)+"–"+String(high); }
+    static String gaps(const DrumPad& pad) {
+        StringArray empty;
+        for (int v=1; v<=127; ++v) if (!pad.matching(v)) {
+            const int from=v;
+            while (v<127 && !pad.matching(v+1)) ++v;
+            empty.add(rangeText(from,v));
+        }
+        return empty.joinIntoString(", ");
+    }
     void message(const String& text, bool warn=false) {
         status=text;
         alert=warn;
@@ -188,8 +283,8 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
     }
     void changeListenerCallback(ChangeBroadcaster*) override { repaint(waveformArea); }
     void refreshWave() {
-        const auto* sound=current();
-        const auto path=sound ? sound->file : String();
+        const auto* shown=sound();
+        const auto path=shown ? shown->file : String();
         if (path==waveformPath && !unavailable) return;
         waveformPath=path;
         waveform.clear();
@@ -210,11 +305,13 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         const auto oldKey=pitch;
         const auto oldName=current() ? padTitle(*current()) : String();
         if (t && isPositiveAndBelow(t->grid.pitch,128)) pitch=t->grid.pitch;
+        if (oldKey!=pitch) slot=0;
         if (t && t->drumPads!=snapshot) {
             missing.clear();
             snapshot=t->drumPads;
             for (const auto& [n,pad] : snapshot)
-                if (!linkedSample(pad.file) || !File(pad.file).existsAsFile()) missing.insert(n);
+                for (const auto* path : pad.files())
+                    if (!linkedSample(*path) || !File(*path).existsAsFile()) missing.insert(n);
             page.clear(dontSendNotification);
         }
         if (!page.getNumItems()) {
@@ -230,27 +327,79 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         page.setEnabled(active);
         for (auto* button : {&add,&loadKit,&browse,&grid}) button->setEnabled(active);
         saveKit.setEnabled(active && !snapshot.empty());
-        refreshWave();
         const auto* pad=current();
+        slot=jlimit(0,pad ? pad->count()-1 : 0,slot);
+        refreshWave();
+        layer.clear(dontSendNotification);
+        if (pad) for (int i=0; i<pad->count(); ++i) {
+            const auto& s=pad->sample(i);
+            layer.addItem(String(i+1)+"   "+File(s.file).getFileName()+(pad->count()>1 || s.low>1 || s.high<127
+                          ? "   ["+rangeText(s.low,s.high)+"]" : String()),i+1);
+        }
+        layer.setSelectedId(pad ? slot+1 : 0,dontSendNotification);
+        layer.setEnabled(active && pad);
+        layerMenu.setEnabled(active && pad);
+        stacking.setSelectedId(pad && pad->robin ? 2 : 1,dontSendNotification);
+        stacking.setEnabled(active && pad && pad->count()>1);
+        trigger.setSelectedId(pad && pad->hold ? 2 : 1,dontSendNotification);
+        trigger.setEnabled(active && pad);
         clear.setEnabled(active && pad);
         preview.setEnabled(active && pad && !unavailable);
         name.setEnabled(active && pad);
         reset.setEnabled(active && pad);
         choke.setEnabled(active && pad);
+        output.setEnabled(active && pad);
+        refreshOutputs(t,pad);
         for (auto& slider : params) slider.setEnabled(active && pad);
         if (oldKey!=pitch || (pad && padTitle(*pad)!=oldName) || !name.hasKeyboardFocus(true))
             name.setText(pad ? padTitle(*pad) : String(),false);
         const auto v=pad ? *pad : DrumPad{};
+        const auto& s=v.sample(slot);
         choke.setSelectedId(v.choke+1,dontSendNotification);
         if (!dragOriginal || oldKey!=pitch) {
             dragOriginal.reset();
             dragParam=-1;
-            const std::array<double,5> values{v.gainDb,v.pan*100.,v.tune,v.start*100.,v.end*100.};
+            const std::array<double,11> values{s.gainDb,s.pan*100.,s.tune,s.start*100.,s.end*100.,(double)s.low,(double)s.high,
+                v.attack,v.decay,v.sustain*100.,v.release};
             for (size_t i=0; i<params.size(); ++i) params[i].setValue(values[i],dontSendNotification);
         }
+        params[10].setEnabled(active && pad && pad->hold);
         add.setButtonText(pad ? ko("샘플 교체") : ko("+ 샘플 추가"));
         refreshing=false;
         repaint();
+    }
+    void refreshOutputs(const Track* t, const DrumPad* pad) {
+        output.clear(dontSendNotification);
+        output.addItem(ko("키트 합산"),1);
+        if (!t) return;
+        for (size_t i=0; i<t->channels.size(); ++i) output.addItem(displayText(t->channels[i].name),(int)i+2);
+        output.addSeparator();
+        output.addItem(ko("+ 새 개별 채널"),newOutput);
+        output.setSelectedId(pad ? drumOut::find(*t,pad->output)+2 : 1,dontSendNotification);
+    }
+    void chooseOutput(int id) {
+        auto* t=target();
+        if (!t || !current() || id<1) { refresh(); return; }
+        const int channel=id==newOutput ? (int)t->channels.size() : id-2;
+        if (id!=newOutput && (channel>=(int)t->channels.size()
+            || current()->output==(channel<0 ? String() : t->channels[(size_t)channel].id))) { refresh(); return; }
+        const auto pad=t->drumPads.find(pitch);
+        if (pad==t->drumPads.end() || pad->second!=*current()) { refresh(); return; }
+        if (id==newOutput && !drumOut::room(studio.project,*t)) {
+            refresh();
+            message(ko("개별 채널은 키트마다 32개, 트랙과 합쳐 512개까지"),true);
+            return;
+        }
+        // One undo step makes the channel and connects the pad.
+        studio.checkpoint();
+        if (id==newOutput)
+            t->channels.push_back(drumOut::make(padTitle(pad->second).substring(0,96),
+                trackColours[(t->channels.size()+1)%std::size(trackColours)]));
+        pad->second.output=channel<0 ? String() : t->channels[(size_t)channel].id;
+        const auto title=channel<0 ? ko("키트 합산") : t->channels[(size_t)channel].name;
+        studio.changed(true);
+        refresh();
+        message(padTitle(*current())+ko(" 출력 · ")+title);
     }
     void timerCallback() override {
         const auto* t=track();
@@ -313,6 +462,8 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         dragOriginal=*current();
     }
     void constrainTrim(int i) {
+        if (i==5 && params[5].getValue()>params[6].getValue()) params[6].setValue(params[5].getValue(),dontSendNotification);
+        if (i==6 && params[5].getValue()>params[6].getValue()) params[5].setValue(params[6].getValue(),dontSendNotification);
         if (i!=3 && i!=4) return;
         const double a=params[3].getValue(), b=params[4].getValue();
         if (a>=b) params[(size_t)i].setValue(i==3 ? b-.01 : a+.01,dontSendNotification);
@@ -324,15 +475,22 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         if (dragOriginal && *dragOriginal!=*current()) { refresh(); return; }
         auto pad=*current();
         const auto value=(float)params[(size_t)i].getValue();
+        auto& s=pad.sample(slot);
         switch (i) {
-            case 0: pad.gainDb=value; break;
-            case 1: pad.pan=value/100.f; break;
-            case 2: pad.tune=value; break;
-            case 3: pad.start=jmin(value/100.f,pad.end-.0001f); break;
-            case 4: pad.end=jmax(value/100.f,pad.start+.0001f); break;
+            case 0: s.gainDb=value; break;
+            case 1: s.pan=value/100.f; break;
+            case 2: s.tune=value; break;
+            case 3: s.start=jmin(value/100.f,s.end-.0001f); break;
+            case 4: s.end=jmax(value/100.f,s.start+.0001f); break;
+            case 5: s.low=roundToInt(value); s.high=jmax(s.low,s.high); break;
+            case 6: s.high=roundToInt(value); s.low=jmin(s.low,s.high); break;
+            case 7: pad.attack=value; break;
+            case 8: pad.decay=value; break;
+            case 9: pad.sustain=value/100.f; break;
+            case 10: pad.release=value; break;
             default: return;
         }
-        if (pad.start<0 || pad.end>1 || pad.start>=pad.end) { refresh(); return; }
+        if (s.start<0 || s.end>1 || s.start>=s.end) { refresh(); return; }
         updatePad(pad);
     }
     void finishGesture() {
@@ -343,6 +501,59 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         dragParam=-1;
         if (valid) commitParameter(which);
         else refresh();
+    }
+    void showSheet(int which) {
+        sheet=which;
+        soundTab.setToggleState(!sheet,dontSendNotification);
+        velocityTab.setToggleState(sheet==1,dontSendNotification);
+        for (int i=0; i<(int)params.size(); ++i) params[(size_t)i].setVisible((i>4)==(sheet==1));
+        choke.setVisible(!sheet); output.setVisible(!sheet);
+        stacking.setVisible(sheet==1); trigger.setVisible(sheet==1);
+        repaint();
+    }
+    void addSamples(const Array<File>& files) {
+        auto* t=target();
+        if (!t || !current() || files.isEmpty()) return;
+        auto pad=*current();
+        if (pad.count()+files.size()>DrumPad::most) { message(ko("패드 하나에 샘플 8개까지"),true); return; }
+        auto pads=t->drumPads;
+        for (const auto& f : files) {
+            if (!isAudioFile(f) || !f.existsAsFile()) { message(ko("오디오 파일을 확인하세요.  ")+f.getFileName(),true); return; }
+            pad.more.emplace_back().file=f.getFullPathName();
+        }
+        pads[pitch]=pad;
+        int absent=0;
+        if (auto result=validatePresent(pads,absent); result.failed()) { message(result.getErrorMessage(),true); return; }
+        soundFolder=files.getFirst().getParentDirectory();
+        slot=pad.count()-1;
+        updatePad(pad);
+        showSheet(1);
+        message(ko("샘플 추가됨"));
+    }
+    void showLayerMenu() {
+        const auto* pad=current();
+        if (!target() || !pad) return;
+        PopupMenu menu;
+        menu.addItem(1,ko("샘플 추가…"),pad->count()<DrumPad::most);
+        menu.addItem(2,ko("이 샘플 빼기"),pad->count()>1);
+        menu.addSeparator();
+        menu.addItem(3,ko("세기 구간 고르게 나누기"),pad->count()>1);
+        menu.addItem(4,ko("모두 세기 1–127로"),pad->count()>1);
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&layerMenu),
+            [safe=Component::SafePointer<DrumSamplerEditor>(this),before=*pad,key=pitch](int id) {
+                if (!safe || !id || !safe->target() || safe->pitch!=key || !safe->current() || *safe->current()!=before) return;
+                if (id==1) { safe->choose(Dialog::layer); return; }
+                auto next=before;
+                if (id==2) {
+                    if (safe->slot==0) { static_cast<DrumSample&>(next)=next.more.front(); next.more.erase(next.more.begin()); }
+                    else next.more.erase(next.more.begin()+safe->slot-1);
+                } else for (int i=0; i<next.count(); ++i) {
+                    next.sample(i).low=id==4 ? 1 : 1+127*i/next.count();
+                    next.sample(i).high=id==4 ? 127 : 127*(i+1)/next.count();
+                }
+                safe->updatePad(next);
+                if (id>2) safe->showSheet(1);
+            });
     }
     void clearSelected() {
         auto* t=target();
@@ -367,8 +578,10 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
                 return;
             }
             auto& pad=pads[slots[(size_t)i]];
-            const bool relink=pad.file.isNotEmpty() && !File(pad.file).existsAsFile();
-            pad.file=f.getFullPathName();
+            // Replacing the pad on screen replaces the sample on screen.
+            auto& s=pad.sample(slots[(size_t)i]==pitch ? jmin(slot,pad.count()-1) : 0);
+            const bool relink=(s.file.isNotEmpty() && !File(s.file).existsAsFile()) || pad.count()>1;
+            s.file=f.getFullPathName();
             if (!relink || pad.name.isEmpty()) pad.name=f.getFileNameWithoutExtension().substring(0,96);
         }
         int missingCount=0;
@@ -392,7 +605,7 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         message(String(files.size())+ko("개 샘플을 배정했습니다. 패드를 누르면 소리가 납니다."));
     }
 
-    void savePreset(File file) {
+    void savePreset(File file, bool withSamples) {
         if (!target() || snapshot.empty()) return;
         if (!file.hasFileExtension("hwkit")) {
             file=file.getSiblingFile(file.getFileName()+".hwkit");
@@ -400,22 +613,32 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
             if (file.exists()) { message(ko("같은 이름의 .hwkit 파일이 있습니다. 다른 이름을 선택하세요."),true); return; }
         }
         if (file.isSymbolicLink() || file.isDirectory()) { message(ko("저장할 파일을 확인하세요."),true); return; }
-        const auto text=JSON::toString(presetData(snapshot,file.getParentDirectory()));
+        auto pads=snapshot;
+        File copies;
+        if (withSamples) {
+            // The project keeps its own files. Only the kit points at the copies.
+            copies=file.getSiblingFile(file.getFileNameWithoutExtension()+" Samples").getNonexistentSibling();
+            const auto result=copySamples(pads,copies);
+            if (result.failed()) { copies.deleteRecursively(); message(result.getErrorMessage(),true); return; }
+        }
+        const auto text=JSON::toString(presetData(pads,file.getParentDirectory(),target()->channels));
         TemporaryFile tmp(file);
         if (text.getNumBytesAsUTF8()>kitFileLimit || !tmp.getFile().replaceWithText(text)
             || !tmp.overwriteTargetFileWithTemporary()) {
+            if (withSamples) copies.deleteRecursively();
             message(ko("키트를 저장할 수 없습니다. 폴더 권한과 디스크 공간을 확인하세요."),true);
             return;
         }
         kitFolder=file.getParentDirectory();
-        message(ko("키트를 저장했습니다. 원본 샘플 파일과 함께 보관하세요."));
+        message(withSamples ? ko("키트 저장 · 샘플 폴더  ")+copies.getFileName() : ko("키트 저장 · 샘플 미포함"));
     }
     void readKit(const File& file) {
         auto* t=target();
         if (!t) return;
         DrumPads loaded;
+        std::vector<Track> channels;
         if (!file.hasFileExtension("hwkit") || !file.existsAsFile() || file.getSize()>kitFileLimit
-            || !readPreset(parseJSON(file.loadFileAsString()),file.getParentDirectory(),loaded)) {
+            || !readPreset(parseJSON(file.loadFileAsString()),file.getParentDirectory(),loaded,&channels)) {
             message(ko("올바른 화또루 드럼 키트(.hwkit)를 선택하세요."),true);
             return;
         }
@@ -424,8 +647,16 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
             message(result.getErrorMessage(),true);
             return;
         }
+        // The outputs belong to the kit. Only the ones of this kit make room for the new.
+        const int before=(int)t->channels.size();
+        if ((int)channels.size()>before && !drumOut::room(studio.project,*t,(int)channels.size()-before)) {
+            message(ko("개별 채널은 키트마다 32개, 트랙과 합쳐 512개까지"),true);
+            return;
+        }
         studio.checkpoint();
+        t->channels=std::move(channels);
         t->drumPads=std::move(loaded);
+        studio.project.validateSidechains();
         t->grid={};
         t->grid.expanded=1;
         t->grid.pitch=t->drumPads.begin()->first;
@@ -434,15 +665,16 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         waveformPath.clear();
         refresh();
         if (absent) message(ko("샘플 ")+String(absent)+ko("개를 찾지 못했습니다. 표시된 패드에서 파일을 교체하세요."),true);
-        else message(file.getFileNameWithoutExtension()+ko(" 키트를 불러왔습니다."));
+        else message(file.getFileNameWithoutExtension()+ko(" 키트를 불러왔습니다.")+
+                     (before ? ko("   이전 개별 채널 ")+String(before)+ko("개 해제") : String()));
     }
-    enum class Dialog { files, open, save };
+    enum class Dialog { files, open, save, saveAll, layer };
     void choose(Dialog what) {
         const auto* t=target();
         if (!t) return;
-        const bool files=what==Dialog::files, save=what==Dialog::save;
-        const String title=files ? ko("드럼 샘플 선택 · 여러 파일은 빈 패드에 차례로 배정") :
-                                   save ? ko("드럼 키트 저장 · 원본 샘플 경로를 저장합니다") : ko("드럼 키트 열기");
+        const bool files=what==Dialog::files || what==Dialog::layer, save=what==Dialog::save || what==Dialog::saveAll;
+        const String title=what==Dialog::layer ? ko("이 패드에 추가할 샘플") : what==Dialog::saveAll ? ko("드럼 키트 저장 · 샘플 포함") : files ? ko("드럼 샘플 선택 · 여러 파일은 빈 패드에 차례로 배정") :
+                                   save ? ko("드럼 키트 저장 · 샘플 미포함") : ko("드럼 키트 열기");
         auto location=files ? soundFolder : kitFolder;
         if (!location.isDirectory()) location=File::getSpecialLocation(File::userHomeDirectory);
         if (save) location=location.getChildFile(File::createLegalFileName(t->name).substring(0,90)+".hwkit");
@@ -466,7 +698,8 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
                 return;
             }
             if (what==Dialog::files) safe->assign(dialog.getResults(),key);
-            else if (what==Dialog::save) safe->savePreset(dialog.getResult());
+            else if (what==Dialog::layer) { if (safe->pitch==key) safe->addSamples(dialog.getResults()); }
+            else if (what==Dialog::save || what==Dialog::saveAll) safe->savePreset(dialog.getResult(),what==Dialog::saveAll);
             else safe->readKit(dialog.getResult());
         });
     }
@@ -541,7 +774,7 @@ class DrumSamplerEditor final : public Component, public FileDragAndDropTarget,
         } else if (waveformArea.contains(e.getPosition()) && current() && !unavailable) {
             if (e.mods.isPopupMenu()) {
                 auto p=*current();
-                p.start=0; p.end=1;
+                p.sample(slot).start=0; p.sample(slot).end=1;
                 updatePad(p);
                 return;
             }
@@ -583,11 +816,11 @@ public:
         setOpaque(true);
         formats.registerBasicFormats();
         waveform.addChangeListener(this);
-        for (auto* b:{&loadKit,&saveKit,&browse,&grid,&add,&previous,&next,&clear,&preview,&reset}) {
+        for (auto* b:{&loadKit,&saveKit,&browse,&grid,&add,&previous,&next,&clear,&preview,&reset,&layerMenu,&soundTab,&velocityTab}) {
             addAndMakeVisible(b);
             b->setWantsKeyboardFocus(false);
         }
-        for (auto* b:{&page,&choke}) {
+        for (auto* b:{&page,&choke,&output,&layer,&stacking,&trigger}) {
             addAndMakeVisible(b);
             editor21::style(*b);
             b->setScrollWheelEnabled(false);
@@ -605,13 +838,37 @@ public:
         browse.setComponentID("drumBrowser");
         page.setComponentID("drumBank");
         choke.setComponentID("drumChoke");
+        output.setComponentID("drumOutput");
+        output.setTitle(ko("출력"));
+        output.setTooltip(ko("패드를 보낼 채널입니다. 개별 채널은 Mixer(F9)의 키트 옆에 표시됩니다."));
+        output.onChange=[this]{ if (!refreshing) chooseOutput(output.getSelectedId()); };
+        layer.setComponentID("drumLayer");layer.setTitle(ko("패드 샘플"));
+        layer.onChange=[this]{ if (!refreshing && layer.getSelectedId()>0) { finishGesture(); slot=layer.getSelectedId()-1; refresh(); } };
+        layerMenu.setComponentID("drumLayerMenu");layerMenu.setTooltip(ko("샘플 추가 · 빼기 · 세기 구간"));
+        layerMenu.onClick=[this]{ showLayerMenu(); };
+        soundTab.setComponentID("drumSoundTab");velocityTab.setComponentID("drumVelocityTab");
+        for (auto* b:{&soundTab,&velocityTab}) editor21::style(*b,"nav");
+        soundTab.onClick=[this]{ showSheet(0); };
+        velocityTab.onClick=[this]{ showSheet(1); };
+        stacking.setComponentID("drumStacking");stacking.setTitle(ko("겹침 방식"));
+        stacking.addItem(ko("동시에 겹치기 (Sample Layer)"),1);stacking.addItem(ko("번갈아 재생 (Round Robin)"),2);
+        stacking.onChange=[this]{
+            if (refreshing || !target() || !current()) return;
+            auto p=*current(); p.robin=stacking.getSelectedId()==2; updatePad(p);
+        };
+        trigger.setComponentID("drumTrigger");trigger.setTitle(ko("재생 방식"));
+        trigger.addItem(ko("원샷"),1);trigger.addItem(ko("누르는 동안"),2);
+        trigger.onChange=[this]{
+            if (refreshing || !target() || !current()) return;
+            auto p=*current(); p.hold=trigger.getSelectedId()==2; updatePad(p);
+        };
         add.setTooltip(ko("파일 하나는 선택한 패드에, 여러 개는 빈 패드에 배정합니다."));
         grid.setTooltip(ko("이 악기의 패드를 Step Grid에서 펼쳐 편집합니다.  F6"));
         browse.setTooltip(ko("샘플 브라우저의 파일을 이 창의 패드로 끌어 놓으세요."));
-        saveKit.setTooltip(ko("키트 설정과 원본 샘플 경로를 .hwkit 파일에 저장합니다."));
+        saveKit.setTooltip(ko("키트 저장 · 샘플 포함 여부 선택"));
         clear.setTooltip(ko("패드에서 샘플을 해제합니다. 원본과 MIDI 음표는 유지됩니다."));
         preview.setTooltip(ko("현재 패드를 재생합니다.  Enter"));
-        reset.setTooltip(ko("현재 패드의 음량, 팬, 음정, 재생 범위와 초크 설정을 초기화합니다."));
+        reset.setTooltip(ko("지금 보이는 항목 초기화"));
         page.setTitle(ko("MIDI 건반 범위"));
         choke.setTitle(ko("초크 그룹"));
         choke.setTooltip(ko("같은 그룹의 다른 소리를 끊습니다. 열린 하이햇과 닫힌 하이햇에 같은 번호를 지정하세요."));
@@ -629,7 +886,14 @@ public:
             switchPage(page.getSelectedId()-1);
         };
         loadKit.onClick=[this]{ choose(Dialog::open); };
-        saveKit.onClick=[this]{ choose(Dialog::save); };
+        saveKit.onClick=[this]{
+            PopupMenu menu;
+            menu.addItem(1,ko("샘플 포함…"));
+            menu.addItem(2,ko("샘플 미포함 · 원본 경로만…"));
+            menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&saveKit),[safe=Component::SafePointer<DrumSamplerEditor>(this)](int id){
+                if (safe && id) safe->choose(id==1 ? Dialog::saveAll : Dialog::save);
+            });
+        };
         browse.onClick=[this]{ studio.openSampleBrowser(); };
         grid.onClick=[this]{ showGrid(); };
         add.onClick=[this]{ choose(Dialog::files); };
@@ -639,8 +903,16 @@ public:
         preview.onClick=[this]{ selectKey(pitch,true); };
         reset.onClick=[this]{
             if (!current()) return;
-            DrumPad p;
-            p.file=current()->file; p.name=current()->name;
+            auto p=*current();
+            if (sheet) {
+                for (int i=0; i<p.count(); ++i) { p.sample(i).low=1; p.sample(i).high=127; }
+                p.robin=p.hold=false; p.attack=p.decay=p.release=0; p.sustain=1;
+            } else {
+                auto& s=p.sample(slot);
+                const DrumSample fresh;
+                s.gainDb=fresh.gainDb; s.pan=fresh.pan; s.tune=fresh.tune; s.start=fresh.start; s.end=fresh.end;
+                p.choke=0;
+            }
             updatePad(p);
         };
         addAndMakeVisible(name);
@@ -660,7 +932,15 @@ public:
         configure(2,"drumTune",-24,24,.1,0," st","반음 단위로 음정 조절");
         configure(3,"drumStart",0,99.99,.01,0," %","원본에서 재생을 시작할 위치");
         configure(4,"drumEnd",.01,100,.01,100," %","원본에서 재생을 마칠 위치");
-        setSize(980,614);
+        configure(5,"drumLow",1,127,1,1,"","이 샘플이 울리는 가장 약한 세기");
+        configure(6,"drumHigh",1,127,1,127,"","이 샘플이 울리는 가장 강한 세기");
+        configure(7,"drumAttack",0,10000,1,0," ms","Attack");
+        configure(8,"drumDecay",0,10000,1,0," ms","Decay");
+        configure(9,"drumSustain",0,100,1,100," %","Sustain");
+        configure(10,"drumRelease",0,10000,1,0," ms","Release · 누르는 동안 방식에서만 적용");
+        for (int i:{7,8,10}) params[(size_t)i].setSkewFactorFromMidPoint(400);
+        showSheet(0);
+        setSize(980,640);
         refresh();
         startTimerHz(12);
     }
@@ -687,7 +967,12 @@ public:
         clear.setBounds(top.removeFromRight(68));
         top.removeFromRight(8);
         name.setBounds(top.withTrimmedLeft(60));
-        area.removeFromTop(29);
+        area.removeFromTop(6);
+        auto samples=area.removeFromTop(28);
+        layerMenu.setBounds(samples.removeFromRight(34));
+        samples.removeFromRight(6);
+        layer.setBounds(samples);
+        area.removeFromTop(6);
         auto footer=area.removeFromBottom(31);
         add.setBounds(footer.removeFromLeft(108));
         footer.removeFromLeft(8);
@@ -696,13 +981,28 @@ public:
         area.removeFromBottom(8);
         auto chokeRow=area.removeFromBottom(30);
         chokeLabel=chokeRow.removeFromLeft(84);
-        choke.setBounds(chokeRow.removeFromLeft(92));
-        const int rowHeight=jlimit(29,46,(h-250)/8);
-        for (int i=4; i>=0; --i) {
-            auto row=area.removeFromBottom(rowHeight);
+        choke.setBounds(chokeRow.removeFromLeft(74));
+        chokeRow.removeFromLeft(12);
+        outputLabel=chokeRow.removeFromLeft(38);
+        output.setBounds(chokeRow);
+        auto playRow=Rect(chokeLabel.getX(),chokeLabel.getY(),output.getRight()-chokeLabel.getX(),chokeLabel.getHeight());
+        stackingLabel=playRow.removeFromLeft(40);
+        stacking.setBounds(playRow.removeFromLeft(playRow.getWidth()-160));
+        playRow.removeFromLeft(10);
+        triggerLabel=playRow.removeFromLeft(40);
+        trigger.setBounds(playRow);
+        const int block=5*jlimit(29,42,(h-276)/8);
+        auto rows=area.removeFromBottom(block);
+        for (int i=0; i<(int)params.size(); ++i) {
+            const int lines=i>4 ? 6 : 5, line=i>4 ? i-5 : i;
+            Rect row{rows.getX(),rows.getY()+block*line/lines,rows.getWidth(),block*(line+1)/lines-block*line/lines};
             paramTitles[(size_t)i]=row.removeFromLeft(76);
             params[(size_t)i].setBounds(row);
         }
+        auto tabs=area.removeFromBottom(30).reduced(0,2);
+        soundTab.setBounds(tabs.removeFromLeft(70));
+        tabs.removeFromLeft(4);
+        velocityTab.setBounds(tabs.removeFromLeft(130));
         soundInfo=area.removeFromBottom(24);
         waveformArea=area;
     }
@@ -750,15 +1050,14 @@ public:
                 if (absent && padHeight>=69)
                     label(g,ko("파일 없음"),rect.reduced(8,5).removeFromBottom(16),warning,13,Justification::centred);
                 else {
-                    g.setColour(colour);
+                    const int channel=t ? drumOut::find(*t,found->second.output) : -1;
+                    g.setColour(channel<0 ? colour : displayTrackColour(t->channels[(size_t)channel].colour));
                     g.fillRect(rect.getX()+9,rect.getBottom()-8,rect.getWidth()-18,3);
                 }
             }
         }
         label(g,pitchName(pitch),{inspector.getX()+14,name.getY(),58,name.getHeight()},accent,17,
               Justification::centredLeft,true);
-        if(pad)label(g,File(pad->file).getFileName(),{waveformArea.getX(),name.getBottom(),waveformArea.getWidth(),29},
-                     unavailable ? warning : secondary,13);
         g.setColour(editor21::inset);
         g.fillRoundedRectangle(waveformArea.toFloat(),3);
         auto wave=waveformArea.reduced(5,4);
@@ -786,11 +1085,19 @@ public:
             label(g,String(a*duration,3)+" – "+String(b*duration,3)+" s",soundInfo,secondary,13);
             label(g,ko("드래그로 구간 지정"),soundInfo,secondary,13,Justification::centredRight);
         }
-        constexpr const char* titles[]={"음량","팬","음정","시작","끝"};
-        for (size_t i=0;i<params.size();++i)
-            label(g,ko(titles[i]),paramTitles[i],pad ? ink : secondary);
-        label(g,ko("초크 그룹"),chokeLabel,pad ? ink : secondary);
-        label(g,ko("같은 그룹의 소리 끊기"),chokeLabel.withLeft(choke.getRight()+10).withRight(w-30),secondary,13);
+        constexpr const char* titles[]={"음량","팬","음정","시작","끝","최소 세기","최대 세기","Attack","Decay","Sustain","Release"};
+        for (size_t i=0;i<params.size();++i) if (params[i].isVisible())
+            label(g,ko(titles[i]),paramTitles[i],pad && (i!=10 || pad->hold) ? ink : secondary);
+        if (sheet) {
+            label(g,ko("겹침"),stackingLabel,pad && pad->count()>1 ? ink : secondary);
+            label(g,ko("재생"),triggerLabel,pad ? ink : secondary);
+            if (const auto empty=pad ? gaps(*pad) : String(); empty.isNotEmpty())
+                label(g,ko("빈 세기  ")+empty,{velocityTab.getRight()+10,velocityTab.getY(),inspector.getRight()-velocityTab.getRight()-24,velocityTab.getHeight()},
+                      warning,13,Justification::centredRight);
+        } else {
+            label(g,ko("초크 그룹"),chokeLabel,pad ? ink : secondary);
+            label(g,ko("출력"),outputLabel,pad ? ink : secondary);
+        }
         g.setColour(editor21::divider);
         g.drawHorizontalLine(h-46,16.f,(float)w-16);
         String footer;
@@ -855,6 +1162,44 @@ bool verifyDrumSamplerEditor() {
    #endif
     if (!readPreset(broken,base,decoded) || decoded.at(36).file!=base.getChildFile("kick.wav").getFullPathName()
         || decoded.at(38)!=pad) return false;
+    // Layers, their relative paths, and a kit that carries copies of its samples.
+    {
+        const auto folder=base.getChildFile("kit-"+Uuid().toString());
+        const ScopeGuard cleanup{[&]{folder.deleteRecursively();}};
+        const auto here=folder.getChildFile("a/hit.wav"),there=folder.getChildFile("b/hit.wav");
+        if (!here.create().wasOk() || !there.create().wasOk()) return false;
+        DrumPads layered; auto& p=layered[38];
+        p.file=here.getFullPathName(); p.high=60; p.name="Snare"; p.robin=p.hold=true; p.attack=5; p.release=80;
+        p.more.resize(2); p.more[0].file=there.getFullPathName(); p.more[0].low=61; p.more[0].tune=-2; p.more[1]=p.more[0];
+        const auto kit=presetData(layered,folder);
+        if ((int)kit["version"]!=3 || (int)presetData(pads,base)["version"]!=1 || kit["pads"][0]["more"][0]["relative"].toString()!="b/hit.wav"
+            || !readPreset(JSON::parse(JSON::toString(kit)),folder,decoded) || decoded!=layered) return false;
+        auto carried=layered;
+        const auto samples=folder.getChildFile("Kit Samples");
+        if (copySamples(carried,samples).failed() || samples.getNumberOfChildFiles(File::findFiles)!=2
+            || carried[38].more[0].file!=carried[38].more[1].file || carried[38].file==carried[38].more[0].file
+            || layered[38].file!=here.getFullPathName()) return false;
+        folder.getChildFile("a").deleteRecursively();
+        if (!readPreset(JSON::parse(JSON::toString(presetData(carried,folder))),folder,decoded) || decoded!=carried
+            || copySamples(layered,folder.getChildFile("Other")).wasOk()) return false;
+    }
+    // Outputs travel by number. Two loads of one kit never share a channel, and the ID of
+    // a channel in another project is not taken over.
+    {
+        const std::vector<Track> channels{drumOut::make("Kick",Colours::red),drumOut::make("Empty",Colours::blue)};
+        auto routed=pads;
+        routed[36].output=channels[0].id;
+        const auto text=JSON::toString(presetData(routed,base,channels));
+        std::vector<Track> a,b;
+        DrumPads c,d;
+        if ((int)JSON::parse(json)["version"]!=1 || (int)JSON::parse(text)["version"]!=2 || text.contains(channels[0].id)
+            || !readPreset(JSON::parse(text),base,c,&a) || !readPreset(JSON::parse(text),base,d,&b)
+            || a.size()!=1 || b.size()!=1 || a[0].id==b[0].id || a[0].id==channels[0].id || a[0].name!="Kick"
+            || c.at(36).output!=a[0].id || c.at(38).output.isNotEmpty()) return false;
+        auto foreign=JSON::parse(json);
+        foreign["pads"][0].getDynamicObject()->setProperty("output",channels[0].id);
+        if (!readPreset(foreign,base,c,&a) || !a.empty() || c.at(36).output.isNotEmpty()) return false;
+    }
     // Deep nesting is refused, not followed.
     if (!parseJSON(String::repeatedString("[",200000)).isVoid()) return false;
     return true;

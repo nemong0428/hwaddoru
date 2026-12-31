@@ -1,5 +1,6 @@
 #include "EditorStyle21.h"
 #include "InstrumentLabel.h"
+#include "Groove11.h"
 #include "ChannelRack.h"
 #include "SampleLibrary.h"
 #include "Studio.h"
@@ -78,6 +79,14 @@ struct Hit {
     bool offGrid = false, muted = false;
     int probability = 100;
     bool other = false, otherOffGrid = false;
+    int repeat = 1;
+    float repeatEnd = 0;
+    // The one note beside the grid that belongs to this cell. -2 if there are several.
+    int loose = -1, loosePart = -1;
+    double nudge = 0;
+    // The note a value edit may touch. Notes beside the grid only when they are asked for.
+    int editable(bool withLoose) const { return !offGrid && note >= 0 ? note : withLoose && note < 0 && loose >= 0 ? loose : -1; }
+    int home(bool withLoose) const { return !offGrid && note >= 0 ? part : withLoose ? loosePart : -1; }
 };
 
 using Cells = std::vector<Hit>;
@@ -111,10 +120,25 @@ void mapLanes(const Track& track, const Bar& bar, int preferred, const LaneBatch
             auto* lane = lanes[(size_t)note.pitch];
             if (!lane && !overview) continue;
             const double beat = c.start + note.start;
-            if (beat < bar.start - tolerance || beat >= bar.end - tolerance) continue;
-            const auto index = (size_t)bar.cellAt(beat);
-            const bool offset = std::abs(beat - bar.beat((int)index)) > tolerance;
+            if (beat < bar.start - bar.step/4 - tolerance || beat >= bar.end - tolerance) continue;
+            auto index = (size_t)bar.cellAt(jmax(beat, bar.start));
+            // A little early still belongs to the step it was moved from.
+            if (bar.beat((int)index + 1) - beat <= bar.step/4 + tolerance && bar.beat((int)index + 1) - beat > tolerance) {
+                if ((int)index + 1 >= bar.count) continue;
+                ++index;
+            }
+            const double nudge = beat - bar.beat((int)index);
+            const bool offset = std::abs(nudge) > tolerance;
             auto record = [&](Hit& cell) {
+                if (offset && std::abs(nudge) <= bar.step/4 + tolerance) {
+                    cell.loose = cell.loose == -1 ? n : -2;
+                    cell.loosePart = i;
+                    cell.nudge = nudge;
+                    if (cell.note < 0) {
+                        cell.strength = note.velocity; cell.probability = note.probability; cell.muted = note.muted;
+                        cell.repeat = note.repeat; cell.repeatEnd = note.repeatEnd;
+                    }
+                }
                 if (cell.part != i || offset) {
                     cell.offGrid = true;
                     return;
@@ -124,6 +148,8 @@ void mapLanes(const Track& track, const Bar& bar, int preferred, const LaneBatch
                 cell.strength = note.velocity;
                 cell.probability = note.probability;
                 cell.muted = note.muted;
+                cell.repeat = note.repeat;
+                cell.repeatEnd = note.repeatEnd;
             };
             if (lane) record((*lane)[index]);
             if (overview) {
@@ -372,7 +398,7 @@ struct StepEdit {
     int added = 0;
 };
 
-enum class Bulk { erase, paste, velocity, offset, probability, mute };
+enum class Bulk { erase, paste, velocity, offset, probability, mute, nudge, repeat, repeatEnd };
 
 bool changeValue(Note& n, Bulk op, int value){
     const Note old=n;
@@ -380,12 +406,14 @@ bool changeValue(Note& n, Bulk op, int value){
     if(op==Bulk::offset) n.velocity=jlimit(1,127,roundToInt(n.velocity*127)+value)/127.f;
     if(op==Bulk::probability)n.probability=jlimit(1,100,value);
     if(op==Bulk::mute)n.muted=value!=0;
+    if(op==Bulk::repeat){n.repeat=jlimit(1,8,value);if(n.repeat==1)n.repeatEnd=0;}
+    if(op==Bulk::repeatEnd&&n.repeat>1)n.repeatEnd=jlimit(0,127,value)/127.f;
     return old!=n;
 }
 
 StepEdit editSteps(Track& draft, const Bar& bar, int pitch, int preferred, Range<int> range,
                    const StepCopy* copy, int budget, const std::set<int>& only = {},
-                   Bulk operation=Bulk::erase, int value=0) {
+                   Bulk operation=Bulk::erase, int value=0, bool withLoose=false) {
     if (draft.frozenFile.isNotEmpty() || range.isEmpty() || range.getStart() < 0 || range.getEnd() > bar.count)
         return {};
     if (copy && (!copy->fits(bar, range.getStart()) || range.getLength() != copy->width)) return {};
@@ -407,33 +435,48 @@ StepEdit editSteps(Track& draft, const Bar& bar, int pitch, int preferred, Range
     if (!copy) {
         // Two selected linked instances may address the same note. Resolve
         // all indices first, then compact each clip in one stable pass.
-        std::map<int, std::set<int>> matches;
+        std::map<int, std::map<int,double>> matches; // Note, and how far it moves.
         std::set<std::pair<int,int>> seen;
         for (int i = range.getStart(); i < range.getEnd(); ++i) {
             if (!only.empty() && !only.contains(i)) continue;
             const auto& hit = cells[(size_t)i];
-            if (hit.note < 0 || hit.offGrid) continue;
-            const auto& id=draft.clips[(size_t)hit.part].patternId;
-            const auto group=id.isEmpty()?hit.part:links.at(id).front();
-            if(!seen.emplace(group,hit.note).second)continue;
-            if(operation!=Bulk::erase){
-                auto n=draft.clips[(size_t)hit.part].notes[(size_t)hit.note];
+            const int noteIndex=hit.editable(withLoose),home=hit.home(withLoose);
+            if (noteIndex < 0) continue;
+            const auto& part=draft.clips[(size_t)home];
+            const auto& id=part.patternId;
+            const auto group=id.isEmpty()?home:links.at(id).front();
+            if(!seen.emplace(group,noteIndex).second)continue;
+            double move=0;
+            if(operation==Bulk::nudge){
+                const auto& n=part.notes[(size_t)noteIndex];
+                const double to=jlimit(0.,jmax(0.,part.length-minLength),bar.beat(i)+value/960.-part.start);
+                if((move=to-n.start)==0)continue;
+            }else if(operation!=Bulk::erase){
+                auto n=part.notes[(size_t)noteIndex];
                 if(!changeValue(n,operation,value))continue;
             }
-            for(int ci:siblings(hit.part))matches[ci].insert(hit.note);
-            if (result.part < 0) result.part = hit.part;
+            for(int ci:siblings(home))matches[ci].emplace(noteIndex,move);
+            if (result.part < 0) result.part = home;
             ++result.count;
         }
         for (auto& [ci, indices] : matches) {
             auto& notes = draft.clips[(size_t)ci].notes;
             if(operation!=Bulk::erase){
-                for(int ni:indices)changeValue(notes[(size_t)ni],operation,value);
+                for(auto [ni,move]:indices){
+                    auto& n=notes[(size_t)ni];
+                    if(operation==Bulk::nudge){n.start+=move;continue;}
+                    changeValue(n,operation,value);
+                    // Repeats fill the step. A painted note is a little shorter than its cell.
+                    const double room=draft.clips[(size_t)ci].length-n.start;
+                    if(operation==Bulk::repeat&&n.repeat>1&&n.length<bar.step)n.length=jmax(n.length,jmin(bar.step,room));
+                    else if(operation==Bulk::repeat&&n.repeat==1&&std::abs(n.length-bar.step)<tolerance)n.length=bar.step*.85;
+                }
                 continue;
             }
             size_t write=0;
             auto next=indices.begin();
             for(size_t read=0;read<notes.size();++read){
-                if(next!=indices.end() && (size_t)*next==read){++next;continue;}
+                if(next!=indices.end() && (size_t)next->first==read){++next;continue;}
                 if(write!=read)notes[write]=notes[read];
                 ++write;
             }
@@ -516,9 +559,16 @@ struct StepBlock {
 using StepMask=std::map<int,std::set<int>>;
 
 struct StepSummary {
-    int count=0, velocity=-1, probability=-1;
+    static constexpr int mixed=-100000;
+    int count=0, velocity=-1, probability=-1, nudge=0, repeat=1, repeatEnd=0;
     bool allMuted=true;
-    void add(const Hit& hit){
+    double from=0,to=0; // The step and the start of a single note.
+    void add(const Hit& hit,double cell=0){
+        const int ticks=hit.note>=0&&!hit.offGrid?0:roundToInt(hit.nudge*960),last=roundToInt(hit.repeatEnd*127);
+        if(!count){nudge=ticks;repeat=hit.repeat;repeatEnd=last;from=cell;to=cell+ticks/960.;}
+        if(nudge!=ticks)nudge=mixed;
+        if(repeat!=hit.repeat)repeat=mixed;
+        if(repeatEnd!=last)repeatEnd=mixed;
         const int v=roundToInt(hit.strength*127);
         if(!count){velocity=v;probability=hit.probability;}
         if(velocity!=v)velocity=-1;
@@ -540,9 +590,9 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             editor21::style(*button);
         editor21::style(selectButton,"nav");
         editor21::style(loop,"loop");
-        for(auto* button:{&kit,&newSampler,&rowSettings,&editor,&setVel,&setProb,&muteSteps})editor21::style(*button,"field");
+        for(auto* button:{&kit,&newSampler,&rowSettings,&editor,&setVel,&setProb,&muteSteps,&setNudge,&setRepeat,&looseNotes})editor21::style(*button,"field");
         for(auto* box:{&bars,&division,&note,&mode})editor21::style(*box);
-        for(auto* field:{&number,&bulkVelocity,&bulkProbability})editor21::style(*field);
+        for(auto* field:{&number,&bulkVelocity,&bulkProbability,&bulkNudge,&bulkRepeat,&bulkRepeatEnd})editor21::style(*field);
         editor21::style(velocity);
         for (auto* control : std::initializer_list<Component*>{&play, &previous, &number, &next, &loop,
                 &follow, &division, &bars, &kit, &newSampler, &mode, &rowSettings, &editor, &note, &velocity, &vertical, &horizontal,
@@ -558,11 +608,11 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         bars.setSelectedId(studio.project.gridBars,dontSendNotification);
         bars.setScrollWheelEnabled(false);
         bars.onChange=[this]{changeGrid();};
-        for(auto* b:{&setVel,&setProb,&muteSteps,&closeSelection}){
+        for(auto* b:{&setVel,&setProb,&muteSteps,&closeSelection,&setNudge,&setRepeat,&looseNotes}){
             addChildComponent(b);
             b->setWantsKeyboardFocus(false);
         }
-        for(auto* field:{&bulkVelocity,&bulkProbability}){
+        for(auto* field:{&bulkVelocity,&bulkProbability,&bulkNudge,&bulkRepeat,&bulkRepeatEnd}){
             addChildComponent(field);
             field->setJustification(Justification::centred);field->setIndents(4,0);
             field->setFont(FontOptions(14));
@@ -579,6 +629,38 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         closeSelection.setComponentID("rackDeselect");
         bulkVelocity.setTooltip(ko("선택한 스텝의 Velocity   1~127\nShift+↑ 또는 Shift+↓로 5씩 조절"));
         bulkProbability.setTooltip(ko("선택한 스텝의 재생 확률   1~100%"));
+        bulkNudge.setInputRestrictions(4,"-0123456789");
+        bulkNudge.setComponentID("rackNudge");bulkNudge.setTitle(ko("앞뒤 이동"));
+        bulkRepeat.setInputRestrictions(1,"12345678");
+        bulkRepeat.setComponentID("rackRepeat");bulkRepeat.setTitle(ko("연타"));
+        bulkRepeatEnd.setComponentID("rackRepeatEnd");bulkRepeatEnd.setTitle(ko("연타 끝 세기"));
+        bulkNudge.setTooltip(ko("칸에서 앞뒤로 옮길 양   960 tick = 4분음표\n칸 길이의 1/4까지 · 0은 칸 위치"));
+        bulkRepeat.setTooltip(ko("한 칸을 나눠 치는 횟수   1~8"));
+        bulkRepeatEnd.setTooltip(ko("마지막 타격의 세기   1~127 · 0은 같은 세기"));
+        setNudge.setComponentID("rackSetNudge");setRepeat.setComponentID("rackSetRepeat");
+        setNudge.onClick=[this]{commitNudge();};
+        setRepeat.onClick=[this]{commitRepeat();};
+        bulkNudge.onReturnKey=setNudge.onClick;
+        bulkRepeat.onReturnKey=setRepeat.onClick;bulkRepeatEnd.onReturnKey=setRepeat.onClick;
+        looseNotes.setComponentID("rackLoose");looseNotes.setClickingTogglesState(true);
+        looseNotes.setTooltip(ko("격자에서 벗어난 음표도 편집"));
+        looseNotes.onClick=[this]{grabKeyboardFocus();showValues();repaint();};
+        for(auto* s:{&swing,&rowSwing}){
+            addAndMakeVisible(s);editor21::style(*s);
+            s->setSliderStyle(Slider::LinearHorizontal);s->setTextBoxStyle(Slider::TextBoxRight,false,48,24);
+            s->setRange(0,100,1);s->setWantsKeyboardFocus(false);s->setScrollWheelEnabled(false);s->setTextValueSuffix("%");
+            s->onDragStart=[this]{swinging=true;};
+            s->onDragEnd=[this]{swinging=false;commitSwing();};
+            s->onValueChange=[this]{if(!swinging)commitSwing();};
+        }
+        swing.setComponentID("rackSwing");swing.setTitle("Swing");swing.setDoubleClickReturnValue(true,0);
+        swing.setTooltip(ko("트랙 Swing · 100%는 셋잇단"));
+        rowSwing.setComponentID("rackRowSwing");rowSwing.setTitle(ko("행 Swing 적용량"));rowSwing.setDoubleClickReturnValue(true,100);
+        rowSwing.setTooltip(ko("이 행에 적용할 Swing의 비율"));
+        addAndMakeVisible(swingStep);editor21::style(swingStep);swingStep.setComponentID("rackSwingStep");
+        swingStep.addItemList({"1/16","1/8"},1);swingStep.setScrollWheelEnabled(false);
+        swingStep.setTooltip(ko("Swing을 적용할 칸"));
+        swingStep.onChange=[this]{commitSwing();};
         setVel.setTooltip(ko("선택한 스텝에 Velocity 적용"));
         setProb.setTooltip(ko("선택한 스텝에 재생 확률 적용"));
         muteSteps.setTooltip(ko("선택한 스텝 음소거 또는 해제    M"));
@@ -692,7 +774,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         if (clip && (position < clip->start || position >= clip->start + clip->length))
             position = clip->start;
         barNumber = studio.project.barNumber(position);
-        setSize(1040, 530);
+        setSize(1040, 594);
         rebuild();
         startTimerHz(24);
     }
@@ -733,17 +815,26 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         deleteButton.setBounds(194, 50, 45, 23);
         feedback.setBounds(getWidth() - 385, 49, 370, 25);
         updateScrollBars();
-        mode.setBounds(12, getHeight() - 97, left - 128, 26);
-        rowSettings.setBounds(left - 110, getHeight() - 97, 96, 26);
-        note.setBounds(12, getHeight() - 65, left - 26, 26);
-        velocity.setBounds(80, getHeight() - 33, left - 94, 26);
         const int base=getHeight()-footer;
+        mode.setBounds(12, base+7, left - 128, 26);
+        rowSettings.setBounds(left - 110, base+7, 96, 26);
+        note.setBounds(12, base+39, left - 26, 26);
+        velocity.setBounds(80, base+71, left - 94, 26);
+        swing.setBounds(80, base+103, left - 160, 26);
+        swingStep.setBounds(left - 76, base+103, 62, 26);
+        rowSwing.setBounds(80, base+135, left - 94, 26);
+        bulkNudge.setBounds(89,base+71,64,26);
+        setNudge.setBounds(159,base+71,73,26);
+        bulkRepeat.setBounds(50,base+103,34,26);
+        bulkRepeatEnd.setBounds(130,base+103,44,26);
+        setRepeat.setBounds(180,base+103,52,26);
         bulkVelocity.setBounds(89,base+7,64,26);
         bulkProbability.setBounds(89,base+39,64,26);
         setVel.setBounds(159,base+7,73,26);
         setProb.setBounds(159,base+39,73,26);
-        muteSteps.setBounds(12,base+71,106,26);
-        closeSelection.setBounds(124,base+71,108,26);
+        muteSteps.setBounds(12,base+135,62,26);
+        looseNotes.setBounds(78,base+135,78,26);
+        closeSelection.setBounds(160,base+135,72,26);
     }
 
     String getTooltip() override {
@@ -779,9 +870,14 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         g.fillRect(0, top, left - 4, gridHeight());
         g.fillRect(0, getHeight() - footer, getWidth(), footer);
         if (getWidth()>=930) draw(g, ko("마디"), {previous.getX()-35, 11, 32, 30},editor21::secondary);
-        if(selectedSteps.isEmpty())
-            draw(g, "Velocity", {13, getHeight() - 34, 68, 27});
-        else {
+        if(selectedSteps.isEmpty()){
+            draw(g, "Velocity", {13, getHeight() - footer + 71, 68, 26});
+            draw(g, "Swing", {13, getHeight() - footer + 103, 68, 26});
+            draw(g, ko("행 적용"), {13, getHeight() - footer + 135, 68, 26});
+        }else {
+            draw(g, ko("이동 tick"), {12,getHeight()-footer+71,76,26});
+            draw(g, ko("연타"), {12,getHeight()-footer+103,38,26});
+            draw(g, ko("끝 세기"), {86,getHeight()-footer+103,46,26});
             draw(g, "Velocity", {12,getHeight()-footer+7,74,26});
             draw(g, ko("확률 %"), {12,getHeight()-footer+39,74,26});
         }
@@ -1028,7 +1124,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     }
 
   private:
-    static constexpr int top = 76, left = 274, footer = 104, rowHeight = 36;
+    static constexpr int top = 76, left = 274, footer = 168, rowHeight = 36;
     Studio& studio;
     TextButton play{ko("재생")}, previous{"<"}, next{">"}, loop{ko("한 마디 루프")}, follow{"Follow"};
     TextButton kit{"+ GM Kit"}, newSampler{"+ Drum Sampler"}, editor{"Piano Roll"}, rowSettings{ko("건반 설정")};
@@ -1036,8 +1132,12 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     Range<int> selectedSteps,selectedRows;
     StepMask pastedSteps;
     StepBlock clipboard;
-    TextButton setVel{ko("적용")},setProb{ko("적용")},muteSteps{"Mute"},closeSelection{ko("선택 해제")};
-    TextEditor bulkVelocity,bulkProbability;
+    TextButton setVel{ko("적용")},setProb{ko("적용")},muteSteps{"Mute"},closeSelection{ko("선택 해제")},
+               setNudge{ko("적용")},setRepeat{ko("적용")},looseNotes{ko("격자 밖")};
+    TextEditor bulkVelocity,bulkProbability,bulkNudge,bulkRepeat,bulkRepeatEnd;
+    Slider swing,rowSwing;
+    ComboBox swingStep;
+    bool swinging=false,showingSwing=false;
     int anchorRow=-1, dropRow=-1;
     bool pruneUsed=false;
     double lastScroll=0;
@@ -1107,9 +1207,11 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         selectedRows=lanes;
         pastedSteps=std::move(inserted);
         const bool chosen=!steps.isEmpty();
-        for(auto* c:std::initializer_list<Component*>{&bulkVelocity,&bulkProbability,&setVel,&setProb,&muteSteps,&closeSelection})
+        for(auto* c:std::initializer_list<Component*>{&bulkVelocity,&bulkProbability,&setVel,&setProb,&muteSteps,&closeSelection,
+                &bulkNudge,&setNudge,&bulkRepeat,&bulkRepeatEnd,&setRepeat,&looseNotes})
             c->setVisible(chosen);
         note.setVisible(!chosen);velocity.setVisible(!chosen);
+        swing.setVisible(!chosen);rowSwing.setVisible(!chosen);swingStep.setVisible(!chosen);
         mode.setVisible(!chosen);rowSettings.setVisible(!chosen);
         updateStepButtons();
         if(action!=Action::select)showValues();
@@ -1123,7 +1225,8 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         copyButton.setEnabled(selected);
         pasteButton.setEnabled(valid&&clipboard.fits(grid,selectedSteps.getStart(),roomForPaste(anchorIndex())));
         deleteButton.setEnabled(selected);
-        for(auto* c:std::initializer_list<Component*>{&bulkVelocity,&bulkProbability,&setVel,&setProb,&muteSteps})
+        for(auto* c:std::initializer_list<Component*>{&bulkVelocity,&bulkProbability,&setVel,&setProb,&muteSteps,
+                &bulkNudge,&setNudge,&bulkRepeat,&bulkRepeatEnd,&setRepeat,&looseNotes})
             c->setEnabled(selected);
     }
     StepSummary summary;
@@ -1143,14 +1246,15 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             const auto cells=mapSteps(track,grid,row.pitch,preferred(ti));
             for(int col=selectedSteps.getStart();col<selectedSteps.getEnd();++col){
                 const auto& hit=cells[(size_t)col];
-                if(hit.note>=0&&!hit.offGrid&&inSelection(i,col))summary.add(hit);
+                if(hit.editable(looseNotes.getToggleState())>=0&&inSelection(i,col))summary.add(hit,grid.beat(col));
             }
         }
         auto display=[&](TextEditor& field,int value){
             field.setTextToShowWhenEmpty(summary.count?ko("혼합"):String("-"),keyWhite);
-            field.setText(value<0?String():String(value),false);
+            field.setText(!summary.count||value==StepSummary::mixed||(value<0&&&field!=&bulkNudge)?String():String(value),false);
         };
         display(bulkVelocity,summary.velocity);display(bulkProbability,summary.probability);
+        display(bulkNudge,summary.nudge);display(bulkRepeat,summary.repeat);display(bulkRepeatEnd,summary.repeatEnd);
         muteSteps.setToggleState(summary.count>0&&summary.allMuted,dontSendNotification);
         muteSteps.setButtonText(summary.count>0&&summary.allMuted?"Unmute":"Mute");
     }
@@ -1164,6 +1268,60 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         }
         grabKeyboardFocus();
         changeSelection(op,value);
+    }
+    void commitNudge(){
+        const int most=roundToInt(grid.step*240);
+        const auto text=bulkNudge.getText();
+        const int value=text.getIntValue();
+        if(!text.containsAnyOf("0123456789")||std::abs(value)>most){
+            report(ko("이동은 -")+String(most)+"~"+String(most)+ko(" tick으로 입력하세요."));
+            if(bulkNudge.isShowing()){bulkNudge.grabKeyboardFocus();bulkNudge.selectAll();}
+            return;
+        }
+        grabKeyboardFocus();
+        changeSelection(Bulk::nudge,value);
+    }
+    // One undo step for the number of hits and the last velocity.
+    void commitRepeat(){
+        const int hits=bulkRepeat.getText().getIntValue(),last=bulkRepeatEnd.getText().getIntValue();
+        const bool ends=bulkRepeatEnd.getText().isNotEmpty();
+        if(hits<1||hits>8||last>127){
+            report(last>127?ko("끝 세기는 0~127로 입력하세요."):ko("연타는 1~8로 입력하세요."));
+            return;
+        }
+        grabKeyboardFocus();
+        changeSelection(Bulk::repeat,hits,hits>1&&ends?last:-1);
+    }
+    void showSwing(){
+        const int ti=indexFor(active.trackId);
+        const bool valid=ti>=0&&canEdit()&&!studio.project.tracks[(size_t)ti].reference&&studio.project.tracks[(size_t)ti].frozenFile.isEmpty();
+        for(auto* c:std::initializer_list<Component*>{&swing,&swingStep})c->setEnabled(valid);
+        rowSwing.setEnabled(valid&&active.editable()&&studio.project.tracks[(size_t)ti].groove.swing>0);
+        if(swinging||ti<0)return;
+        const auto& g=studio.project.tracks[(size_t)ti].groove;
+        const ScopedValueSetter<bool> guard(showingSwing,true);
+        swing.setValue(g.swing,dontSendNotification);
+        swingStep.setSelectedId(g.eighths?2:1,dontSendNotification);
+        const auto it=g.rows.find(active.pitch);
+        rowSwing.setValue(it==g.rows.end()?100:it->second,dontSendNotification);
+    }
+    void commitSwing(){
+        const int ti=indexFor(active.trackId);
+        if(showingSwing||ti<0||!canEdit())return;
+        auto next=studio.project.tracks[(size_t)ti].groove;
+        next.swing=roundToInt(swing.getValue());next.eighths=swingStep.getSelectedId()==2;
+        if(active.editable()){
+            const int share=roundToInt(rowSwing.getValue());
+            if(share==100)next.rows.erase(active.pitch);else next.rows[active.pitch]=share;
+        }
+        if(next==studio.project.tracks[(size_t)ti].groove)return;
+        studio.checkpoint();
+        studio.project.tracks[(size_t)ti].groove=std::move(next);
+        studio.changed(true);
+        sync();
+    }
+    void flattenTrack(int ti){
+        if(const auto done=studio.flattenGroove11(ti);done.isNotEmpty()){rebuild();report(done);}
     }
     void report(const String& message) {
         studio.showStatus(message);
@@ -1194,7 +1352,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         report(String(clipboard.count)+ko("개 복사됨"));
     }
     const std::set<int> noMask;
-    void changeSelection(Bulk op,int value=0) {
+    void changeSelection(Bulk op,int value=0,int last=-1) {
         if(!canEdit()||action!=Action::none)return;
         const bool stale=studio.revision()!=seenRevision||studio.selectedTrack!=seenTrack||studio.selectedClip!=seenPart;
         const int visibleBar=barNumber;
@@ -1246,7 +1404,12 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             if(created){draft.name=track.name;draft.clips=track.clips;}
             const int target=partForRow(ti);
             auto result=editSteps(draft,grid,row.pitch,target,span,source,budget,
-                                  mask==pastedSteps.end()?noMask:mask->second,op,value);
+                                  mask==pastedSteps.end()?noMask:mask->second,op,value,looseNotes.getToggleState());
+            if(op==Bulk::repeat&&last>=0){
+                const auto ends=editSteps(draft,grid,row.pitch,target,span,source,budget,
+                                          mask==pastedSteps.end()?noMask:mask->second,Bulk::repeatEnd,last,looseNotes.getToggleState());
+                if(!result.count)result=ends;
+            }
             if(result.limit){report(ko("연결된 파트를 포함해 음표가 100만 개를 넘습니다."));return;}
             if(!result.count)continue;
             if(ti==studio.selectedTrack)focus=target>=0?target:result.part;
@@ -1277,6 +1440,8 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             rebuild();
             report(String(changed)+ko("개 삭제됨")+(frozen?ko("   ·   Freeze 제외"):String()));
         }else{
+            // The steps just moved stay selected and stay editable.
+            if(op==Bulk::nudge&&value)looseNotes.setToggleState(true,dontSendNotification);
             showValues();
             report(String(changed)+ko("개 변경됨")+(frozen?ko("   ·   Freeze 제외"):String()));
             repaint();
@@ -1445,6 +1610,18 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             if (row.lane==Lane::header) r=r.reduced(0.f,6.f);
             g.setColour(track.mute||hit.muted ? bg.interpolatedWith(fill, .48f) : fill);
             g.fillRoundedRectangle(r, 3);
+            if (hit.note<0 && hit.loose>=0) {
+                // A note beside the grid stands where it sounds.
+                const float x=jlimit(r.getX(),r.getRight()-4,r.getX()+(float)(hit.nudge/grid.step)*r.getWidth()+(hit.nudge<0?r.getWidth()*.25f:0.f));
+                g.setColour(colour.withAlpha(.45f+.5f*hit.strength));
+                g.fillRect(x,r.getY()+3,r.getRight()-x-2,r.getHeight()-6);
+                g.setColour(warning);
+                g.fillRect(x,r.getY()+3,2.f,r.getHeight()-6);
+            }
+            if (hit.repeat>1 && (hit.note>=0||hit.loose>=0) && r.getWidth()>=hit.repeat*3) {
+                g.setColour(bg.withAlpha(.8f));
+                for (int k=1;k<hit.repeat;++k) g.fillRect(r.getX()+r.getWidth()*k/hit.repeat-.5f,r.getY()+4,1.5f,r.getHeight()-8);
+            }
             if (hit.note >= 0) {
                 g.setColour(bg.withAlpha(.55f));
                 g.fillRect(r.getX() + 3, r.getBottom() - 5, (r.getWidth() - 6) * hit.strength, 2.f);
@@ -1506,9 +1683,23 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
             }
             g.setColour(line);
             g.fillRect(bounds.withHeight(1).translated(0, graph.getHeight() / 2));
-            g.setColour(col == playingStep ? ink : hit.note < 0 ? line : colour);
-            const int height = jmax(2, roundToInt(hit.strength * graph.getHeight()));
-            g.fillRect(bounds.withTop(graph.getBottom() - height));
+            g.setColour(col == playingStep ? ink : hit.note < 0 && hit.loose < 0 ? line : colour);
+            for(int k=0;k<hit.repeat;++k){
+                const float level=hit.repeat>1&&hit.repeatEnd>0?hit.strength+(hit.repeatEnd-hit.strength)*k/(hit.repeat-1):hit.strength;
+                const int height = jmax(2, roundToInt(level * graph.getHeight()));
+                const int x=bounds.getX()+bounds.getWidth()*k/hit.repeat;
+                g.fillRect(x,graph.getBottom()-height,jmax(1,bounds.getX()+bounds.getWidth()*(k+1)/hit.repeat-x-(k+1<hit.repeat)),height);
+            }
+        }
+        // The step a single note belongs to, and how far it is from it.
+        if(summary.count==1&&!selectedSteps.isEmpty()){
+            const auto& m=grid.measure(grid.cellAt(summary.from));
+            const double ms=1000*(studio.project.secondsAt(summary.to)-studio.project.secondsAt(summary.from));
+            const auto text=ko("칸 ")+String(grid.cellAt(summary.from)-m.first+1)+"   "+(summary.nudge>0?"+":"")+String(summary.nudge)+" tick   "
+                +(ms>0?"+":"")+String(ms,1)+" ms";
+            const auto box=graph.withHeight(22).withWidth(jmin(graph.getWidth(),230));
+            g.setColour(editor21::surface);g.fillRect(box);
+            draw(g,text,box.reduced(6,0),summary.nudge?accent:editor21::secondary);
         }
     }
 
@@ -1690,6 +1881,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
         PopupMenu menu;
         menu.addSectionHeader(pitchCaption(t,pitch));
         if (sampler(t)) menu.addItem(1,ko("Drum Sampler 열기    F4"));
+        if(t.groove.swing>0||groove::repeats(t))menu.addItem(7,ko("연타와 Swing을 음표로 펼치기"),t.frozenFile.isEmpty());
         menu.addItem(2,ko("건반 이름 변경…"));
         menu.addItem(3,ko("기본 이름으로 복원"),t.grid.names.contains(pitch));
         menu.addSeparator();
@@ -1723,6 +1915,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
                     return;
                 }
                 if (actionId==2) { safe->renameKey(track,pitch); return; }
+                if (actionId==7) { safe->flattenTrack(index); return; }
                 auto& state=track.grid;
                 safe->studio.checkpoint();
                 if (actionId==3) state.names.erase(pitch);
@@ -2011,6 +2204,7 @@ class ChannelRack final : public Component, public TooltipClient, private Timer,
     void sync() {
         const bool editable = canEdit();
         updateStepButtons();
+        showSwing();
         kit.setEnabled(editable && studio.project.tracks.size() < limits21::tracks);
         newSampler.setEnabled(editable && studio.project.tracks.size() < limits21::tracks);
         loop.setEnabled(editable && grid.end - grid.start >= 1);
@@ -2210,6 +2404,25 @@ bool verifyRackEditing() {
     }
     if(scratch.clips.size()!=1)return false;
     auto& cells18=scratch.clips[0].notes;
+    {
+        // Value edits reach a note beside the grid only when they are asked to.
+        Track t;t.clips.resize(2);t.clips[0].length=t.clips[1].length=4;t.clips[1].start=4;
+        t.clips[0].patternId=t.clips[1].patternId="link";
+        t.clips[0].notes=t.clips[1].notes={{.25,.2125,36,.5f},{1.03,.2,36,.5f},{1.94,.2,36,.5f},{2.4,.2,36,.5f}};
+        const auto original=t.clips;
+        const auto one=barGrid(Project{},1,.25);
+        const auto map=mapSteps(t,one,36,0);
+        if(map[1].note!=0||map[1].offGrid||map[4].note>=0||map[4].loose!=1||std::abs(map[4].nudge-.03)>1.e-9||!map[4].offGrid||
+           map[8].loose!=2||map[7].offGrid||map[9].loose>=0||!map[9].offGrid)return false;
+        auto edit=[&](Bulk op,int value,Range<int> cells,bool loose){return editSteps(t,one,36,0,cells,nullptr,100,{},op,value,loose).count;};
+        if(edit(Bulk::velocity,100,{2,16},false)||t.clips!=original||edit(Bulk::velocity,100,{2,16},true)!=2||t.clips[1].notes[3]!=original[1].notes[3])return false;
+        t.clips=original;
+        if(edit(Bulk::nudge,0,{4,9},true)!=2||t.clips[0].notes[1].start!=1||t.clips[1].notes[2].start!=2)return false;
+        if(edit(Bulk::nudge,-60,{1,2},false)!=1||std::abs(t.clips[1].notes[0].start-.1875)>1.e-9||mapSteps(t,one,36,0)[1].loose!=0)return false;
+        if(edit(Bulk::repeat,4,{4,5},false)!=1||edit(Bulk::repeatEnd,127,{4,5},false)!=1||t.clips[1].notes[1].repeat!=4||
+           t.clips[1].notes[1].repeatEnd!=1||t.clips[0].notes[1].length!=.25||edit(Bulk::repeatEnd,90,{8,9},false))return false;
+        if(edit(Bulk::repeat,1,{4,5},false)!=1||t.clips[0].notes[1].repeatEnd!=0||t.clips[0].notes[1].length>.22)return false;
+    }
     if(cells18.size()!=2||!cells18[0].muted||cells18[0].probability!=55||
        cells18[0].pitch!=42||cells18[1].pitch!=45||cells18[0].start!=.25||
        cells18[1].start!=.5||cells18[0].pan!=.4f||cells18[0].length!=.125)return false;

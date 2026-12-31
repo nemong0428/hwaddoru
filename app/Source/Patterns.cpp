@@ -62,7 +62,8 @@ Parts repeat(Project& p,const Parts& selected,double offset,bool link) {
 }
 static bool sameContent(const Clip& a,const Clip& b) {
     return a.name==b.name && std::abs(a.length-b.length)<1e-9 &&
-           a.notes==b.notes && a.controls==b.controls && a.linearLanes==b.linearLanes;
+           a.notes==b.notes && a.controls==b.controls && a.linearLanes==b.linearLanes &&
+           a.take==b.take && a.takes==b.takes;
 }
 void validateLinks(Track& t) {
     std::map<String,std::pair<Clip*,int>> groups;
@@ -84,6 +85,7 @@ void synchronise(Project& p,int track,int clip) {
     for(const auto& lane:p.controlTracks)controls+=lane.controls.size();
     for(const auto& row:p.tracks)for(const auto& c:row.clips){
         notes+=c.notes.size();controls+=c.controls.size();points+=mpePoints(c);
+        for(const auto& take:c.takes){notes+=take.notes.size();controls+=take.controls.size();}
     }
     const auto sourcePoints=mpePoints(source);
     for(auto& copy:t.clips) {

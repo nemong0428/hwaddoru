@@ -17,7 +17,7 @@ void Studio::withStates27(int only,String label,std::function<void()> complete){
     auto add=[&](int row){
         if(row < -1 || row>=(int)project.tracks.size())return;
         const auto& t=row<0?project.master:project.tracks[(size_t)row];
-        if(t.inserts.empty()&&t.instrument!="sana"&&t.instrument!="vst3"&&t.instrument!="fami")return;
+        if(t.inserts.empty()&&std::all_of(t.channels.begin(),t.channels.end(),[](auto& c){return c.inserts.empty();})&&t.instrument!="sana"&&t.instrument!="vst3"&&t.instrument!="fami")return;
         job->rows.push_back(row);
     };
     if(only==-2){
@@ -93,6 +93,9 @@ void Studio::settle27(int row,const Track& source){
             }else{
                 for(auto& a:target->inserts)if(a.uid==w.slotId)
                     for(const auto& b:source.inserts)if(b.uid==a.uid&&a.xml==b.xml)put(a.state,b.state);
+                for(auto& strip:target->channels)for(auto& a:strip.inserts)if(a.uid==w.slotId)
+                    for(const auto& from:source.channels)for(const auto& b:from.inserts)
+                        if(b.uid==a.uid&&a.xml==b.xml)put(a.state,b.state);
             }
         }
         w.pending=false;w.ticket=0;w.change27=0;
@@ -166,6 +169,7 @@ bool Studio::advanceDraft27(RecoveryDraft22& d,bool manual){
                     auto& out=dst.clips.emplace_back();
                     out.name=in.name;out.start=in.start;out.length=in.length;out.muted=in.muted;
                     out.patternId=in.patternId;out.linearLanes=in.linearLanes;out.curvesOnly=in.curvesOnly;
+                    out.takes=in.takes;out.take=in.take;
                     d.inClip=true;
                 }
                 auto& out=dst.clips.back();

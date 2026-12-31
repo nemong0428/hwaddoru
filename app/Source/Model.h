@@ -20,7 +20,12 @@ struct Expression22 {
     uint16_t value=64;
     bool operator==(const Expression22&) const=default;
 };
-struct Note { double start = 0, length = 1; int pitch = 60; float velocity = 0.8f, pan = 0; bool muted=false; int probability=100; int mpe=0; std::vector<Expression22> expression; bool operator==(const Note&) const = default; };
+struct Note { double start = 0, length = 1; int pitch = 60; float velocity = 0.8f, pan = 0; bool muted=false; int probability=100; int mpe=0; std::vector<Expression22> expression;
+    int repeat=1; float repeatEnd=0; // Hits in one note, and the velocity of the last. 0 keeps the velocity.
+    // Set on the engine copy only, never stored: the start that decides the probability,
+    // the turn of the sample, and the turns in one loop.
+    double cell=-1; int turn=-1, turnsInLoop=0;
+    bool operator==(const Note&) const = default; };
 struct MidiControl {
     double beat=0;
     int controller=7,value=127;
@@ -37,6 +42,13 @@ struct MidiControlTrack {
     bool operator==(const MidiControlTrack&) const=default;
 };
 inline bool isMixController(int cc) { return cc==7||cc==10||cc==11; }
+// One pass of a loop recording. The take that is heard lives in the part itself.
+struct ClipTake {
+    int pass=1;
+    std::vector<Note> notes;
+    std::vector<MidiControl> controls;
+    bool operator==(const ClipTake&) const=default;
+};
 struct Clip {
     juce::String name = tr("New part");
     double start = 0, length = 16;
@@ -44,6 +56,8 @@ struct Clip {
     std::vector<MidiControl> controls;
     std::set<int> linearLanes;
     juce::String patternId;
+    std::vector<ClipTake> takes;
+    int take=0;
     bool muted=false;
     bool curvesOnly=false; // Internal playback copy, skips MIDI default chasing.
     bool operator==(const Clip&) const = default;
@@ -163,11 +177,51 @@ struct StepGridState {
     juce::String source;
     bool operator==(const StepGridState&) const=default;
 };
-struct DrumPad {
-    juce::String file, name;
+struct DrumSample {
+    juce::String file;
     float gainDb=0, pan=0, tune=0, start=0, end=1;
+    int low=1, high=127; // Velocities that play it.
+    bool operator==(const DrumSample&) const=default;
+};
+// The pad is its own first sample, as it was before 1.1.
+struct DrumPad : DrumSample {
+    static constexpr int most=8;
+    juce::String name;
     int choke=0;
+    juce::String output; // Id of a channel of the same kit. Empty is the kit output.
+    std::vector<DrumSample> more;
+    bool robin=false; // Samples of one velocity take turns instead of sounding together.
+    bool hold=false;  // Note Off releases the pad. A one-shot plays to the end.
+    float attack=0, decay=0, sustain=1, release=0; // ms, and a level
+    int count() const noexcept {return 1+(int)more.size();}
+    DrumSample& sample(int i) noexcept {return i>0?more[(size_t)i-1]:*this;}
+    const DrumSample& sample(int i) const noexcept {return i>0?more[(size_t)i-1]:*this;}
+    bool shaped() const noexcept {return attack>0||decay>0||sustain<1||release>0;}
+    bool plain() const noexcept {return more.empty()&&low==1&&high==127&&!robin&&!hold&&!shaped();}
+    // The samples a velocity plays, as bits.
+    int matching(int velocity) const noexcept {
+        int bits=0;
+        for(int i=0;i<count();++i)if(velocity>=sample(i).low&&velocity<=sample(i).high)bits|=1<<i;
+        return bits;
+    }
+    std::vector<juce::String*> files() {
+        std::vector<juce::String*> all{&file};
+        for(auto& s:more)all.push_back(&s.file);
+        return all;
+    }
+    std::vector<const juce::String*> files() const {
+        std::vector<const juce::String*> all{&file};
+        for(const auto& s:more)all.push_back(&s.file);
+        return all;
+    }
     bool operator==(const DrumPad&) const=default;
+};
+// Swing delays every second step. Full swing is the triplet of the step pair.
+struct Groove {
+    int swing=0;
+    bool eighths=false;
+    std::map<int,int> rows; // Share of the swing for one key. Without an entry it is 100.
+    bool operator==(const Groove&) const=default;
 };
 using DrumPads = std::map<int,DrumPad>;
 juce::var encodeDrumPads(const DrumPads&);
@@ -175,6 +229,7 @@ bool decodeDrumPads(const juce::var&,DrumPads&);
 struct Track {
     StepGridState grid;
     DrumPads drumPads;
+    Groove groove;
     juce::String id = juce::Uuid().toString(), name = tr("Piano"), instrument = "salamander";
     juce::String pluginXml, pluginState, samplePatch;
     int sampleSwitch = -1;
@@ -201,7 +256,10 @@ struct Track {
     std::vector<AutomationClip> automationClips;
     std::vector<FxBinding> fxBindings;
     bool sendsOnly=false;
+    // Mixer channels of a Drum Sampler. See DrumOutputs.h.
+    std::vector<Track> channels;
     // Audio engine playback copy only, never stored in the project file.
+    int kitParent=-1,kitPair=0;
     int touchTarget=-1;
     float touchValue=0;
     std::vector<Clip> clips;
@@ -223,11 +281,13 @@ struct Track {
     void disconnectSidechain();
 };
 struct TempoChange { double beat=0,bpm=120,seconds=0; };
-struct MeterChange { double beat=0; int numerator=4,denominator=4,bar=0; };
+struct MeterChange { double beat=0; int numerator=4,denominator=4,bar=0; bool operator==(const MeterChange&) const=default; };
 struct Marker { double beat=0; juce::String name; int colour=-1; };
 struct Project {
     int gridDivision=3, gridBars=1;
     juce::String title = tr("Untitled orbit");
+    // One count of the metronome, in the metre and tempo of that bar.
+    double framesPerBeat11(double beat,double rate) const;
     double bpm = 126, loopStart = 0, loopEnd = 32;
     int beatsPerBar=4, denominator=4;
     std::vector<TempoChange> tempos;
@@ -301,6 +361,7 @@ std::vector<MidiMixPoint> buildMidiMix(const Track&);
 juce::Result importMidi(const juce::File&, Project&, MidiImportInfo* = nullptr);
 juce::Result appendMidi(Project& destination, const Project& imported, double atBeat);
 juce::Result writeMidi(const juce::File&, const Project&);
+juce::String bounceTitle(const Project&,const juce::String& source);
 juce::String instrumentName(const juce::String&);
 void chooseDefaultPiano(Track&);
 bool fallbackNewPiano(Track&);
@@ -323,7 +384,7 @@ void schedule(const Track&, double startBeat, int samples, double beatsPerSample
 inline bool playsNote(const Track& t,const Clip& c,const Note& n,uint32_t passNumber=0) noexcept {
     if(c.muted||n.muted)return false;
     if(n.probability>=100)return true;
-    uint32_t seed=(uint32_t)std::llround((c.start+n.start)*960.) ^ ((uint32_t)n.pitch*0x9e3779b9u);
+    uint32_t seed=(uint32_t)std::llround((c.start+(n.cell>=0?n.cell:n.start))*960.) ^ ((uint32_t)n.pitch*0x9e3779b9u);
     seed^=(uint32_t)t.id.hashCode() + passNumber*0x85ebca6bu;
     seed=(seed^(seed>>16))*0x7feb352du;
     seed=(seed^(seed>>15))*0x846ca68bu;

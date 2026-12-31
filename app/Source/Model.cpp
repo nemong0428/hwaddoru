@@ -2,6 +2,8 @@
 #include "BusRouting.h"
 #include "Patterns.h"
 #include "Model.h"
+#include "LoopTake11.h"
+#include "DrumOutputs.h"
 #include "NotePan.h"
 #include "Mpe22.h"
 #include "TempoWindow27.h"
@@ -172,6 +174,9 @@ void Project::rebuildTimeline() {
 double Project::tempoAt(double beat) const {
     auto it=afterBeat(tempos,beat);return it==tempos.begin()?bpm:std::prev(it)->bpm;
 }
+double Project::framesPerBeat11(double beat,double rate) const {
+    return rate*60./tempoAt(beat)*4./meterAt(beat).denominator;
+}
 double Project::secondsAt(double beat) const {
     auto it=afterBeat(tempos,beat);if(it==tempos.begin())return beat*60/bpm;
     const auto& p=*std::prev(it);return p.seconds+(beat-p.beat)*60/p.bpm;
@@ -269,7 +274,11 @@ void Track::disconnectSidechain(){
 int Project::validateSidechains(){
     int disconnected=0;
     std::map<String,const Track*> index;
+    for(auto& t:tracks)disconnected+=drumOut::validate(t);
     for(const auto& t:tracks)if(!index.emplace(t.id,&t).second)index[t.id]=nullptr;
+    // A kit channel can key other tracks like a track of its own.
+    for(const auto& t:tracks)if(!t.reference)for(const auto& c:t.channels)
+        if(!index.emplace(c.id,&c).second)index[c.id]=nullptr;
     for(auto& t:tracks){
         auto source=[&](const String& id)->const Track*{
             auto i=index.find(id);
@@ -528,6 +537,21 @@ var encodeDrumPads(const DrumPads& pads) {
         put(row,"pitch",pitch); put(row,"file",pad.file); put(row,"name",pad.name);
         put(row,"gainDb",pad.gainDb); put(row,"pan",pad.pan); put(row,"tune",pad.tune);
         put(row,"start",pad.start); put(row,"end",pad.end); put(row,"choke",pad.choke);
+        if(pad.output.isNotEmpty())put(row,"output",pad.output);
+        auto range=[](var& v,const DrumSample& s){if(s.low!=1||s.high!=127){put(v,"low",s.low);put(v,"high",s.high);}};
+        range(row,pad);
+        if(!pad.more.empty()){
+            Array<var> more;
+            for(const auto& s:pad.more){
+                auto v=object();
+                put(v,"file",s.file);put(v,"gainDb",s.gainDb);put(v,"pan",s.pan);put(v,"tune",s.tune);put(v,"start",s.start);put(v,"end",s.end);
+                range(v,s);more.add(v);
+            }
+            put(row,"more",more);
+        }
+        if(pad.robin)put(row,"robin",true);
+        if(pad.hold)put(row,"hold",true);
+        if(pad.shaped()){put(row,"attack",pad.attack);put(row,"decay",pad.decay);put(row,"sustain",pad.sustain);put(row,"release",pad.release);}
         rows.add(row);
     }
     return var(rows);
@@ -545,19 +569,43 @@ bool decodeDrumPads(const var& data,DrumPads& out) {
         p.file=row["file"].toString();
         p.name=row["name"].toString();
         p.choke=row["choke"];
-        auto read=[&](const Identifier& key,float& dest,double lo,double hi){
-            const auto& value=row[key];
+        if(row.hasProperty("output")){
+            if(!row["output"].isString()||row["output"].toString().length()>4096)return false;
+            p.output=row["output"].toString();
+        }
+        auto read=[](const var& from,const Identifier& key,float& dest,double lo,double hi){
+            const auto& value=from[key];
             if(!(value.isDouble()||value.isInt()||value.isInt64()))return false;
             const auto real=static_cast<double>(value);
             if(!std::isfinite(real)||real<lo||real>hi)return false;
             dest=static_cast<float>(real);
             return true;
         };
-        if(p.file.trim().isEmpty()||p.file.length()>32768||p.name.length()>255||
-           !isPositiveAndBelow(p.choke,17)||!read("gainDb",p.gainDb,-60,12)||
-           !read("pan",p.pan,-1,1)||!read("tune",p.tune,-24,24)||
-           !read("start",p.start,0,1)||!read("end",p.end,0,1)||p.end<=p.start)
-            return false;
+        auto sample=[&](const var& from,DrumSample& s){
+            if(from.hasProperty("low")||from.hasProperty("high")){
+                if(!from["low"].isInt()||!from["high"].isInt())return false;
+                s.low=from["low"];s.high=from["high"];
+                if(s.low<1||s.high>127||s.low>s.high)return false;
+            }
+            return s.file.trim().isNotEmpty()&&s.file.length()<=32768&&read(from,"gainDb",s.gainDb,-60,12)&&
+                read(from,"pan",s.pan,-1,1)&&read(from,"tune",s.tune,-24,24)&&
+                read(from,"start",s.start,0,1)&&read(from,"end",s.end,0,1)&&s.end>s.start;
+        };
+        if(p.name.length()>255||!isPositiveAndBelow(p.choke,17)||!sample(row,p))return false;
+        if(row.hasProperty("more")){
+            const auto* more=row["more"].getArray();
+            if(!more||more->size()>=DrumPad::most)return false;
+            for(const auto& item:*more){
+                auto& s=p.more.emplace_back();
+                if(!item.isObject()||!item["file"].isString())return false;
+                s.file=item["file"].toString();
+                if(!sample(item,s))return false;
+            }
+        }
+        for(const auto* key:{"robin","hold"})if(row.hasProperty(key)&&!row[key].isBool())return false;
+        p.robin=(bool)row.getProperty("robin",false);p.hold=(bool)row.getProperty("hold",false);
+        if(row.hasProperty("attack")&&(!read(row,"attack",p.attack,0,10000)||!read(row,"decay",p.decay,0,10000)||
+           !read(row,"sustain",p.sustain,0,1)||!read(row,"release",p.release,0,10000)))return false;
         next.emplace(pitch,std::move(p));
     }
     out=std::move(next);
@@ -595,6 +643,16 @@ StepGridState decodeGrid(const var& v) {
     return g;
 }
 }
+// Everything 1.1 stores. An older reader would drop it silently, so it must refuse.
+static bool requiresV22(const Project& p){
+    return drumOut::count(p)>0||std::any_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){
+        return t.groove!=Groove{}||
+            (t.instrument=="drumsampler"&&std::any_of(t.drumPads.begin(),t.drumPads.end(),[](const auto& pad){return !pad.second.plain();}))||
+            std::any_of(t.clips.begin(),t.clips.end(),[](const Clip& c){
+                return !c.takes.empty()||std::any_of(c.notes.begin(),c.notes.end(),[](const Note& n){return n.repeat>1;});
+            });
+    });
+}
 var encode(const Project& p) {
 
     // Retain v14/v15 interchange without independent tracks. Older readers
@@ -602,7 +660,8 @@ var encode(const Project& p) {
     const auto mixed=[](const Track& t){return std::any_of(t.inserts.begin(),t.inserts.end(),[](const EffectSlot& f){return f.wet!=1.f||f.parallelNext;});};
     const bool curves25=std::any_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){return t.velocityCurve25!=1.f;});
     const bool hasKit=std::any_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){return t.instrument=="drumsampler";});
-    const bool newest=hasKit||curves25||p.tracks.size()>256||p.controlTracks.size()>256||mixed(p.master)||std::any_of(p.tracks.begin(),p.tracks.end(),mixed);
+    const bool eleven=requiresV22(p);
+    const bool newest=eleven||hasKit||curves25||p.tracks.size()>256||p.controlTracks.size()>256||mixed(p.master)||std::any_of(p.tracks.begin(),p.tracks.end(),mixed);
     const bool modern=newest||requiresV18(p),extended=modern||requiresV17(p);
     const int width=modern?limits21::buses:extended?limits21::v17Buses:limits21::legacyBuses;
     const int nativeTargets=modern?automation::count:extended?24:20;
@@ -630,11 +689,16 @@ var encode(const Project& p) {
     for(auto& name:p.collapsedFolders)folders.add(name);
     put(v,"collapsedFolders",folders);
     Array<var> tracks;
-    for (const auto& t : p.tracks) {
+    const auto writeTrack=[&](const auto& self,const Track& t)->var {
         auto tv=object(); put(tv,"id",t.id);
         if(t.grid!=StepGridState{})put(tv,"stepGrid",encodeGrid(t.grid));
         if(t.instrument=="drumsampler")put(tv,"drumPads",encodeDrumPads(t.drumPads));
         if(t.velocityCurve25!=1.f) put(tv,"velocityCurve",t.velocityCurve25);
+        if(t.groove!=Groove{}){
+            auto g=object();Array<var> rows;
+            for(const auto& [pitch,share]:t.groove.rows){Array<var> row;row.add(pitch);row.add(share);rows.add(var(row));}
+            put(g,"swing",t.groove.swing);put(g,"eighths",t.groove.eighths);put(g,"rows",rows);put(tv,"groove",g);
+        }
          put(tv,"name",t.name); put(tv,"instrument",t.instrument);
         if(isSampleLibrary(t.instrument)) {
             put(tv,"samplePatch",t.samplePatch);
@@ -659,20 +723,31 @@ var encode(const Project& p) {
         put(tv,"colour",t.colour.toString()); put(tv,"gain",t.gain); put(tv,"pan",t.pan);
         put(tv,"space",t.space); put(tv,"mute",t.mute); put(tv,"solo",t.solo);
         Array<var> clips;
-        for (const auto& c : t.clips) {
-            auto cv=object(); put(cv,"name",c.name); put(cv,"patternId",c.patternId); put(cv,"muted",c.muted); put(cv,"start",c.start); put(cv,"length",c.length);
+        auto writeEvents=[&](var& cv,const std::vector<Note>& source,const std::vector<MidiControl>& events){
             Array<var> notes;
-            for(const auto& n:c.notes) { auto nv=object(); put(nv,"start",n.start); put(nv,"length",n.length); put(nv,"pitch",n.pitch); put(nv,"velocity",n.velocity); if(n.pan!=0)put(nv,"pan",n.pan);
+            for(const auto& n:source) { auto nv=object(); put(nv,"start",n.start); put(nv,"length",n.length); put(nv,"pitch",n.pitch); put(nv,"velocity",n.velocity); if(n.pan!=0)put(nv,"pan",n.pan);
                 if(n.muted){put(nv,"muted",true);version=15;}
                 if(n.probability!=100){put(nv,"probability",n.probability);version=15;}
+                if(n.repeat>1){put(nv,"repeat",n.repeat);if(n.repeatEnd>0)put(nv,"repeatEnd",n.repeatEnd);}
                 if(n.mpe){
                     put(nv,"mpe",n.mpe);Array<var> expr;
                     for(auto& e:n.expression)expr.add(Array<var>{int(e.position),int(e.controller),int(e.value)});
                     put(nv,"expression",expr);
                 }
                 notes.add(nv); }
-            put(cv,"notes",notes);Array<var> lanes;for(int key:c.linearLanes)lanes.add(key);put(cv,"linearLanes",lanes);
-            Array<var> controls;for(const auto& e:c.controls){auto event=object();put(event,"beat",e.beat);put(event,"cc",e.controller);put(event,"value",e.value);controls.add(event);}put(cv,"controls",controls);clips.add(cv);
+            put(cv,"notes",notes);
+            Array<var> controls;for(const auto& e:events){auto event=object();put(event,"beat",e.beat);put(event,"cc",e.controller);put(event,"value",e.value);controls.add(event);}put(cv,"controls",controls);
+        };
+        for (const auto& c : t.clips) {
+            auto cv=object(); put(cv,"name",c.name); put(cv,"patternId",c.patternId); put(cv,"muted",c.muted); put(cv,"start",c.start); put(cv,"length",c.length);
+            writeEvents(cv,c.notes,c.controls);
+            if(!c.takes.empty()){
+                Array<var> takes;
+                for(const auto& take:c.takes){auto row=object();put(row,"pass",take.pass);writeEvents(row,take.notes,take.controls);takes.add(row);}
+                put(cv,"takes",takes);put(cv,"take",c.take);
+            }
+            Array<var> lanes;for(int key:c.linearLanes)lanes.add(key);put(cv,"linearLanes",lanes);
+            clips.add(cv);
         }
         put(tv,"clips",clips);
         put(tv,"parametricEq",writeParametricEq(t.parametricEq));
@@ -687,11 +762,18 @@ var encode(const Project& p) {
                 put(a,"formant",c.formant);put(a,"stretchMode",c.stretchMode);put(a,"preserveFormant",c.preserveFormant);
             }
             audio.add(a);}
-        put(tv,"audioClips",audio);tracks.add(tv);
-    }
+        put(tv,"audioClips",audio);
+        if(!t.channels.empty()){
+            Array<var> rows;
+            for(const auto& c:t.channels)rows.add(self(self,c));
+            put(tv,"drumChannels",rows);
+        }
+        return tv;
+    };
+    for(const auto& t:p.tracks)tracks.add(writeTrack(writeTrack,t));
     if(extended||!p.controlTracks.empty()){
         put(v,"controlTracks",encodeControlTracks(p));
-        version=hasKit?21:curves25?20:newest?19:modern?18:extended?17:16;
+        version=eleven?22:hasKit?21:curves25?20:newest?19:modern?18:extended?17:16;
     }
     put(v,"masterEq",writeParametricEq(p.masterEq));
     put(v,"tracks",tracks);put(v,"metronome",p.metronome);put(v,"masterGain",p.master.gain); put(v,"version",version);
@@ -703,6 +785,11 @@ String freezeSignature(const Project& p,const Track& t){
     for(auto e:p.tempos){stream.writeDouble(e.beat);stream.writeDouble(e.bpm);}
     for(auto m:p.meters){stream.writeDouble(m.beat);stream.writeInt(m.numerator);stream.writeInt(m.denominator);}
     if(t.velocityCurve25!=1.f){stream.writeString("velocityCurve");stream.writeFloat(t.velocityCurve25);}
+    if(t.groove.swing){
+        stream.writeString("groove");stream.writeInt(t.groove.swing);stream.writeBool(t.groove.eighths);
+        for(const auto& [pitch,share]:t.groove.rows){stream.writeInt(pitch);stream.writeInt(share);}
+        for(const auto& c:t.clips)stream.writeDouble(p.barStart(c.start));
+    }
     if(!t.layers.empty()||t.tone!=LayerTone{})stream.writeString(JSON::toString(writeStack(t),true));
     if(t.instrument=="drumsampler")stream.writeString(JSON::toString(encodeDrumPads(t.drumPads),true));
     if(t.instrument=="gm"){stream.writeInt(t.gmProgram);stream.writeBool(t.midiChannel==10);}
@@ -716,7 +803,8 @@ String freezeSignature(const Project& p,const Track& t){
                 stream.writeInt(0x4d504531);stream.writeInt(n.mpe);stream.writeInt((int)n.expression.size());
                 for(auto& e:n.expression){stream.writeInt(e.position);stream.writeInt(e.controller);stream.writeInt(e.value);}
             }
-            if(n.muted||n.probability!=100){stream.writeInt(0x4e4f5445);stream.writeBool(n.muted);stream.writeInt(n.probability);if(n.probability!=100)stream.writeString(t.id);}}
+            if(n.muted||n.probability!=100){stream.writeInt(0x4e4f5445);stream.writeBool(n.muted);stream.writeInt(n.probability);if(n.probability!=100)stream.writeString(t.id);}
+            if(n.repeat>1){stream.writeString("repeat");stream.writeInt(n.repeat);stream.writeFloat(n.repeatEnd);}}
         for(auto e:c.controls)if(!isMixController(e.controller)){stream.writeDouble(e.beat);stream.writeInt(e.controller);stream.writeInt(e.value);}}
     // CC 7/10/11 are applied after Freeze, so editing those does not require
     // rendering the instrument again. Other routed controls affect its sound.
@@ -731,7 +819,7 @@ String freezeSignature(const Project& p,const Track& t){
     uint64_t hash=14695981039346656037ull;auto* bytes=(const unsigned char*)stream.getData();for(size_t i=0;i<stream.getDataSize();++i){hash^=bytes[i];hash*=1099511628211ull;}return String::toHexString((int64)hash);
 }
 Result decode(const var& v, Project& dest) {
-    if(!v.isObject() || v["format"].toString() != "Hwaddoru" || !v["version"].isInt() || ((int)v["version"] < 1 || (int)v["version"] > 21))
+    if(!v.isObject() || v["format"].toString() != "Hwaddoru" || !v["version"].isInt() || ((int)v["version"] < 1 || (int)v["version"] > 22))
         return Result::fail(tr("This is not a supported Hwaddoru project."));
     const bool v14=(int)v["version"]>=14,v17=(int)v["version"]>=17;
     const bool v18=(int)v["version"]>=18;
@@ -818,7 +906,7 @@ Result decode(const var& v, Project& dest) {
         }
     }
     int count=0,controlCount=0;size_t pointCount22=0;
-    for(const auto& tv:*v["tracks"].getArray()) {
+    const auto readTrack=[&](const auto& self,const var& tv,std::vector<Track>& dest)->Result {
         if(!tv.isObject() || !tv["clips"].isArray() || tv["clips"].size()>2048) return Result::fail(tr("Invalid clip list."));
         Track t;
         if((int)v["version"]>=20 && tv.hasProperty("velocityCurve")){
@@ -826,6 +914,13 @@ Result decode(const var& v, Project& dest) {
             if(!(curve.isDouble()||curve.isInt())||!std::isfinite((double)curve)||(double)curve<0.25||(double)curve>4)
                 return Result::fail(String::fromUTF8("Velocity Curve 값이 올바르지 않습니다."));
             t.velocityCurve25=(float)curve;
+        }
+        if((int)v["version"]>=22&&tv["groove"].isObject()){
+            const auto g=tv["groove"];
+            t.groove.swing=(int)num(g,"swing",0,0,100);t.groove.eighths=(bool)g.getProperty("eighths",false);
+            if(const auto* rows=g["rows"].getArray();rows&&rows->size()<=128)for(const auto& row:*rows)
+                if(row.size()==2&&row[0].isInt()&&row[1].isInt()&&isPositiveAndBelow((int)row[0],128)&&isPositiveAndBelow((int)row[1],101))
+                    t.groove.rows[(int)row[0]]=(int)row[1];
         }
         if(tv.hasProperty("frozen")&&!tv["frozen"].isString())
             return Result::fail(String::fromUTF8("Freeze 파일 경로 오류"));
@@ -927,19 +1022,18 @@ Result decode(const var& v, Project& dest) {
                 c.fadeShape=(int)num(a,"fadeShape",0,0,2);t.audioClips.push_back(c);
             }
         }
-        for(const auto& cv:*tv["clips"].getArray()) {
-            if(!cv.isObject() || !cv["notes"].isArray()) return Result::fail(tr("Invalid MIDI part."));
-            Clip c; c.muted=(bool)cv.getProperty("muted",false); c.patternId=str(cv,"patternId",{}).substring(0,64); c.name=str(cv,"name",tr("Part")); c.start=num(cv,"start",0,0,65532); c.length=num(cv,"length",16,.01,65536-c.start);
-            for(const auto& nv:*cv["notes"].getArray()) {
+        auto readEvents=[&](const var& data,double length,std::vector<Note>& notes,std::vector<MidiControl>& controls)->Result{
+            for(const auto& nv:*data["notes"].getArray()) {
                 if(++count>limits21::events) return Result::fail(tr("Project exceeds 1,000,000 notes."));
                 if(!nv.isObject()) return Result::fail(tr("Invalid note."));
                 // Keep short gates from high-resolution MIDI and split notes
                 // at the right edge. A drawing-tool minimum is not a file limit.
                 constexpr double minGate=1.e-7;
-                Note n; n.start=num(nv,"start",0,0,jmax(0.,c.length-minGate));
-                n.length=num(nv,"length",1,minGate,jmax(minGate,c.length-n.start)); n.pitch=(int)num(nv,"pitch",60,0,127); n.velocity=(float)num(nv,"velocity",.8,1./127,1);
+                Note n; n.start=num(nv,"start",0,0,jmax(0.,length-minGate));
+                n.length=num(nv,"length",1,minGate,jmax(minGate,length-n.start)); n.pitch=(int)num(nv,"pitch",60,0,127); n.velocity=(float)num(nv,"velocity",.8,1./127,1);
                 if(advanced)n.pan=(float)num(nv,"pan",0,-1,1);
                 if((int)v["version"]>=15){n.muted=(bool)nv.getProperty("muted",false);n.probability=(int)num(nv,"probability",100,1,100);}
+                if((int)v["version"]>=22){n.repeat=(int)num(nv,"repeat",1,1,8);n.repeatEnd=n.repeat>1?(float)num(nv,"repeatEnd",0,0,1):0.f;}
                 if(v18&&(nv.hasProperty("mpe")||nv.hasProperty("expression"))){
                     auto* array=nv["expression"].getArray();
                     const auto bad=[](){return Result::fail(String::fromUTF8("MPE 데이터 오류"));};
@@ -952,24 +1046,56 @@ Result decode(const var& v, Project& dest) {
                     }
                     if(!validNote22(n,pointCount22))return bad();
                 }
-                c.notes.push_back(std::move(n));
+                notes.push_back(std::move(n));
             }
-            if(auto* lanes=cv["linearLanes"].getArray())for(auto k:*lanes)if(isMixController((int)k)||((int)k>=1024&&(int)k<16384))c.linearLanes.insert((int)k);
-            if(cv.hasProperty("controls")&&!cv["controls"].isArray())return Result::fail(String::fromUTF8("MIDI 컨트롤 데이터 형식 오류"));
-            if(auto* mix=cv["controls"].getArray())for(const auto& e:*mix){
+            if(data.hasProperty("controls")&&!data["controls"].isArray())return Result::fail(String::fromUTF8("MIDI 컨트롤 데이터 형식 오류"));
+            if(auto* mix=data["controls"].getArray())for(const auto& e:*mix){
                 if(++controlCount>limits21::events||!e.isObject()||!numeric(e["beat"])||!e["cc"].isInt()||!e["value"].isInt())
                     return Result::fail(String::fromUTF8("MIDI 컨트롤 데이터 형식 오류"));
                 const int cc=e["cc"], value=e["value"];
                 if(cc<0||(cc>258&&cc<1024)||cc>16383||value<0||value>((cc==128||cc>=1024)?16383:127))
                     return Result::fail(String::fromUTF8("MIDI 컨트롤 데이터 범위 오류"));
-                c.controls.push_back({num(e,"beat",0,0,c.length),cc,value});
+                controls.push_back({num(e,"beat",0,0,length),cc,value});
             }
-            std::stable_sort(c.controls.begin(),c.controls.end(),[](const auto&a,const auto&b){return a.beat<b.beat;});
+            std::stable_sort(controls.begin(),controls.end(),[](const auto&a,const auto&b){return a.beat<b.beat;});
+            return Result::ok();
+        };
+        for(const auto& cv:*tv["clips"].getArray()) {
+            if(!cv.isObject() || !cv["notes"].isArray()) return Result::fail(tr("Invalid MIDI part."));
+            Clip c; c.muted=(bool)cv.getProperty("muted",false); c.patternId=str(cv,"patternId",{}).substring(0,64); c.name=str(cv,"name",tr("Part")); c.start=num(cv,"start",0,0,65532); c.length=num(cv,"length",16,.01,65536-c.start);
+            if(auto r=readEvents(cv,c.length,c.notes,c.controls);r.failed())return r;
+            if(auto* lanes=cv["linearLanes"].getArray())for(auto k:*lanes)if(isMixController((int)k)||((int)k>=1024&&(int)k<16384))c.linearLanes.insert((int)k);
+            if((int)v["version"]>=22&&cv.hasProperty("takes")){
+                const auto* takes=cv["takes"].getArray();
+                const auto bad=[]{return Result::fail(String::fromUTF8("녹음 회차 데이터가 올바르지 않습니다."));};
+                if(!takes||takes->isEmpty()||takes->size()>loopTake::mostTakes||!cv["take"].isInt()||!isPositiveAndBelow((int)cv["take"],takes->size()))return bad();
+                for(const auto& row:*takes){
+                    if(!row.isObject()||!row["notes"].isArray()||!row["pass"].isInt()||(int)row["pass"]<1)return bad();
+                    auto& take=c.takes.emplace_back();take.pass=(int)row["pass"];
+                    if(auto r=readEvents(row,c.length,take.notes,take.controls);r.failed())return r;
+                }
+                c.take=(int)cv["take"];
+            }
             t.clips.push_back(std::move(c));
         }
         patterns::validateLinks(t);
-        p.tracks.push_back(std::move(t));
-    }
+        if((int)v["version"]>=22&&tv.hasProperty("drumChannels")){
+            const auto* rows=tv["drumChannels"].getArray();
+            // Channels do not nest. The kit limit also bounds the engine's track list.
+            if(&dest!=&p.tracks||!rows||rows->size()>drumOut::perKit||!drumOut::kit(t))
+                return Result::fail(String::fromUTF8("드럼 채널 데이터가 올바르지 않습니다."));
+            for(const auto& row:*rows){
+                if(auto r=self(self,row,t.channels);r.failed())return r;
+                drumOut::normalise(t.channels.back());
+            }
+            if(!t.channels.empty()){t.frozenFile.clear();t.freezeStamp.clear();}
+        }
+        dest.push_back(std::move(t));
+        return Result::ok();
+    };
+    for(const auto& tv:*v["tracks"].getArray())if(auto r=readTrack(readTrack,tv,p.tracks);r.failed())return r;
+    if((int)p.tracks.size()+drumOut::count(p)>limits21::tracks)
+        return Result::fail(tr("Invalid track list (maximum 512 tracks)."));
     // Resolve forward references only once all tracks have loaded. Validate before
     // assigning fresh IDs so ambiguous keys never resolve to an arbitrary track.
     if((int)v["version"]>=16){
@@ -983,6 +1109,14 @@ Result decode(const var& v, Project& dest) {
     for(auto& t:p.tracks){
         if(ids.contains(t.id))t.id=Uuid().toString();
         ids.add(t.id);
+    }
+    for(auto& t:p.tracks)for(auto& c:t.channels){
+        if(ids.contains(c.id)){
+            const auto old=c.id;c.id=Uuid().toString();
+            // The first owner of a repeated ID keeps its pads.
+            if(drumOut::find(t,old)<0)for(auto& [key,pad]:t.drumPads)if(pad.output==old)pad.output=c.id;
+        }
+        ids.add(c.id);
     }
     dest=std::move(p); return Result::ok();
 }
@@ -1118,7 +1252,7 @@ void resolveMedia27(const File& f,Project& loaded){
         if(!File::isAbsolutePath(path))
             path=f.getParentDirectory().getChildFile(path.replaceCharacter('\\','/')).getFullPathName();
     };
-    for(auto& t:loaded.tracks){for(auto& c:t.audioClips)resolve(c.file);if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)resolve(pad.file);resolve(t.frozenFile);if(t.instrument=="gm")resolve(t.pluginXml);if(t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(loaded,t);}
+    for(auto& t:loaded.tracks){for(auto& c:t.audioClips)resolve(c.file);if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)for(auto* path:pad.files())resolve(*path);resolve(t.frozenFile);if(t.instrument=="gm")resolve(t.pluginXml);if(t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(loaded,t);}
 }
 Result decodeText27(const String& data,Project& dest,var& attachments){
     var v;
@@ -1215,7 +1349,7 @@ Result writeVerifiedProject27(const File& f,Project saved,Project& verified) {
     };
     for(auto& t:saved.tracks){
         for(auto& c:t.audioClips){auto r=store(c.file);if(r.failed())return r;}
-        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)if(auto status=store(pad.file);status.failed())return status;
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)for(auto* path:pad.files())if(auto status=store(*path);status.failed())return status;
         auto r=store(t.frozenFile);if(r.failed())return r;
         if(t.instrument=="gm"){r=store(t.pluginXml);if(r.failed())return r;}if(t.frozenFile.isNotEmpty())t.freezeStamp=freezeSignature(saved,t);
     }
@@ -1246,14 +1380,18 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
         }
         return true;
     };
-    if(!validRack23(saved.master.inserts)||std::any_of(saved.tracks.begin(),saved.tracks.end(),[&](auto& t){return !validRack23(t.inserts);}))
+    const auto badRack=[&](const Track& t){
+        return !validRack23(t.inserts)||std::any_of(t.channels.begin(),t.channels.end(),[&](auto& c){return !validRack23(c.inserts);});
+    };
+    if(!validRack23(saved.master.inserts)||std::any_of(saved.tracks.begin(),saved.tracks.end(),badRack))
         return Result::fail(juce::String::fromUTF8("Insert의 병렬 연결 또는 Wet 값을 확인하세요."));
     size_t pointCount22=0;
     if(saved.busCount<1||saved.busCount>limits21::buses)return Result::fail(String::fromUTF8("Bus 개수가 올바르지 않습니다."));
     for(auto& t:saved.tracks){
         if(t.sidechainExtra.size()>7||t.outputPair<0||t.outputPair>15||bool(t.outputPair)!=t.outputSourceId.isNotEmpty())
             return Result::fail(String::fromUTF8("트랙 입출력 설정 오류"));
-        if(!std::isfinite(t.gain)||!std::isfinite(t.pan)||!std::isfinite(t.space))
+        if(!std::isfinite(t.gain)||!std::isfinite(t.pan)||!std::isfinite(t.space)||
+           std::any_of(t.channels.begin(),t.channels.end(),[](auto& c){return !std::isfinite(c.gain)||!std::isfinite(c.pan)||!std::isfinite(c.space);}))
             return Result::fail(String::fromUTF8("트랙의 음량과 Pan, Reverb 설정을 확인하세요."));
         for(const auto& c:t.audioClips)if(!std::isfinite(c.start)||!std::isfinite(c.duration)||
            !std::isfinite(c.sourceOffset)||!std::isfinite(c.stretchBeats)||!std::isfinite(c.gain))
@@ -1261,6 +1399,13 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
         for(const auto& c:t.clips){
             if(!std::isfinite(c.start)||!std::isfinite(c.length))
                 return Result::fail(tr("Invalid MIDI part."));
+            const auto good=[](const std::vector<Note>& notes,const std::vector<MidiControl>& controls){
+                return std::all_of(controls.begin(),controls.end(),[](const auto& e){return std::isfinite(e.beat)&&e.controller>=0&&
+                        (e.controller<=258||e.controller>=1024)&&e.controller<=16383&&e.value>=0&&e.value<=(e.controller==128||e.controller>=1024?16383:127);})
+                    &&std::all_of(notes.begin(),notes.end(),[](const auto& n){return std::isfinite(n.start)&&std::isfinite(n.length)&&
+                        std::isfinite(n.velocity)&&std::isfinite(n.pan)&&n.pitch>=0&&n.pitch<=127;});
+            };
+            for(const auto& take:c.takes)if(!good(take.notes,take.controls))return Result::fail(String::fromUTF8("녹음 회차 데이터가 올바르지 않습니다."));
             for(const auto& e:c.controls)if(!std::isfinite(e.beat)||e.controller<0||
                (e.controller>258&&e.controller<1024)||e.controller>16383||
                e.value<0||e.value>((e.controller==128||e.controller>=1024)?16383:127))
@@ -1272,12 +1417,15 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
         for(auto& c:t.clips)for(auto& n:c.notes)if(!validNote22(n,pointCount22))
             return Result::fail(String::fromUTF8("MPE 데이터 범위 또는 개수 한도 초과"));
     }
-    if(saved.tracks.size()>limits21::tracks)return Result::fail(tr("Invalid track list (maximum 512 tracks)."));
+    if((int)saved.tracks.size()+drumOut::count(saved)>limits21::tracks)return Result::fail(tr("Invalid track list (maximum 512 tracks)."));
     size_t notes=0;
     for(const auto& t:saved.tracks){
         if(!validFolder(t.folder)||t.bus<0||t.bus>limits21::buses)return Result::fail(tr("트랙의 폴더와 출력 설정을 확인하세요."));
         if(t.clips.size()>2048||t.audioClips.size()>2048)return Result::fail(tr("Invalid clip list."));
-        for(const auto& c:t.clips)if((notes+=c.notes.size())>limits21::events)return Result::fail(tr("Project exceeds 1,000,000 notes."));
+        for(const auto& c:t.clips){
+            for(const auto& take:c.takes)notes+=take.notes.size();
+            if((notes+=c.notes.size())>limits21::events)return Result::fail(tr("Project exceeds 1,000,000 notes."));
+        }
     }
     for(const auto& f:saved.collapsedFolders)if(!validFolder(f))return Result::fail(tr("폴더 이름 또는 경로가 너무 깁니다."));
     if(!BusRouting(saved).valid)return Result::fail(String::fromUTF8("Bus 연결이 올바르지 않습니다."));
@@ -1285,7 +1433,8 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
     for(const auto& t:saved.tracks)if(!automation::valid(t))return Result::fail(String::fromUTF8("Automation Clip 범위를 확인하세요."));
     if(oversized(saved.master.inserts))return Result::fail(tr("Plugin state is too large."));
     for(const auto& t:saved.tracks)
-        if(t.pluginState.length()>maxStateLength||oversized(t.inserts))
+        if(t.pluginState.length()>maxStateLength||oversized(t.inserts)||
+           std::any_of(t.channels.begin(),t.channels.end(),[&](auto& c){return oversized(c.inserts);}))
             return Result::fail(tr("Plugin state is too large."));
     auto document=encode(saved);
     if(attachments.isArray())put(document,"embeddedMedia",attachments);
@@ -1327,7 +1476,9 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
     if(loaded.tracks.size()!=saved.tracks.size()||loaded.controlTracks.size()!=saved.controlTracks.size())return invalid();
     for(size_t i=0;i<saved.tracks.size();++i){
         const auto& t=saved.tracks[i];const auto& r=loaded.tracks[i];
-        if(t.grid!=r.grid||(t.instrument=="drumsampler"&&t.drumPads!=r.drumPads))return invalid();
+        if(t.grid!=r.grid||t.groove!=r.groove||(t.instrument=="drumsampler"&&t.drumPads!=r.drumPads))return invalid();
+        if(!std::equal(t.channels.begin(),t.channels.end(),r.channels.begin(),r.channels.end(),
+                       [](auto& a,auto& b){return a.id==b.id&&a.inserts.size()==b.inserts.size();}))return invalid();
         if(t.id!=r.id||t.clips.size()!=r.clips.size()||t.audioClips.size()!=r.audioClips.size()||
            t.pluginXml!=r.pluginXml||t.sidechainId!=r.sidechainId||t.sidechainExtra!=r.sidechainExtra||
            t.outputSourceId!=r.outputSourceId||t.outputPair!=r.outputPair)return invalid();
@@ -1511,7 +1662,7 @@ void scheduleUntil27(const Track& t, double start, double end, int samples, doub
                 const bool active = !offs && !switches && chase && on < start - 1.e-9 && off > start;
                 if ((time >= start - 1.e-9 && time < end - 1.e-9) || active) {
                     const int sample = jlimit(0, samples - 1, (int)std::llround(jmax(0., time - start) / bps));
-                    if(perNotePan&&!offs&&!switches)notePan::append(midi,n,sample);
+                    if(perNotePan&&!offs&&!switches){notePan::append(midi,n,sample);notePan::turn(midi,n,sample,passNumber);}
                     if(tagLayerReleases&&offs)notePan::tagRelease(midi,n,sample);
                     midi.addEvent(offs ? MidiMessage::noteOff(channel, n.pitch) :
                                          MidiMessage::noteOn(channel, n.pitch, n.velocity), sample);

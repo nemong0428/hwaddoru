@@ -27,6 +27,20 @@ inline void append(juce::MidiBuffer& buffer,const Note& note,int sample){
     buffer.addEvent(bytes,(int)sizeof(bytes),sample);
 }
 
+// The turn of a round robin, for the drum sampler alone. Previews and keys played by
+// hand have none, so they never move the order of the song.
+inline void turn(juce::MidiBuffer& buffer,const Note& note,int sample,juce::uint32 pass=0){
+    if(note.turn<0)return;
+    const int value=(int)((note.turn+(juce::uint64)pass*(juce::uint64)note.turnsInLoop)%15120);
+    const juce::uint8 bytes[]{0xf0,0x7d,'R',(juce::uint8)note.pitch,(juce::uint8)(value&127),(juce::uint8)(value>>7),0xf7};
+    buffer.addEvent(bytes,(int)sizeof(bytes),sample);
+}
+inline int turnOf(const juce::MidiMessage& m,int& key) noexcept{
+    if(m.getRawDataSize()!=7)return -1;
+    const auto* b=m.getRawData();
+    if(b[0]!=0xf0||b[1]!=0x7d||b[2]!='R'||b[6]!=0xf7)return -1;
+    key=b[3];return b[4]+b[5]*128;
+}
 struct Next {
     int key=-1,position=-1;
     float pan=0;

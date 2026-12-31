@@ -424,9 +424,41 @@ void AudioEngine::startMidiTake(int notes,int controls) {
     takeEvents.swap(buffer);
     takeHeld.fill(0);
     takeNotesRemaining=notes;takeControlsRemaining=controls;
-    takeLimit=false;
+    takeLimit=false;takeRange={};takePass=0;takeWait=takeWaited=0;
     takeStart = cursor;
     taking = true;
+}
+void AudioEngine::startLoopTake(Range<double> beats,int countBeats,int notes,int controls) {
+    std::vector<TakeEvent> buffer;
+    buffer.reserve((size_t)loopTakeRoom);
+    // One lock for both. A song that is already playing must not move in between.
+    const ScopedLock lock(guard);
+    seek(beats.getStart());
+    takeEvents.swap(buffer);takeLive={0,0,0,8192};takeEntry=false;
+    takeHeld.fill(0);
+    takeNotesRemaining=jlimit(0,limits21::events,notes);takeControlsRemaining=jlimit(0,limits21::events,controls);
+    takeLimit=false;takeRange=beats;takePass=0;takeStart=beats.getStart();
+    // The transport stands still during the count. Keys sound, but are not recorded.
+    takeWaited=0;
+    takeWait=std::llround(countBeats*project.framesPerBeat11(beats.getStart(),sampleRate));
+    taking=true;
+    setPlaying(takeWait==0);
+}
+AudioEngine::LoopTakeState AudioEngine::readLoopTake(std::vector<TakeEvent>& events,bool finish) {
+    events.clear();events.reserve((size_t)loopTakeRoom);
+    const ScopedLock lock(guard);
+    events.swap(takeEvents);
+    LoopTakeState s;
+    // Keys pressed just before the edge can still arrive for the length of the latency.
+    const double behind=latencySamples()/sampleRate,since=project.secondsAt(cursor)-project.secondsAt(takeRange.getStart());
+    s.pass=takePass;s.beat=project.beatAtSeconds(jmax(0.,project.secondsAt(cursor)-behind));
+    if(takePass>0&&since<behind){
+        --s.pass;s.beat=project.beatAtSeconds(project.secondsAt(takeRange.getEnd())-(behind-since));
+    }
+    s.secondsLeft=project.secondsAt(takeRange.getEnd())-project.secondsAt(cursor);
+    s.complete=takeLimit;s.countIn=takeWait;s.stopped=!playing&&!takeWait;
+    if(finish){taking=false;takeRange={};takeWait=0;setPlaying(false);}
+    return s;
 }
 Clip AudioEngine::finishMidiTake() {
     std::vector<TakeEvent> captured;

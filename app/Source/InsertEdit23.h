@@ -1,5 +1,6 @@
 #pragma once
 #include "Studio.h"
+#include "DrumOutputs.h"
 
 namespace hw::insert23 {
 using Rack=std::vector<EffectSlot>;
@@ -74,8 +75,10 @@ inline bool build(Rack& next,const Track& source,int index,Edit action,int value
 
 inline Track* track(Project& p,const juce::String& id){
     if(id.isEmpty())return &p.master;
-    for(auto& t:p.tracks)if(t.id==id)return &t;
-    return nullptr;
+    const auto at=drumOut::locate(p,id);
+    if(at.track<0)return nullptr;
+    auto& t=p.tracks[(size_t)at.track];
+    return at.channel<0?&t:&t.channels[(size_t)at.channel];
 }
 inline bool apply(Studio& s,const juce::String& id,int i,const juce::String& uid,Edit action,int value=0,
                   const juce::String& destId={}){

@@ -32,16 +32,16 @@
 
 | 작업 | 할 수 있는 일 |
 | --- | --- |
-| **Step Grid** | 드럼, 피아노, 신스 트랙을 건반별로 펼쳐 스텝 입력(`F6`). Piano Roll과 같은 음표를 편집하며, 최대 8마디를 한 화면에 표시. 여러 줄 복사, 스텝별 Velocity와 재생 확률 |
-| **Drum Sampler** | 샘플 파일을 끌어 놓아 만드는 128패드 드럼 키트. 패드별 음량, 팬, 음정, 재생 구간과 초크 그룹. 완성한 키트는 `.hwkit` 파일로 저장 |
+| **Step Grid** | 드럼, 피아노, 신스 트랙을 건반별로 펼쳐 스텝 입력(`F6`). Piano Roll과 같은 음표를 편집하며, 최대 8마디를 한 화면에 표시. 여러 줄 복사, 스텝별 Velocity와 재생 확률, 앞뒤 이동, 연타와 Swing |
+| **Drum Sampler** | 샘플 파일을 끌어 놓아 만드는 128패드 드럼 키트. 패드별 음량, 팬, 음정, 재생 구간, 엔벨로프와 초크 그룹. 세기에 따라 다른 샘플을 쓰거나 번갈아 재생하고, 패드를 Mixer의 개별 채널로 분리. 완성한 키트는 `.hwkit` 파일로 저장 |
 | **Piano Roll** | Scale Snap, Ghost 노트, 여러 파트 동시 편집, MPE 표현 |
 | **Layer** | 한 트랙에 음색을 네 개까지 겹치고 음역과 Velocity로 나누기 |
-| **녹음** | 테이크 녹음과 Comp, 여러 입력 동시 녹음 |
+| **녹음** | 테이크 녹음과 Comp, 여러 입력 동시 녹음. 루프를 돌리며 MIDI 덧녹음, 교체, 회차별 테이크 |
 | **오디오 편집** | Warp, Slice, Time Stretch, Formant, 스펙트럼 편집과 노이즈 감소 |
 | **Mixer** | Bus 최대 16개, Send, Sidechain, 트랙별 Insert 8개, 믹스 A/B와 레퍼런스 비교 |
 | **Automation** | Touch, Latch, Trim 기록과 MIDI Learn |
 | **플러그인** | VST® 3 악기와 이펙트를 독립 프로세스에서 실행 |
-| **내보내기** | WAV, FLAC, MP3와 트랙별·Bus별 스템 |
+| **내보내기** | WAV, FLAC, MP3와 트랙별·Bus별·드럼 채널별 스템 |
 
 <table>
   <tr>
@@ -75,7 +75,7 @@
 | | macOS | Windows |
 | --- | --- | --- |
 | **지원 환경** | macOS 12 이상, Apple Silicon | 64비트(x64) |
-| **다운로드** | `Hwaddoru-1.0.2-macOS.zip` | `Hwaddoru-1.0.2-Windows-x64.zip` |
+| **다운로드** | `Hwaddoru-1.1.0-macOS.zip` | `Hwaddoru-1.1.0-Windows-x64.zip` |
 
 - **macOS**에서 ZIP을 풀고 `Hwaddoru.app`만 응용 프로그램으로 옮긴 뒤 엽니다. 폴더째로 옮기면 앱에서 업데이트하지 못할 수 있습니다.
 - **Windows**에서 쓰기 가능한 로컬 폴더에 ZIP 전체를 풀고 `Hwaddoru.exe`를 실행합니다. `Instruments`와 `Encoders` 폴더는 실행 파일 옆에 둡니다.

@@ -25,7 +25,8 @@ inline juce::String trackText(const Track& t,int index) {
     if(t.instrument=="drumsampler"){
         text << String::fromUTF8(" 드럼 샘플러 키트");
         for(const auto& [pitch,pad]:t.drumPads){
-            text << " " << pad.name << " " << pad.file.fromLastOccurrenceOf("/",false,false).fromLastOccurrenceOf("\\",false,false);
+            text << " " << pad.name;
+            for(const auto* path:pad.files())text << " " << path->fromLastOccurrenceOf("/",false,false).fromLastOccurrenceOf("\\",false,false);
             if(auto it=t.grid.names.find(pitch);it!=t.grid.names.end())text << " " << it->second;
         }
     }

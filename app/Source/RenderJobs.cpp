@@ -1,6 +1,7 @@
 #include "ProjectFile27.h"
 #include "BusRouting.h"
 #include "Studio.h"
+#include "DrumOutputs.h"
 namespace hw {
 using namespace juce;
 namespace {
@@ -34,6 +35,13 @@ public:
     }
 };
 }
+String bounceTitle(const Project& project,const String& source) {
+    const auto base=source.substring(0,4000)+" Bounce";
+    auto name=base;
+    for(int i=2;std::any_of(project.tracks.begin(),project.tracks.end(),[&](const Track& t){return t.name==name;});++i)
+        name=base+" "+String(i);
+    return name;
+}
 void Studio::beginRender(String mode,Range<double> range) {
     if (busy() || audio.isRecording() || audio.midiRecording())
         return;
@@ -57,14 +65,14 @@ void Studio::beginRender(String mode,Range<double> range) {
         }
         return true;
     };
-    if (mode == "stems" || mode == "buses") {
+    if (mode == "stems" || mode == "buses" || mode == "drums") {
         chooser = std::make_unique<FileChooser>(String::fromUTF8("스템 저장 폴더"),
                                                 File::getSpecialLocation(File::userDocumentsDirectory));
         chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
                              [safe = Component::SafePointer<Studio>(this), mode, range, stillCurrent](const FileChooser &fc) {
                                  if (fc.getResult().isDirectory() && stillCurrent())
                                      safe->renderTo(fc.getResult().getNonexistentChildFile(
-                                                        legalTitle(safe->project.title) + (mode=="buses"?" buses":" stems"), {}),
+                                                        legalTitle(safe->project.title) + (mode=="buses"?" buses":mode=="drums"?" drums":" stems"), {}),
                                                     mode,range);
                              });
         return;
@@ -90,10 +98,14 @@ void Studio::beginRender(String mode,Range<double> range) {
 void Studio::renderTo(File destination, String mode,Range<double> range) {
     if (busy()||audio.isRecording()||audio.midiRecording())
         return;
-    const bool multi=mode=="stems"||mode=="buses";
+    const bool multi=mode=="stems"||mode=="buses"||mode=="drums";
     if(multi&&project.tracks.empty())return;
     if(destination==File()||project25::linked(destination)||destination.isDirectory()||(multi&&destination.exists())){
         showStatus(String::fromUTF8("내보낼 위치를 확인하거나 다른 이름을 선택하세요"));return;
+    }
+    if(mode=="drums"&&drumOut::stems(project).empty()){showStatus(String::fromUTF8("드럼 개별 채널이 없습니다."));return;}
+    if(mode=="freeze"&&track()&&!track()->channels.empty()){
+        showStatus(String::fromUTF8("드럼 개별 채널 사용 중 · Freeze 대신 Bounce를 사용하세요."));return;
     }
     if(mode=="freeze"&&track()){
         // A single stereo Freeze file cannot replace the auxiliary outputs or
@@ -157,7 +169,7 @@ void Studio::renderReady27(File destination,String mode,Range<double> range){
                 project.tracks[selected].frozenFile = destination.getFullPathName();
                 project.tracks[selected].freezeStamp = freezeSignature(project, project.tracks[selected]);
                 changed(true);
-            } else if(!placeAudioFile(destination,-1,0.)){
+            } else if(!placeAudioFile(destination,-1,0.,bounceTitle(project,project.tracks[selected].name))){
                 exportError=String::fromUTF8("Bounce 파일을 만들었지만 트랙을 추가하지 못했습니다.\n")+destination.getFullPathName();
             }
         }
@@ -168,8 +180,8 @@ void Studio::renderReady27(File destination,String mode,Range<double> range){
     };
     if (exportThread.joinable())
         exportThread.join();
-    const bool mp3 = exportMp3 && (mode == "mix" || mode == "stems" || mode == "buses");
-    const bool flac = exportFlac && (mode == "mix" || mode == "stems" || mode == "buses");
+    const bool mp3 = exportMp3 && mode != "freeze" && mode != "bounce";
+    const bool flac = exportFlac && mode != "freeze" && mode != "bounce";
     const int bits = mode == "freeze" ? 32 : exportBits;
     exportThread = std::thread([this, snapshot, destination, mode, selected, flac, mp3, bits, range] {
         auto mix = snapshot;
@@ -182,7 +194,7 @@ void Studio::renderReady27(File destination,String mode,Range<double> range){
             for (auto &fx : mix.master.inserts)
                 fx.bypass = true;
         }
-        const bool groups=mode=="buses", multiple=groups||mode=="stems";
+        const bool groups=mode=="buses", drums=mode=="drums", multiple=groups||drums||mode=="stems";
         // Every active output has one file. Direct excludes returns. Track
         // Mute/Solo and the complete compressor key graph still apply.
         std::array<bool,BusRouting::reverbStem+1> routes{};
@@ -222,8 +234,9 @@ void Studio::renderReady27(File destination,String mode,Range<double> range){
             for(int i=0;i<(int)mix.tracks.size();++i)if(!mix.tracks[i].reference)stems.push_back(i);
             if(stems.empty())exportError=String::fromUTF8("내보낼 일반 트랙이 없습니다.");
         }
+        const auto parts=drums?drumOut::stems(mix):std::vector<drumOut::Stem>{};
         const double end=snapshot.endBeat(mode=="bounce"||mode=="freeze");
-        const int count = groups ? (int)outputs.size() : mode == "stems" ? (int)stems.size() : 1;
+        const int count = drums ? (int)parts.size() : groups ? (int)outputs.size() : mode == "stems" ? (int)stems.size() : 1;
         for (int i = 0; i < count; ++i) {
             if(audio.cancelRender){exportError="Render cancelled";break;}
             File target = destination;
@@ -232,6 +245,11 @@ void Studio::renderReady27(File destination,String mode,Range<double> range){
                 audio.setStemOutput(index);
                 const String label=index==0?String("Direct"):index==BusRouting::reverbStem?String("Reverb"):String("Bus ")+String::charToString('A'+index-1);
                 target=staging.getChildFile(String(i+1).paddedLeft('0',2)+" "+label+
+                                            (mp3?".mp3":flac?".flac":".wav"));
+            }else if(drums){
+                const auto& part=parts[(size_t)i];const auto& kit=mix.tracks[(size_t)part.track];
+                const auto label=part.channel<0?String::fromUTF8("기본 출력"):kit.channels[(size_t)part.channel].name;
+                target=staging.getChildFile(String(i+1).paddedLeft('0',2)+" "+legalTitle(kit.name+" - "+label)+
                                             (mp3?".mp3":flac?".flac":".wav"));
             }else if (mode != "mix") {
                 const int ti = mode == "stems" ? stems[(size_t)i] : selected;
@@ -246,6 +264,8 @@ void Studio::renderReady27(File destination,String mode,Range<double> range){
                     // tracks as separate files as in previous versions.
                     mix.tracks[j].solo = j == ti;
                     mix.tracks[j].mute = j != ti && snapshot.tracks[j].mute;
+                    // Solo inside a kit is for listening. It must not leak into other files.
+                    for (auto& c : mix.tracks[j].channels) c.solo = false;
                 }
                 if (mode == "stems")
                     target = staging.getChildFile(String(i + 1).paddedLeft('0', 2) + " " +
@@ -255,7 +275,7 @@ void Studio::renderReady27(File destination,String mode,Range<double> range){
                                                           : ".wav"));
             }
             TemporaryFile intermediate(".wav");
-            audio.updateMixer(mix);
+            audio.updateMixer(drums ? drumOut::stemMix(mix,parts[(size_t)i]) : mix);
             auto result = audio.exportMix(mp3 ? intermediate.getFile() : target, end, bits,
                                           flac, count == 1 ? &exportProgress : nullptr,range);
             if (mp3 && result.wasOk()) {

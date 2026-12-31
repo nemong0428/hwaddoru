@@ -1,3 +1,4 @@
+#include "Groove11.h"
 #include "Model.h"
 #include "ProjectFile27.h"
 #include "Mpe22.h"
@@ -15,7 +16,10 @@ constexpr int maxNotes=limits21::events;
 constexpr double lastBeat=65536;
 size_t noteCount(const Project& p) {
     size_t count=0;
-    for(const auto& t:p.tracks) for(const auto& c:t.clips) count+=c.notes.size();
+    for(const auto& t:p.tracks) for(const auto& c:t.clips) {
+        count+=c.notes.size();
+        for(const auto& take:c.takes)count+=take.notes.size();
+    }
     return count;
 }
 
@@ -385,6 +389,9 @@ Result importMidi(const File& file, Project& destination, MidiImportInfo* detail
             t.instrument="gm";
             t.gain=.5f;t.space=0;t.midiChannel=channel+1;
             Clip c; c.name=t.name;
+            // The program heard by the first note is the sound of the track.
+            const auto firstNote=std::min_element(notes.begin(),notes.end(),[](const Note& a,const Note& b){return a.start<b.start;})->start;
+            for(const auto& e:cc)if(e.controller==130&&e.beat<=firstNote)t.gmProgram=e.value;
             std::stable_sort(notes.begin(),notes.end(),[](const Note& a,const Note& b){return a.start<b.start;});
             c.notes=std::move(notes);
             double end=0;for(const auto& n:c.notes) end=jmax(end,n.start+n.length);
@@ -453,6 +460,7 @@ Result appendMidi(Project& destination, const Project& imported, double atBeat) 
     for(const auto* p:std::array<const Project*,2>{&destination,&imported}){
         for(const auto&t:p->tracks)for(const auto&c:t.clips){
             controls+=c.controls.size();
+            for(const auto& take:c.takes)controls+=take.controls.size();
             for(const auto& n:c.notes)if((expression+=n.expression.size())>limits21::events)
                 return Result::fail(ko("MPE 표현점은 프로젝트당 100만 개까지 지원합니다."));
         }
@@ -502,12 +510,15 @@ Result writeMidi(const File& target, const Project& project) {
     for(const auto& source:project.tracks) {
         if(source.instrument=="audio")continue;
         const bool expressive=mpe22::any(source);
+        const bool grooved=groove::needed(source);
         std::optional<Track> prepared;
         mpe22::Allocation zone;
         if(expressive){
             prepared=source;zone=mpe22::allocate(*prepared);
             if(zone.overflow)return Result::fail(ko("MPE 음표가 한 트랙에서 15개를 초과해 겹칩니다. 트랙을 나눈 뒤 다시 내보내세요."));
         }
+        // The file holds what is heard: swung times, and one note for every hit.
+        if(grooved){prepared=groove::expand(project,prepared?*prepared:source);if(expressive)zone=mpe22::allocate(*prepared);}
         const auto& track=prepared?*prepared:source;
         int channel=10;
         // Keep the user's explicit channel. New sampled kits use percussion
@@ -519,7 +530,10 @@ Result writeMidi(const File& target, const Project& project) {
             channel=1;
             mpe22::configure(zone.members,[&](const auto& m){events.push_back(m);++controls;});
         }
-        if(track.instrument=="gm" && track.gmProgram>0)
+        // A part that begins the song with its own program needs no second one.
+        const bool ownProgram=std::any_of(track.clips.begin(),track.clips.end(),[](const Clip& c){
+            return !c.muted&&c.start==0&&std::any_of(c.controls.begin(),c.controls.end(),[](const auto& e){return e.beat==0&&e.controller==130;});});
+        if(track.instrument=="gm" && track.gmProgram>0 && !ownProgram)
             events.push_back(MidiMessage::programChange(channel,track.gmProgram));
         double trackEnd=0;
         // In time order, so that a release stays ahead of the next part's press on the same tick.

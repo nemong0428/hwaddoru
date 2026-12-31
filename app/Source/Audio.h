@@ -52,6 +52,13 @@ public:
     bool midiTakeComplete() const {return takeLimit.load();}
     Clip finishMidiTake();
     bool midiRecording() const {return taking.load();}
+    // Loop recording. The transport repeats the range, and each event carries its pass.
+    struct TakeEvent{double beat;juce::MidiMessage message;int pass=0;};
+    struct LoopTakeState{int pass=0;double beat=0,secondsLeft=0;bool complete=false,stopped=false;juce::int64 countIn=0;};
+    static constexpr int loopTakeRoom=16384;
+    void startLoopTake(juce::Range<double> beats,int countBeats,int notes,int controls);
+    // Swaps the new events into the buffer, which gives its memory to the audio thread.
+    LoopTakeState readLoopTake(std::vector<TakeEvent>& events,bool finish=false);
     juce::AudioProcessor* effect(int track,int slot);
     std::shared_ptr<juce::AudioPluginInstance> effectHandle(int track,int slot);
     EqSpectrum& outputScope(){return *analysisTap;}
@@ -195,6 +202,9 @@ private:
     friend bool verifyLatencyCompensation();
     friend bool verifyRouting22();
     friend bool verifyLoopWrap28();
+    friend bool verifyKitOutputs11();
+    friend bool verifyLoopTake11();
+    friend bool verifyTakeKeys11();
     friend bool verifySampleStart28();
     friend bool verifyAutomationEngine();
     friend bool verifyDelay13();
@@ -227,10 +237,17 @@ private:
     juce::MidiBuffer liveEvents;
     int liveOffset=0;
     std::atomic<bool> taking{false};
-    struct TakeEvent{double beat;juce::MidiMessage message;};
     std::vector<TakeEvent> takeEvents;
     double takeStart=0,takeStop=0;
     std::atomic<bool> takeLimit{false};
+    // Empty while a single take runs from the cursor to the end.
+    juce::Range<double> takeRange;
+    int takePass=0;
+    juce::int64 takeWait=0,takeWaited=0;
+    // Pedals and bend that the player holds during a loop recording.
+    static constexpr std::array<int,4> takeHolds{64,66,67,128};
+    std::array<int,4> takeLive{0,0,0,8192};
+    bool takeEntry=false; // The count-in ends in this block.
     int takeNotesRemaining=0,takeControlsRemaining=0;
     std::array<int,128> takeHeld{};
     void handleIncomingMidiMessage(juce::MidiInput*,const juce::MidiMessage&) override;
@@ -326,6 +343,9 @@ public:
 bool runSelfTests(const juce::File&);
 bool verifyRouting22();
 bool verifyLatencyCompensation();
+bool verifyKitOutputs11();
+bool verifyLoopTake11();
+bool verifyTakeKeys11();
 bool verifyLoopWrap28();
 bool verifySampleStart28();
 bool verifyAutomationEngine();

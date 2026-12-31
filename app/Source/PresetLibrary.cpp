@@ -1,3 +1,4 @@
+#include "DrumOutputs.h"
 #include "SearchText.h"
 #include "InstrumentLabel.h"
 #include "PresetLibrary.h"
@@ -129,6 +130,11 @@ bool valid(const Track& t, int kind) {
     if (kind==slot && t.inserts.size()!=1) return false;
     if (!usesRack(kind) && !t.inserts.empty()) return false;
     for (auto& fx : t.inserts) if (!validPlugin(fx.xml,false) || !validState(fx.state)) return false;
+    if (t.channels.size()>(size_t)drumOut::perKit || (kind!=channel && !t.channels.empty())) return false;
+    for (auto& c : t.channels) {
+        if (c.inserts.size()>8) return false;
+        for (auto& fx : c.inserts) if (!validPlugin(fx.xml,false) || !validState(fx.state)) return false;
+    }
     return true;
 }
 
@@ -196,6 +202,14 @@ Result capture(const Project& p, int ti, int kind, int index, Track& out) {
         f.uid=Uuid().toString();
         f.sidechain=false;
     }
+    // Kit channels travel with a track preset. They are new ones wherever it is used.
+    // A sound alone keeps its outputs, which count only on a track that has them.
+    if (kind==channel) drumOut::renew(saved);
+    for (auto& c : saved.channels) {
+        drumOut::normalise(c);
+        c.mute=c.solo=false;
+        for (auto& f : c.inserts) f.uid=Uuid().toString();
+    }
     if (!valid(saved,kind)) return Result::fail(ko("악기 또는 FX 상태를 저장할 수 없습니다."));
     out=std::move(saved);
     return Result::ok();
@@ -222,6 +236,8 @@ Result localise(Track& stored, const KnownPluginList& list) {
         if (auto result=bind(stored.pluginXml,true); result.failed()) return result;
     }
     for (auto& fx : stored.inserts) if (auto result=bind(fx.xml,false); result.failed()) return result;
+    for (auto& c : stored.channels)
+        for (auto& fx : c.inserts) if (auto result=bind(fx.xml,false); result.failed()) return result;
     return Result::ok();
 }
 
@@ -242,7 +258,15 @@ Result merge(Project& p, int ti, const Track& stored, int kind, int index) {
     if (usesInstrument(kind)) {
         if (t->frozenFile.isNotEmpty()) return Result::fail(ko("먼저 트랙의 Freeze를 해제하세요."));
         if ((t->instrument=="audio")!=(stored.instrument=="audio")) return Result::fail(ko("같은 종류의 트랙에 적용하세요."));
-        if (kind==voice) { setVoice(*t,stored); return Result::ok(); }
+        if (kind==voice) {
+            // The pads keep an output only if this track has it.
+            setVoice(*t,stored);
+            drumOut::validate(*t);
+            p.validateSidechains();
+            return Result::ok();
+        }
+        if (const int extra=(int)stored.channels.size()-(int)t->channels.size(); extra>0 && !drumOut::room(p,*t,extra))
+            return Result::fail(ko("개별 채널은 키트마다 32개, 트랙과 합쳐 512개까지"));
     }
     Rack& rack=master ? p.master.inserts : t->inserts;
     if (kind==slot && (index<0 || index>(int)rack.size() || index>=8))
@@ -265,6 +289,8 @@ Result merge(Project& p, int ti, const Track& stored, int kind, int index) {
         // Leave local metadata, performance, routing from other tracks, and
         // automation identities on the target, including dormant FX bindings.
         Track changed=stored;
+        drumOut::renew(changed);
+        changed.groove=t->groove;
         changed.id=t->id; changed.name=t->name; changed.colour=t->colour;
         changed.folder=t->folder; changed.reference=t->reference;
         changed.mute=t->mute; changed.solo=t->solo;
@@ -275,6 +301,7 @@ Result merge(Project& p, int ti, const Track& stored, int kind, int index) {
         changed.automationClips=std::move(t->automationClips);
         changed.fxBindings=std::move(t->fxBindings);
         *t=std::move(changed);
+        p.validateSidechains();
         p.busCount=jmax(p.busCount,minimumBusCount22(p));
     }
     rack=std::move(next);
@@ -1246,6 +1273,26 @@ bool verifyPresetLibrary09() {
     if (merge(target,0,sound,voice,-1).wasOk() || merge(target,0,one,slot,0).failed()) return false;
     KnownPluginList empty;
     if (localise(loaded,empty).wasOk()) return false;
+    {
+        // A kit with its own outputs. Each use makes channels of its own.
+        Project kits;kits.tracks.resize(2);
+        auto& kit=kits.tracks[0];kit.instrument="drumsampler";kits.tracks[1].instrument="gm";
+        kit.channels.push_back(drumOut::make("Kick",Colours::red));kit.channels[0].gain=.6f;kit.channels[0].inserts={a};
+        kit.drumPads[36].file=root.getChildFile("a.wav").getFullPathName();kit.drumPads[36].output=kit.channels[0].id;
+        kits.tracks[1].groove.swing=40;
+        Track saved,sounds;
+        if(capture(kits,0,channel,-1,saved).failed()||capture(kits,0,voice,-1,sounds).failed()||
+           saved.channels.size()!=1||saved.channels[0].id==kit.channels[0].id||saved.drumPads[36].output!=saved.channels[0].id||
+           saved.channels[0].inserts[0].uid==a.uid)return false;
+        if(merge(kits,1,saved,channel,-1).failed())return false;
+        const auto& made=kits.tracks[1];
+        if(made.channels.size()!=1||made.channels[0].id==saved.channels[0].id||made.channels[0].gain!=.6f||
+           made.drumPads.at(36).output!=made.channels[0].id||made.groove.swing!=40)return false;
+        if(merge(kits,0,sounds,voice,-1).failed()||kit.drumPads[36].output!=kit.channels[0].id)return false;
+        if(merge(kits,1,sounds,voice,-1).failed()||made.drumPads.at(36).output.isNotEmpty())return false;
+        saved.channels[0].inserts[0].xml="broken";
+        if(merge(kits,1,saved,channel,-1).wasOk())return false;
+    }
     return first.isDirectory() && second.isDirectory() && library.items.size()==2;
 }
 

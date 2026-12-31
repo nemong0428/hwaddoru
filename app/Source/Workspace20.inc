@@ -102,6 +102,8 @@ void Studio::historyMenu(bool forward){
 }
 void Studio::moveHistory(bool forward,int count){
     if(busy()||count<1||finishAutomation(true))return;
+    // The loop keeps running, and only its last pass is taken back.
+    if(audio.midiRecording()&&count==1&&canStepLoopTake11(forward)){stepLoopTake11(forward);return;}
     if(audio.midiRecording())toggleMidiTake();
     if(audio.isRecording()){showStatus(String::fromUTF8("녹음을 마친 뒤 편집 기록을 이동할 수 있습니다."));return;}
     pollEdits25();

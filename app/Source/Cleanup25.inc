@@ -26,7 +26,7 @@ struct Protection {
     void add(const Project& p){
         for(const auto& t:p.tracks){
             for(const auto& c:t.audioClips)add(c.file);
-            if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)add(pad.file);
+            if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)for(auto* path:pad.files())add(*path);
             add(t.frozenFile);
             if(t.instrument=="gm")add(t.pluginXml);
         }

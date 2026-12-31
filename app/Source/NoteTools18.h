@@ -91,13 +91,17 @@ struct Library {
         std::vector<Note> notes;
         double earliest=65537;
         for(const auto& v:*data.getArray()){
-            if(!v.isArray()||(v.size()!=7&&v.size()!=9)||!v[5].isBool()||!v[2].isInt()||!v[6].isInt())return {};
+            if(!v.isArray()||(v.size()!=7&&v.size()!=9&&v.size()!=11)||!v[5].isBool()||!v[2].isInt()||!v[6].isInt())return {};
             for(int i:{0,1,3,4})
                 if(!(v[i].isInt()||v[i].isDouble()||v[i].isInt64())||!std::isfinite((double)v[i]))return {};
             Note n{(double)v[0],(double)v[1],(int)v[2],(float)v[3],(float)v[4],(bool)v[5],(int)v[6]};
             if(n.start<0||n.length<1.e-7||n.start+n.length>65536.000001||!isPositiveAndBelow(n.pitch,128)||
                n.velocity<=0||n.velocity>1||std::abs(n.pan)>1||n.probability<1||n.probability>100)return {};
-            if(v.size()==9){
+            if(v.size()==11){
+                if(!v[9].isInt()||(int)v[9]<2||(int)v[9]>8||!(v[10].isDouble()||v[10].isInt())||!((double)v[10]>=0&&(double)v[10]<=1))return {};
+                n.repeat=v[9];n.repeatEnd=(float)(double)v[10];
+            }
+            if(v.size()==9||(v.size()==11&&(!v[7].isInt()||(int)v[7]!=0))){
                 if(!v[7].isInt()||!mpe22::member((int)v[7])||!v[8].isArray()||v[8].size()>256)return {};
                 n.mpe=v[7];
                 for(auto& e:*v[8].getArray()){
@@ -127,6 +131,11 @@ struct Library {
                 row.add(n.mpe);Array<var> points;
                 for(auto& e:n.expression)points.add(var(Array<var>{int(e.position),int(e.controller),int(e.value)}));
                 row.add(var(points));
+            }
+            // A phrase without repeats stays readable by 1.0.
+            if(n.repeat>1){
+                if(!n.mpe){row.add(0);row.add(var(Array<var>{}));}
+                row.add(n.repeat);row.add(n.repeatEnd);
             }
             rows.add(var(row));
         }

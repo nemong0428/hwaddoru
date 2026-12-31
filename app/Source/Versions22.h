@@ -1,4 +1,5 @@
 #pragma once
+#include "DrumOutputs.h"
 #include "BusRouting.h"
 #include "Folders21.h"
 
@@ -202,7 +203,8 @@ inline Result merge(Project& next,Track track,Effect& effect){
     auto index=findTrack(next,id);
     if(index==-2||id.isEmpty()||id==next.master.id)return fail("트랙 ID가 중복되거나 잘못됐습니다.");
     const bool add=index<0;
-    if(add&&next.tracks.size()>=limits21::tracks)return fail("복원할 트랙 공간이 없습니다. 최대 512개까지 쓸 수 있습니다.");
+    const int before=add?0:1+(int)next.tracks[(size_t)index].channels.size();
+    if((int)next.tracks.size()+drumOut::count(next)-before+1+(int)track.channels.size()>limits21::tracks)return fail("복원할 트랙 공간이 없습니다. 최대 512개까지 쓸 수 있습니다.");
     if(track.reference||track.instrument=="audio"){
         for(auto& lane:next.controlTracks)if(lane.targetId==id)
             return fail("이 트랙의 MIDI 컨트롤 연결을 먼저 해제하세요.");

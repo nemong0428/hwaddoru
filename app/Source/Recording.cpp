@@ -4,6 +4,9 @@
 #include "Studio.h"
 #include "EditorStyle21.h"
 #include "MicAccess.h"
+#include "LoopTake11.h"
+#include "Groove11.h"
+#include "EditOps.h"
 #include <bit>
 
 namespace hw {
@@ -487,6 +490,8 @@ void AudioEngine::audioDeviceAboutToStart(AudioIODevice* device){
 void AudioEngine::audioDeviceStopped(){
     playing=false;monitorOn=false;monitorRamp=0;for(auto& v:micPeak)v=0;
     if(recordActive&&!recordComplete){recordOverrun=true;recordComplete=true;}
+    // A loop recording ends with its device, also during the count-in.
+    const ScopedLock lock(guard);if(taking&&!takeRange.isEmpty())takeWait=0;
 }
 
 void Studio::toggleRecord(){
@@ -1048,4 +1053,5 @@ bool verifyRecording12(){
     p.tracks.resize(limits21::tracks);
     return makePlan(p,settings,0,48000,1,480,pcmBudget,test).failed();
 }
+#include "LoopTakeTests11.inc"
 }

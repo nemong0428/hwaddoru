@@ -299,7 +299,7 @@ public:
     void paint(Graphics& g) override {
         g.fillAll(bg);
         const auto* state=current();
-        auto* track=studio.track();
+        auto* track=studio.mixerTrack();
         const auto name=master?String("Master"):(track?displayText(track->name):ko("트랙 없음"));
         text(g,{19,10,152,36},"Parametric EQ",accent,17,Justification::centredLeft,true);
         text(g,{174,10,getWidth()-482,36},name,ink,16,Justification::centredLeft);
@@ -442,12 +442,12 @@ private:
     bool previousInactive=false;
     EqSettings* current() const {
         if(master)return &studio.project.masterEq;
-        if(auto* t=studio.track())return &t->parametricEq;
+        if(auto* t=studio.mixerTrack())return &t->parametricEq;
         return nullptr;
     }
     String identity() const {
         if(master)return "Master";
-        if(auto* t=studio.track())return t->id;
+        if(auto* t=studio.mixerTrack())return t->id;
         return {};
     }
     void beginGesture(){gesture=true;checkpointed=false;targetId=identity();lastRevision=studio.revision();}
@@ -518,10 +518,10 @@ private:
             repaint();
         }
         if(wheelUntil && Time::getMillisecondCounterHiRes()>=wheelUntil)endGesture();
-        auto* t=studio.track();
+        auto* t=studio.mixerTrack();
         const bool inactive=master?studio.project.listenReference:(!t||t->fxBypass);
         const int index=(isShowing()&&spectrum.getToggleState()&&!inactive&&!studio.busy())?
-            (master?0:studio.selectedTrack):-1;
+            (master?0:studio.mixerRow()):-1;
         const bool changed=targetId!=identity();
         if(changed||index!=monitorIndex){
             monitor.source.store(-1);

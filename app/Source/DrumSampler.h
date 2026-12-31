@@ -12,4 +12,5 @@ juce::Result validateDrumKit(const DrumPads&);
 std::unique_ptr<juce::AudioProcessor> makeDrumSampler(const Track&, juce::String& error);
 void swapDrumSamplerBank(juce::AudioProcessor& live, juce::AudioProcessor& prepared) noexcept;
 bool verifyDrumSampler();
+bool verifyDrumLayers11();
 }

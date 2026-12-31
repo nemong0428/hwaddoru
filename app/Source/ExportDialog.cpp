@@ -1,4 +1,5 @@
 #include "Studio.h"
+#include "DrumOutputs.h"
 #include "Patterns.h"
 
 namespace hw {
@@ -62,7 +63,7 @@ class ExportDialog final : public Component {
             auto* window=s?s->settingsWindow.holding(dialog):nullptr;
             if(!window)return;
             s->settingsWindow.close(window);
-            if(save)s->beginRender(outputMode==3?"buses":outputMode==2?"stems":"mix",r);
+            if(save)s->beginRender(outputMode==4?"drums":outputMode==3?"buses":outputMode==2?"stems":"mix",r);
         });
     }
 public:
@@ -79,6 +80,8 @@ public:
         mode.addItem(ko("Bus별 스템"),3);
         mode.setItemEnabled(2,std::any_of(s.project.tracks.begin(),s.project.tracks.end(),[](const auto& t){return !t.reference;}));
         mode.setItemEnabled(3,std::any_of(s.project.tracks.begin(),s.project.tracks.end(),[](const auto& t){return !t.reference;}));
+        mode.addItem(ko("드럼 개별 채널"),4);
+        mode.setItemEnabled(4,!drumOut::stems(s.project).empty());
         mode.setSelectedId(stems?2:1,dontSendNotification);
         addRange(ko("곡 전체 · 잔향 포함"),{});
         addRange(ko("루프 구간"),{s.project.loopStart,s.project.loopEnd});
@@ -125,7 +128,8 @@ public:
         g.setColour(line);g.drawHorizontalLine(257,24,getWidth()-24);
         auto duration=timeText(start)+ko("   —   ")+timeText(end)+"       "+ko("길이   ")+timeText(end-start);
         text(duration,{24,269,getWidth()-48,26},accent);
-        text(mode.getSelectedId()==3?ko("Direct · Bus · Reverb를 따로 저장합니다. Master FX는 제외됩니다."):
+        text(mode.getSelectedId()==4?ko("채널 FX까지 담습니다. 키트 스템과 함께 쓰면 같은 소리가 두 번 합쳐집니다."):
+            mode.getSelectedId()==3?ko("Direct · Bus · Reverb를 따로 저장합니다. Master FX는 제외됩니다."):
             mode.getSelectedId()==2?ko("트랙마다 한 파일로 저장합니다. Master FX는 제외됩니다."):
             ko("현재 믹서와 Master FX 설정이 반영됩니다."),{24,297,getWidth()-48,22},ink,14);
         text(r.isEmpty()?ko("곡이 끝난 후 남는 잔향을 최대 30초까지 담습니다."):

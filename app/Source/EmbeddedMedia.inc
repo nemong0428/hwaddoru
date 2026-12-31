@@ -14,7 +14,7 @@ String suffix(const String& name){
 template<typename F> Result paths(Project& p,F visit){
     for(auto& t:p.tracks){
         for(auto& c:t.audioClips)if(auto r=visit(c.file);r.failed())return r;
-        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)if(auto r=visit(pad.file);r.failed())return r;
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)for(auto* path:pad.files())if(auto r=visit(*path);r.failed())return r;
         if(t.frozenFile.isNotEmpty())if(auto r=visit(t.frozenFile);r.failed())return r;
         if(t.instrument=="gm"&&t.pluginXml.isNotEmpty())if(auto r=visit(t.pluginXml);r.failed())return r;
     }

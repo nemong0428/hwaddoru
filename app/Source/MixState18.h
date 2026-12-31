@@ -1,6 +1,7 @@
 #pragma once
 #include "BusRouting.h"
 #include "Model.h"
+#include "DrumOutputs.h"
 #include <map>
 #include <optional>
 
@@ -71,24 +72,26 @@ struct Snapshot {
     std::map<String,Channel> channels;
     static Snapshot read(const Project& p) {
         Snapshot out{Master::read(p),{}};
-        for(const auto& t:p.tracks)if(!t.reference)out.channels.emplace(t.id,Channel::read(t));
+        drumOut::each(p.tracks,[&](const Track& t){if(!t.reference)out.channels.emplace(t.id,Channel::read(t));});
         return out;
     }
     struct Diff {int found=0,edits=0;};
     Diff compare(const Project& p)const{
         Diff d;
-        for(const auto& t:p.tracks)if(!t.reference){
+        drumOut::each(p.tracks,[&](const Track& t){
+            if(t.reference)return;
             if(auto it=channels.find(t.id);it!=channels.end()){
                 ++d.found;
                 d.edits+=Channel::read(t)!=it->second;
             }
-        }
+        });
         d.edits+=Master::read(p)!=master;
         return d;
     }
     void put(Project& p)const {
-        for(auto& t:p.tracks)if(!t.reference)
-            if(auto it=channels.find(t.id);it!=channels.end())it->second.put(t);
+        drumOut::each(p.tracks,[&](Track& t){
+            if(auto it=channels.find(t.id);!t.reference&&it!=channels.end())it->second.put(t);
+        });
         master.put(p);p.busCount=juce::jmax(p.busCount,minimumBusCount22(p));
     }
 };

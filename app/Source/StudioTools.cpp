@@ -13,6 +13,9 @@
 #include "AudioDiagnostics.h"
 #include "SetupScan.h"
 #include "Fami.h"
+#include "DrumOutputs.h"
+#include "LoopTake11.h"
+#include "Groove11.h"
 #include "Studio.h"
 #include "CustomKeys18.h"
 #include "Maintenance21.h"
@@ -354,6 +357,8 @@ struct MissingProducts {
             }
             for(int k=0;k<(int)t.inserts.size();++k)
                 if(!owner.audio.effect(i,k))add(t.inserts[(size_t)k].xml);
+            for(int c=0;c<(int)t.channels.size();++c)for(int k=0;k<(int)t.channels[(size_t)c].inserts.size();++k)
+                if(!owner.audio.effect(drumOut::engineIndex(owner.project,i,c),k))add(t.channels[(size_t)c].inserts[(size_t)k].xml);
         };
         inspect(-1,owner.project.master);
         for(int i=0;i<(int)owner.project.tracks.size();++i)inspect(i,owner.project.tracks[(size_t)i]);
@@ -603,6 +608,11 @@ void Studio::openUtility(String name, Component *c,std::shared_ptr<AudioPluginIn
                 name=t.name+"  /  "+String(i+1)+"  "+name;
                 return true;
             }
+            for(int c=0;c<(int)t.channels.size();++c)for(int i=0;i<(int)t.channels[(size_t)c].inserts.size();++i)
+                if(audio.effect(drumOut::engineIndex(project,row,c),i)==key){
+                    name=t.name+" / "+t.channels[(size_t)c].name+"  /  "+String(i+1)+"  "+name;
+                    return true;
+                }
             return false;
         };
         if(!label(-1,project.master))for(int i=0;i<(int)project.tracks.size();++i)
@@ -679,11 +689,33 @@ void Studio::chooseAsset(String title, String pattern, bool write, std::function
                                  action(file);
                          });
 }
+#include "LoopTake11.inc"
+// Swing and repeats become notes. Returns a short status, or nothing if nothing changed.
+String Studio::flattenGroove11(int index){
+    if(busy()||audio.isRecording()||audio.midiRecording()||!isPositiveAndBelow(index,(int)project.tracks.size()))return {};
+    auto& t=project.tracks[(size_t)index];
+    if(t.reference||t.frozenFile.isNotEmpty()||(!t.groove.swing&&!groove::repeats(t)))return {};
+    int room=limits21::events;
+    for(const auto& x:project.tracks)for(const auto& c:x.clips){
+        room-=(int)c.notes.size();
+        for(const auto& take:c.takes)room-=(int)take.notes.size();
+    }
+    if(groove::count(t)>room)return ko("음표는 100만 개까지");
+    const bool chance=std::any_of(t.clips.begin(),t.clips.end(),[](const Clip& c){
+        return std::any_of(c.notes.begin(),c.notes.end(),[](const Note& n){return n.probability<100;});});
+    checkpoint();
+    piano.clearSelection();
+    groove::flatten(project,t);
+    changed(true);
+    return chance?ko("음표로 펼침 · 확률은 음표마다 따로 적용"):ko("음표로 펼침");
+}
 void Studio::toggleMidiTake() {
+    if(loopSession11&&loopSession11->running){finishLoopTake11();return;}
     // Count the editable model, before playback expands linked controllers.
     int notes=limits21::events,controls=limits21::events;
     for(const auto& t:project.tracks)for(const auto& c:t.clips){
         notes-=(int)c.notes.size();controls-=(int)c.controls.size();
+        for(const auto& take:c.takes){notes-=(int)take.notes.size();controls-=(int)take.controls.size();}
     }
     for(const auto& lane:project.controlTracks)controls-=(int)lane.controls.size();
     if (audio.midiRecording()) {
@@ -697,6 +729,10 @@ void Studio::toggleMidiTake() {
             if(it==project.tracks.end()||it->clips.size()>=2048){
                 showError(ko("녹음할 트랙이 없거나 한 트랙에 넣을 수 있는 파트 수를 넘었습니다."));
                 return;
+            }
+            for(auto& n:take.notes){
+                const double start=jmax(0.,groove::written(project,it->groove,n.pitch,take.start+n.start)-take.start);
+                n.length+=n.start-start;n.start=start;
             }
             checkpoint();
             it->clips.push_back(std::move(take));
@@ -1198,6 +1234,7 @@ void Studio::toolsMenu() {
                 closeTrackEditor23(track()->id);
                 auto t = p.tracks.front();
                 t.id = track()->id;
+                drumOut::renew(t);
                 t.reference = track()->reference;
                 t.mute = track()->mute;
                 t.solo = track()->solo;

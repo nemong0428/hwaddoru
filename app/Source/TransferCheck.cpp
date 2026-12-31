@@ -104,6 +104,7 @@ Report inspect(const Project& p,const Source& state) {
     };
     auto rack=[&](const Track& t,int index){
         for(size_t i=0;i<t.inserts.size();++i)plugin(t.inserts[i].xml,index,(int)i);
+        for(const auto& c:t.channels)for(size_t i=0;i<c.inserts.size();++i)plugin(c.inserts[i].xml,index,(int)i);
     };
     auto instrument=[&](String type,String patch){
         if(type.isEmpty()||type=="vst3"||type=="audio"||type=="monginst"||type=="vial"||type=="fami")return;
@@ -114,7 +115,7 @@ Report inspect(const Project& p,const Source& state) {
     for(size_t i=0;i<p.tracks.size();++i){
         const auto& t=p.tracks[i];
         for(const auto& c:t.audioClips)asset(c.file, t.reference?ko("레퍼런스"):"Audio",(int)i);
-        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)asset(pad.file,"Drum Sampler",(int)i);
+        if(t.instrument=="drumsampler")for(auto& [key,pad]:t.drumPads)for(auto* path:pad.files())asset(*path,"Drum Sampler",(int)i);
         if(t.frozenFile.isNotEmpty())asset(t.frozenFile,"Freeze",(int)i);
         if(t.instrument=="gm"&&t.pluginXml.isNotEmpty())asset(t.pluginXml,"SF2",(int)i);
         if(t.instrument=="vst3")plugin(t.pluginXml,(int)i,-1);

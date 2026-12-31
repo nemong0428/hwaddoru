@@ -7,9 +7,12 @@ using namespace juce;
 bool trimPart(Clip& c,double length,bool allowLoss){
     if(!std::isfinite(length)||length<.01||c.start+length>65536)return false;
     const bool losesNotes=std::any_of(c.notes.begin(),c.notes.end(),[&](const auto& n){return n.start+n.length>length;});
+    const bool losesTake=length<c.length&&std::any_of(c.takes.begin(),c.takes.end(),[&](const auto& take){
+        return std::any_of(take.notes.begin(),take.notes.end(),[&](const auto& n){return n.start+n.length>length;});});
     const bool losesCC=std::any_of(c.controls.begin(),c.controls.end(),[&](const auto& e){return e.beat>=length&&length<c.length;});
-    if(!allowLoss&&(losesNotes||losesCC))return false;
+    if(!allowLoss&&(losesNotes||losesCC||losesTake))return false;
     if(length<c.length){
+        if(!c.takes.empty()){Clip kept;sections::takes(c,kept,0.,length);c.takes=std::move(kept.takes);}
         if(losesCC){
             Clip kept;
             sections::controls(c,kept,0.,length);
@@ -201,6 +204,7 @@ bool split(Track& t,int index,double beat){
     }
     sections::controls(c,left,0.,offset);
     sections::controls(c,right,offset,c.length);
+    sections::takes(c,left,0.,offset);sections::takes(c,right,offset,c.length);
     for(const auto& n:c.notes){
         auto append=[&](Clip& part,double from,double to){
             const double duration=jmin(n.start+n.length,to)-jmax(n.start,from);

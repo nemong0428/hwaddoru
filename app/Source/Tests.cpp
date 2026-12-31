@@ -339,6 +339,21 @@ bool runSelfTests(const File& dir){
     check(!folders21::contains(u8("간주/기타"),u8("가사"))&&folders21::contains(u8("가사/기타"),u8("가사"))&&
           !holdsText(u8("몽인스트"),u8("노조미"))&&holdsText(u8("몽인스트"),u8("인스"))&&!startsWithText(u8("용량"),u8("용어집"))&&
           replaceText(u8("‘가Ⅱ’"),u8("Ⅱ"),"ii")==u8("‘가ii’"),"Korean folder names and words match on whole characters");
+    {
+        // Changing one of two folders that end alike leaves the other, also after two reopenings.
+        Project q;q.tracks.resize(3);
+        q.tracks[0].folder=u8("가사/기타");q.tracks[1].folder=u8("간주/기타");q.tracks[2].folder=u8("가사");
+        const auto before=q;
+        folders21::Plan plan;
+        bool ok=folders21::remap(q,u8("가사"),u8("노랫말"),false,plan)==folders21::Status::ok;
+        if(ok)plan.commit(q);
+        const auto file=dir.getChildFile(u8("한글 폴더.hwaddoru"));
+        Project one,two;
+        ok=ok&&writeProject(file,q).wasOk()&&readProject(file,one).wasOk()&&writeProject(file,one).wasOk()&&readProject(file,two).wasOk();
+        for(const auto* r:{&q,&one,&two})ok=ok&&r->tracks.size()==3&&r->tracks[0].folder==u8("노랫말/기타")&&
+            r->tracks[1].folder==u8("간주/기타")&&r->tracks[2].folder==u8("노랫말")&&r->tracks[1].id==before.tracks[1].id;
+        check(ok,"Renaming a Korean folder keeps a similar one through two reopenings");
+    }
     check(verifyPlaylistUpgrade(),"Time selection, split envelopes, folders and range ripple across tempo maps");
     check(verifyAutomationClips(),"Automation curves, clip slicing, track folders, per-note pan, v7 migration and overlap guards");
     check(verifyAutomationEngine(),"Automated mixer, seek, render and native per-note pan");
@@ -391,6 +406,10 @@ bool runSelfTests(const File& dir){
     check(verifyBrowserCatalog(),"GM and sample browser search and track assignment");
     check(verifyGridKitProject(dir),"Step Grid and sampler state, kit migration, invalid pads and portable media");
     check(verifyDrumSampler(),"Drum Sampler voices, trims, choke, preview, live edits and WAV export");
+    check(verifyKitOutputs11(),"Drum Sampler channels: exact sum, choke, mute, solo, latency, sends, detector, reopening and removal");
+    check(verifyDrumLayers11(),"Drum sampler: velocity layers, round robin, envelope, swing, repeats, MIDI export and reopening");
+    check(verifyTakeKeys11(),"Loop recording keeps an early first note, a held pedal and the downbeat, and ends with its device");
+    check(verifyLoopTake11(),"MIDI loop recording: overdub, replace, takes, edges, pedal, cancel, count-in, latency and reopening");
     check(verifyDrumSamplerEditor(),"Drum Sampler pad assignment and kit preset round trip");
     check(verifyRackEditing(),"Step Grid range paste, linked clips, protected cells, meter and dense delete");
     {
@@ -461,6 +480,23 @@ bool runSelfTests(const File& dir){
     initial.addEvent(eventAt(MidiMessage::noteOn(1,80,(uint8)100),900));changing.addTrack(initial);
     Project changes;MidiImportInfo changesInfo;
     check(importMidi(midiFixture("changes.mid",changing),changes,&changesInfo).wasOk()&&changes.bpm==150&&changes.beatsPerBar==6&&changes.denominator==8&&changes.tempoAt(2)==60&&changesInfo.notices.size()==1,"MIDI imports 6/8, later tempo and expressions while reporting unpaired notes");
+    {
+        MidiFile sounds;sounds.setTicksPerQuarterNote(480);MidiMessageSequence bass,banked;
+        bass.addEvent(MidiMessage::programChange(1,38));bass.addEvent(eventAt(MidiMessage::programChange(1,40),960));
+        bass.addEvent(eventAt(MidiMessage::noteOn(1,40,(uint8)100),0));bass.addEvent(eventAt(MidiMessage::noteOff(1,40),480));sounds.addTrack(bass);
+        banked.addEvent(MidiMessage::controllerEvent(2,0,8));banked.addEvent(MidiMessage::programChange(2,5));
+        banked.addEvent(eventAt(MidiMessage::noteOn(2,60,(uint8)100),0));banked.addEvent(eventAt(MidiMessage::noteOff(2,60),480));sounds.addTrack(banked);
+        const auto programs=[](const Project& p,size_t t){
+            std::vector<int> values;for(const auto& e:p.tracks[t].clips[0].controls)if(e.controller==130)values.push_back(e.value);return values;
+        };
+        Project one,two;const auto again=dir.getChildFile("programs-again.mid");
+        check(importMidi(midiFixture("programs.mid",sounds),one).wasOk()&&one.tracks.size()==2&&one.tracks[0].gmProgram==38&&one.tracks[1].gmProgram==5&&
+              programs(one,0)==std::vector<int>{38,40}&&programs(one,1)==std::vector<int>{5}&&
+              writeMidi(again,one).wasOk()&&importMidi(again,two).wasOk()&&two.tracks.size()==2&&two.tracks[0].gmProgram==38&&two.tracks[1].gmProgram==5&&
+              programs(two,0)==programs(one,0)&&programs(two,1)==programs(one,1),"The first MIDI program names the track sound and is not repeated by export and import");
+        Project names;names.tracks.resize(2);names.tracks[0].name="Kit";names.tracks[1].name="Kit Bounce";
+        check(bounceTitle({}, "Kit")=="Kit Bounce"&&bounceTitle(names,"Kit")=="Kit Bounce 2","A bounce is named after its track without repeating a name");
+    }
     MidiFile laterOnly;laterOnly.setTicksPerQuarterNote(480);laterOnly.addTrack(mixed);laterOnly.addTrack(later);
     check(importMidi(midiFixture("late-tempo.mid",laterOnly),changes,&changesInfo).wasOk()&&changes.bpm==120,"A later tempo event does not replace the MIDI default starting tempo");
     MidiFile balanceMidi;balanceMidi.setTicksPerQuarterNote(480);MidiMessageSequence conductor,firstMix,secondMix;

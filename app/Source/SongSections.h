@@ -86,6 +86,21 @@ inline void sliceNote(Note& note,double left,double right) {
     note.start=std::max(0.,note.start-left);
 }
 
+// The takes that are not heard follow every cut of their part.
+inline void takes(const Clip& c,Clip& out,double left,double right){
+    out.takes.clear();out.take=c.take;
+    for(const auto& take:c.takes){
+        Clip source,cut;
+        source.length=c.length;source.controls=take.controls;
+        controls(source,cut,left,right);
+        for(auto n:take.notes){
+            if(std::min(n.start+n.length,right)-std::max(n.start,left)<eps*.999)continue;
+            sliceNote(n,left,right);cut.notes.push_back(std::move(n));
+        }
+        out.takes.push_back({take.pass,std::move(cut.notes),std::move(cut.controls)});
+    }
+}
+
 inline bool append(const Project&,const Clip& c,double a,double b,double shift,bool copy,std::vector<Clip>& dst){
     if(b-a<.01-eps)return false;
     const bool whole=!before(c.start,a)&&!before(b,c.start+c.length);
@@ -108,6 +123,7 @@ inline bool append(const Project&,const Clip& c,double a,double b,double shift,b
         out.notes.push_back(std::move(n));
     }
     controls(c,out,left,right);
+    takes(c,out,left,right);
     dst.push_back(std::move(out));return true;
 }
 

@@ -411,6 +411,10 @@ public:
     int selectedTrack=-1,selectedClip=-1,selectedAudio=-1; double snap=.25;
     Arrangement arrangement; PianoRoll piano;
     Clip* clip(); Track* track(); const Clip* clip() const;
+    // The strip that the mixer, EQ and Sound FX edit: a channel of the selected kit, or
+    // the selected track itself. mixerRow is its row in the audio engine.
+    juce::String mixerChannel;
+    Track* mixerTrack(); int mixerRow() const;
     void select(int track,int clip,bool keepAudioEditor=false); void checkpoint(); void changed(bool refresh=false,int newPiano=-1); void refreshInspector();
     RecordingOptions recordingOptions;
     void toggleTrackMute();void toggleTrackSolo();void clearTrackFlags(bool solo);
@@ -588,6 +592,21 @@ private:
 
     void loadChosenPlugin(const juce::PluginDescription&);
     void toggleMidiTake();
+    struct LoopSession11;
+    std::shared_ptr<LoopSession11> loopSession11;
+    juce::Range<double> loopTakeRange11()const;
+    int loopTakePart11(juce::Range<double>)const;
+    juce::String loopTakeInfo11()const;
+    void startLoopTake11(int mode,bool linksChecked=false);
+    void showLoopEdit11();
+    void pollLoopTake11();
+    void finishLoopTake11();
+    bool canStepLoopTake11(bool forward);
+    void stepLoopTake11(bool forward);
+    void recordMenu11();
+  public:
+    juce::String flattenGroove11(int track);
+  private:
     void beginRender(juce::String mode, juce::Range<double> range={});
     void renderTo(juce::File,juce::String mode,juce::Range<double> range={});
     void stretchAudio(double beats);
@@ -653,7 +672,7 @@ private:
     juce::Result saveVersion22(const juce::File&,const juce::String&,const juce::String&,juce::File&);
     juce::Result restoreVersion22(const juce::File&,const juce::File&);
     void openTimeline();
-    bool placeAudioFile(const juce::File&,int,double);
+    bool placeAudioFile(const juce::File&,int,double,const juce::String& name={});
     void autosave();
     juce::File studioData(juce::String)const;
     double exportRate=48000,returnPosition=0;

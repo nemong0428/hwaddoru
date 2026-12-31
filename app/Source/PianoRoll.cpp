@@ -1,3 +1,4 @@
+#include "Groove11.h"
 #include "PixelIcons.h"
 #include "SampleLibrary.h"
 #include "Studio.h"
@@ -1756,6 +1757,10 @@ void PianoRoll::paint(Graphics& g) {
                 g.drawRoundedRectangle(rect.reduced(.5f),1.6f,1);
                 g.drawLine(rect.getX()+1,rect.getCentreY(),rect.getRight()-1,rect.getCentreY(),1);
             }
+            if(note.repeat>1&&rect.getWidth()>=note.repeat*3){
+                g.setColour(bg.withAlpha(.8f));
+                for(int k=1;k<note.repeat;++k)g.fillRect(rect.getX()+rect.getWidth()*k/note.repeat-.5f,rect.getY()+1,1.5f,rect.getHeight()-2);
+            }
             if(note.probability<100){
                 g.setColour(warning);
                 g.fillRect(rect.withWidth(rect.getWidth()*note.probability*.01f).withTop(rect.getBottom()-2));
@@ -2334,6 +2339,8 @@ void PianoRoll::gridMenu(Point<float> point) {
     menu.addItem(13,picked?String("MIDI Transform    Shift+T"):String::fromUTF8("모티프 보관함    Shift+B"),(bool)openNoteTools);
     menu.addItem(14,String::fromUTF8("이벤트 · MPE    Shift+E"),(bool)openEvents22);
     menu.addItem(15,String::fromUTF8("Groove 편집"),(bool)openEvents22);
+    if(const auto* t=studio.track();t&&(t->groove.swing>0||groove::repeats(*t)))
+        menu.addItem(24,String::fromUTF8("연타와 Swing을 음표로 펼치기"),t->frozenFile.isEmpty());
     menu.addSeparator();
     menu.addItem(16,String::fromUTF8("마지막 편집 위치    Shift+Home"),lastEdit.beat>=0);
     PopupMenu mouse;
@@ -2354,6 +2361,7 @@ void PianoRoll::gridMenu(Point<float> point) {
 void PianoRoll::applyGridMenu(int id,double at,bool picked) {
     switch(id) {
     case 1: pasteGroup(at,clipboard,clipboardTracks); break;
+    case 24: if(const auto done=studio.flattenGroove11(studio.selectedTrack);done.isNotEmpty())studio.showStatus(done); break;
     case 2: copyNotes(); break;
     case 3: copyNotes(true); break;
     case 4: duplicateSelected(); break;

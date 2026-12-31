@@ -1,6 +1,8 @@
 #include "DrumSampler.h"
 #include "Audio.h"
 #include "NotePan.h"
+#include "Groove11.h"
+#include "DrumOutputs.h"
 #include "Resample.h"
 #include <cmath>
 #include <mutex>
@@ -14,10 +16,15 @@ constexpr int64_t padLimit=64*MiB, kitLimit=512*MiB;
 String trDrum(const char* text) { return String::fromUTF8(text); }
 
 Result checkPad(int key, const DrumPad& pad) {
-    if(!isPositiveAndBelow(key,128) || !File::isAbsolutePath(pad.file)
-       || !(pad.start>=0 && pad.end<=1 && pad.start<pad.end)
-       || !(pad.tune>=-24 && pad.tune<=24 && pad.pan>=-1 && pad.pan<=1)
-       || !(pad.gainDb>=-60 && pad.gainDb<=12) || pad.choke<0 || pad.choke>16)
+    auto good=[](const DrumSample& s){
+        return File::isAbsolutePath(s.file) && s.start>=0 && s.end<=1 && s.start<s.end
+            && s.tune>=-24 && s.tune<=24 && s.pan>=-1 && s.pan<=1 && s.gainDb>=-60 && s.gainDb<=12
+            && s.low>=1 && s.high<=127 && s.low<=s.high;
+    };
+    if(!isPositiveAndBelow(key,128) || pad.count()>DrumPad::most || pad.choke<0 || pad.choke>16
+       || !(pad.attack>=0 && pad.attack<=10000 && pad.decay>=0 && pad.decay<=10000)
+       || !(pad.sustain>=0 && pad.sustain<=1 && pad.release>=0 && pad.release<=10000)
+       || !good(pad) || !std::all_of(pad.more.begin(),pad.more.end(),good))
         return Result::fail(trDrum("드럼 패드 설정을 확인하세요."));
     return Result::ok();
 }
@@ -97,16 +104,28 @@ public:
 struct Sound {
     SourcePtr source;
     std::shared_ptr<const ResampleKernel> filter;
-    int first=0, length=0, choke=0;
+    int first=0, length=0, low=1, high=127;
     double sourceRate=0, step=1;
     float gain=1, pan=0;
 };
+struct Pad {
+    // Slots keep their numbers. A missing file leaves an empty one.
+    std::vector<Sound> sounds;
+    int choke=0, pair=0;
+    bool robin=false, hold=false, shaped=false;
+    float attack=0, decay=0, sustain=1, release=0; // Frames once prepared.
+    float attackMs=0, decayMs=0, releaseMs=0;
+};
 struct Bank {
-    std::array<Sound,128> sounds{};
+    std::array<Pad,128> pads{};
     double tail=0;
     void prepare(double rate) {
         std::map<double,std::shared_ptr<const ResampleKernel>> filters;
-        for(auto& sound:sounds)if(sound.source){
+        for(auto& pad:pads){
+            pad.attack=(float)(pad.attackMs*.001*rate);pad.decay=(float)(pad.decayMs*.001*rate);
+            pad.release=(float)(jmax(1.f,pad.releaseMs)*.001*rate);
+        }
+        for(auto& pad:pads)for(auto& sound:pad.sounds)if(sound.source){
             sound.step=sound.sourceRate/rate;
             sound.filter.reset();
             if(sound.sourceRate!=rate){
@@ -116,7 +135,7 @@ struct Bank {
             }
         }
     }
-    explicit Bank(const DrumPads& pads,String& error) {
+    explicit Bank(const Track& track,String& error) {
         static SampleCache cache;
         AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -125,92 +144,151 @@ struct Bank {
         auto remember=[&](int key,const Result& result) {
             if(error.isEmpty())error=pitchName(key)+" · "+result.getErrorMessage();
         };
-        for(const auto& [key,pad]:pads){
+        for(const auto& [key,pad]:track.drumPads){
             if(auto r=checkPad(key,pad);r.failed()){remember(key,r);continue;}
-            auto [it,inserted]=loaded.try_emplace(pad.file);
-            if(inserted){
-                if(auto r=cache.load(fm,pad.file,used,it->second);r.failed()){remember(key,r);continue;}
-                used+=it->second->bytes();
+            auto& dest=pads[(size_t)key];
+            dest.sounds.resize((size_t)pad.count());
+            dest.choke=pad.choke;
+            dest.pair=drumOut::find(track,pad.output)+1;
+            dest.robin=pad.robin;dest.hold=pad.hold;dest.shaped=pad.shaped();
+            dest.attackMs=pad.attack;dest.decayMs=pad.decay;dest.sustain=pad.sustain;dest.releaseMs=pad.release;
+            for(int slot=0;slot<pad.count();++slot){
+                const auto& s=pad.sample(slot);
+                auto [it,inserted]=loaded.try_emplace(s.file);
+                if(inserted){
+                    if(auto r=cache.load(fm,s.file,used,it->second);r.failed()){remember(key,r);continue;}
+                    used+=it->second->bytes();
+                }
+                if(!it->second)continue;
+                auto& sound=dest.sounds[(size_t)slot];
+                sound.source=it->second;
+                const int n=sound.source->audio.getNumSamples();
+                sound.first=jlimit(0,n-1,roundToInt((double)s.start*n));
+                sound.length=jlimit(sound.first+1,n,roundToInt((double)s.end*n))-sound.first;
+                sound.sourceRate=sound.source->rate*std::exp2(s.tune/12.);
+                sound.gain=Decibels::decibelsToGain(s.gainDb);
+                sound.pan=s.pan;
+                sound.low=s.low;sound.high=s.high;
+                tail=jmax(tail,sound.length/sound.sourceRate);
             }
-            if(!it->second)continue;
-            auto& sound=sounds[(size_t)key];
-            sound.source=it->second;
-            const int n=sound.source->audio.getNumSamples();
-            sound.first=jlimit(0,n-1,roundToInt((double)pad.start*n));
-            sound.length=jlimit(sound.first+1,n,roundToInt((double)pad.end*n))-sound.first;
-            sound.sourceRate=sound.source->rate*std::exp2(pad.tune/12.);
-            sound.gain=Decibels::decibelsToGain(pad.gainDb);
-            sound.pan=pad.pan;
-            sound.choke=pad.choke;
-            tail=jmax(tail,sound.length/sound.sourceRate);
         }
     }
 };
 
 class DrumProcessor final : public AudioProcessor {
     struct Voice {
-        int key=-1;
+        int key=-1,slot=0;
         double position=0;
         float velocity=0,pan=0;
         int remaining=0;
         uint64_t age=0;
+        // Envelope, in frames since the strike. The release starts from the level it met.
+        float frames=0,released=-1,from=1;
+        bool held=false;
     };
     std::array<Voice,128> voices{};
+    std::array<uint32_t,128> freeTurn{};
     std::unique_ptr<Bank> bank;
     uint64_t counter=0;
     int fade=48;
-    void strike(int key,float velocity,float pan) noexcept {
+    static float level(const Pad& pad,float frames) noexcept {
+        if(frames<pad.attack)return frames/pad.attack;
+        frames-=pad.attack;
+        return frames<pad.decay?1.f+(pad.sustain-1.f)*frames/pad.decay:pad.sustain;
+    }
+    // Without a turn from the song, a preview or a key counts for itself.
+    void strike(int key,int velocity,float pan,int turn) noexcept {
         if(!isPositiveAndBelow(key,128))return;
-        const auto& pad=bank->sounds[(size_t)key];
-        if(!pad.source)return;
-        auto* chosen=&voices.front();
-        for(auto& v:voices){
-            if(v.key<0){chosen=&v;continue;}
-            if(pad.choke&&bank->sounds[(size_t)v.key].choke==pad.choke&&!v.remaining)
-                v.remaining=fade;
-            // Steal the oldest strike only when every voice is in use.
-            if(chosen->key>=0 && v.age<chosen->age)chosen=&v;
+        const auto& pad=bank->pads[(size_t)key];
+        std::array<int,DrumPad::most> slots{};
+        int count=0;
+        for(size_t i=0;i<pad.sounds.size();++i)
+            if(velocity>=pad.sounds[i].low&&velocity<=pad.sounds[i].high)slots[(size_t)count++]=(int)i;
+        if(!count)return;
+        if(pad.robin&&count>1){
+            const auto n=turn>=0?(uint32_t)turn:freeTurn[(size_t)key]++;
+            slots[0]=slots[n%(uint32_t)count];count=1;
         }
-        *chosen={key,0,velocity,pan,0,++counter};
+        bool sounds=false;
+        for(int i=0;i<count;++i)sounds|=pad.sounds[(size_t)slots[(size_t)i]].source!=nullptr;
+        if(!sounds)return;
+        if(pad.choke)for(auto& v:voices)
+            if(v.key>=0&&bank->pads[(size_t)v.key].choke==pad.choke&&!v.remaining)v.remaining=fade;
+        ++counter;
+        for(int i=0;i<count;++i){
+            if(!pad.sounds[(size_t)slots[(size_t)i]].source)continue;
+            auto* chosen=&voices.front();
+            for(auto& v:voices){
+                if(v.key<0){chosen=&v;break;}
+                // Steal the oldest strike only when every voice is in use.
+                if(v.age<chosen->age)chosen=&v;
+            }
+            *chosen={key,slots[(size_t)i],0,velocity/127.f,pan,0,counter,0,-1,1,pad.hold};
+        }
+    }
+    // One Note Off ends one strike, the oldest that is held.
+    void release(int key) noexcept {
+        if(!isPositiveAndBelow(key,128)||!bank->pads[(size_t)key].hold)return;
+        uint64_t oldest=0;
+        for(const auto& v:voices)if(v.key==key&&v.held&&(!oldest||v.age<oldest))oldest=v.age;
+        if(oldest)for(auto& v:voices)if(v.key==key&&v.held&&v.age==oldest)letGo(v);
+    }
+    void letGo(Voice& v) noexcept {
+        v.from=level(bank->pads[(size_t)v.key],v.frames);v.released=0;v.held=false;
     }
     void render(AudioBuffer<float>& out,int first,int end) noexcept {
         if(end<=first)return;
-        auto* left=out.getWritePointer(0);
-        auto* right=out.getWritePointer(1);
         for(auto& v:voices)if(v.key>=0){
-            const auto& pad=bank->sounds[(size_t)v.key];
-            const auto& pcm=pad.source->audio;
-            const auto* a=pcm.getReadPointer(0,pad.first);
-            const auto* b=pcm.getReadPointer(pcm.getNumChannels()-1,pad.first);
-            const float p=jlimit(-1.f,1.f,pad.pan+v.pan);
-            const float gl=pad.gain*v.velocity*jmin(1.f,1.f-p);
-            const float gr=pad.gain*v.velocity*jmin(1.f,1.f+p);
+            const auto& pad=bank->pads[(size_t)v.key];
+            const auto& sound=pad.sounds[(size_t)v.slot];
+            // One pad goes to one place. Without a pair of its own it is in the kit output.
+            const int pair=2*pad.pair+1<out.getNumChannels()?2*pad.pair:0;
+            auto* left=out.getWritePointer(pair);
+            auto* right=out.getWritePointer(pair+1);
+            const auto& pcm=sound.source->audio;
+            const auto* a=pcm.getReadPointer(0,sound.first);
+            const auto* b=pcm.getReadPointer(pcm.getNumChannels()-1,sound.first);
+            const float p=jlimit(-1.f,1.f,sound.pan+v.pan);
+            const float gl=sound.gain*v.velocity*jmin(1.f,1.f-p);
+            const float gr=sound.gain*v.velocity*jmin(1.f,1.f+p);
+            const bool shaped=pad.shaped||v.released>=0;
             // Scale the final de-click ramp for very short, trimmed hits.
-            const double endFade=jmin(pad.length*.125,pad.step*fade);
+            const double endFade=jmin(sound.length*.125,sound.step*fade);
             for(int i=first;i<end;++i){
-                float envelope=(float)jmin(1.,(pad.length-v.position)/endFade);
+                float envelope=(float)jmin(1.,(sound.length-v.position)/endFade);
                 if(v.remaining)envelope*=v.remaining/(float)fade;
+                if(shaped){
+                    if(v.released<0)envelope*=level(pad,v.frames++);
+                    else{
+                        envelope*=v.from*(1.f-v.released/pad.release);
+                        if(++v.released>=pad.release){v.key=-1;break;}
+                    }
+                }
                 auto read=[&](const float* data) {
-                    return pad.filter?pad.filter->read(data,pad.length,v.position):data[(int)v.position];
+                    return sound.filter?sound.filter->read(data,sound.length,v.position):data[(int)v.position];
                 };
                 const float l=read(a),r=a==b?l:read(b);
                 left[i]+=l*gl*envelope;
                 right[i]+=r*gr*envelope;
-                v.position+=pad.step;
-                if(v.position>=pad.length||(v.remaining&&--v.remaining==0)){v.key=-1;break;}
+                v.position+=sound.step;
+                if(v.position>=sound.length||(v.remaining&&--v.remaining==0)){v.key=-1;break;}
             }
         }
     }
 public:
-    DrumProcessor(const DrumPads& pads,String& error)
+    DrumProcessor(const Track& track,String& error)
         : AudioProcessor(BusesProperties().withOutput("Output",AudioChannelSet::stereo(),true)),
-          bank(std::make_unique<Bank>(pads,error)) {}
+          bank(std::make_unique<Bank>(track,error)) {}
     void swapBank(DrumProcessor& other) noexcept {
         // No destruction or allocations inside the engine lock. Preserve
         // current tails for unchanged media across edits to other pads.
         for(auto& v:voices)if(v.key>=0){
-            const auto& before=bank->sounds[(size_t)v.key];
-            const auto& after=other.bank->sounds[(size_t)v.key];
+            const auto& now=bank->pads[(size_t)v.key].sounds;
+            const auto& then=other.bank->pads[(size_t)v.key].sounds;
+            if((size_t)v.slot>=then.size()){v.key=-1;continue;}
+            const auto &before=now[(size_t)v.slot],&after=then[(size_t)v.slot];
+            // A pad that stopped being held has nobody left to release it.
+            if(v.held&&!other.bank->pads[(size_t)v.key].hold)v.held=false;
             if(before.source!=after.source||before.first!=after.first||v.position>=after.length)v.key=-1;
         }
         bank.swap(other.bank);
@@ -220,25 +298,32 @@ public:
         fade=jmax(1,roundToInt(rate*.001));
         bank->prepare(rate);
     }
-    void reset() override { for(auto& v:voices)v.key=-1;counter=0; }
+    void reset() override { for(auto& v:voices)v.key=-1;counter=0;freeTurn.fill(0); }
     void releaseResources() override { reset(); }
     void processBlock(AudioBuffer<float>& out,MidiBuffer& midi) override {
         out.clear();
         if(out.getNumChannels()<2)return;
         notePan::Next pan;
-        int cursor=0;
+        int cursor=0,turn=-1,turnKey=-1;
         for(const auto event:midi){
             // Ignore arbitrary SysEx payloads without materialising a
             // heap-allocated MidiMessage on the audio thread.
             if(event.numBytes>8)continue;
             const auto m=event.getMessage();
             if(pan.marker(m,event.samplePosition))continue;
-            if(!m.isNoteOn()&&!m.isAllSoundOff())continue;
+            if(const int next=notePan::turnOf(m,turnKey);next>=0){turn=next;continue;}
+            if(!m.isNoteOnOrOff()&&!m.isAllSoundOff()&&!m.isAllNotesOff())continue;
             const int position=jlimit(cursor,out.getNumSamples(),event.samplePosition);
             render(out,cursor,position);cursor=position;
             if(m.isAllSoundOff())reset();
-            else strike(m.getNoteNumber(),m.getFloatVelocity(),pan.take(m.getNoteNumber(),event.samplePosition));
-            // Note Off deliberately does not gate a one-shot.
+            // A one-shot plays on. Only pads that follow the key end here.
+            else if(m.isAllNotesOff()){for(auto& v:voices)if(v.key>=0&&v.held)letGo(v);}
+            else if(m.isNoteOff())release(m.getNoteNumber());
+            else {
+                strike(m.getNoteNumber(),m.getVelocity(),pan.take(m.getNoteNumber(),event.samplePosition),
+                       turnKey==m.getNoteNumber()?turn:-1);
+                turn=turnKey=-1;
+            }
         }
         render(out,cursor,out.getNumSamples());
     }
@@ -271,17 +356,19 @@ Result validateDrumKit(const DrumPads& pads) {
     std::set<String> checked;
     for(const auto& [key,pad]:pads){
         if(auto r=checkPad(key,pad);r.failed())return r;
-        if(!checked.emplace(pad.file).second)continue;
-        std::unique_ptr<AudioFormatReader> reader;
-        if(auto r=openSource(fm,File(pad.file),reader);r.failed())return r;
-        used+=bytesFor(*reader);
-        if(auto limit=checkKitSize(used);limit.failed())return limit;
+        for(const auto* path:pad.files()){
+            if(!checked.emplace(*path).second)continue;
+            std::unique_ptr<AudioFormatReader> reader;
+            if(auto r=openSource(fm,File(*path),reader);r.failed())return r;
+            used+=bytesFor(*reader);
+            if(auto limit=checkKitSize(used);limit.failed())return limit;
+        }
     }
     return Result::ok();
 }
 std::unique_ptr<AudioProcessor> makeDrumSampler(const Track& track,String& error) {
     error.clear();
-    return std::make_unique<DrumProcessor>(track.drumPads,error);
+    return std::make_unique<DrumProcessor>(track,error);
 }
 void swapDrumSamplerBank(AudioProcessor& live,AudioProcessor& prepared) noexcept {
     auto* a=dynamic_cast<DrumProcessor*>(&live);
@@ -378,4 +465,5 @@ bool verifyDrumSampler() {
     std::unique_ptr<AudioFormatReader> read(wave.createReaderFor(output.getFile().createInputStream().release(),true));
     return read&&read->read(&audio,0,512,512,true,true)&&at(300,.5f,0);
 }
+#include "DrumLayerTests11.inc"
 } // namespace hw

@@ -180,9 +180,9 @@ class Panel final:public Component,private Timer{
     int right()const{return half()+16;}
     int left()const{return 16;}
     int col()const{return half()-32;}
-    bool canEdit()const{return studio.track()&&!studio.busy();}
+    bool canEdit()const{return studio.mixerTrack()&&!studio.busy();}
     Track* source(){
-        return enabled&&canEdit()&&trackId==studio.track()->id?studio.track():nullptr;
+        return enabled&&canEdit()&&trackId==studio.mixerTrack()->id?studio.mixerTrack():nullptr;
     }
     static float value(const Track& t,int i){
         auto& c=t.colourFx;auto& r=t.reverb;auto& s=t.stereo;
@@ -206,7 +206,7 @@ class Panel final:public Component,private Timer{
         dragging[i]=undoMade[i]=writing[i]=false;
     }
     void sync(bool local=false){
-        auto* t=studio.track();
+        auto* t=studio.mixerTrack();
         bool changed=trackId!=(t?t->id:String());
         if(changed){
             trackId=t?t->id:String();other.reset();second=false;plotEdit=false;hearingLane=false;meter=0;currentSample=-1;
@@ -243,12 +243,12 @@ class Panel final:public Component,private Timer{
         repaint();
     }
     void timerCallback()override{
-        auto* t=studio.track();
+        auto* t=studio.mixerTrack();
         if((t?t->id:String())!=trackId||seen!=studio.revision()||enabled!=canEdit()||
            (studio.audio.isPlaying()!=(play.getButtonText()==ko("정지")))||
            (t&&shown&&t->space!=shown->wet))sync();
         if(!t||!isShowing()||!enabled)return;
-        const auto level=jlimit(0.f,1.f,1.f+Decibels::gainToDecibels(studio.audio.trackLevel(studio.selectedTrack),-54.f)/54.f);
+        const auto level=jlimit(0.f,1.f,1.f+Decibels::gainToDecibels(studio.audio.trackLevel(studio.mixerRow()),-54.f)/54.f);
         float nextMeter=jmax(level,meter-.055f);
         if(nextMeter!=meter){meter=nextMeter;repaint(284,getHeight()-43,getWidth()-539,36);}
         const bool run=studio.audio.isPlaying();
@@ -442,7 +442,7 @@ public:
             g.drawText(title,x,top,width,high,Justification::centredLeft,true);
         };
         text("SOUND FX",16,10,112,32,accent,18,true);
-        auto* t=studio.track();
+        auto* t=studio.mixerTrack();
         text(t?displayText(t->name):ko("트랙 없음"),207,11,w-652,30,ink,16);
         auto band=[&](int x,int row,int span,String title,Colour c,bool on){
             const int top=y(row),bottom=y(row+span)-3;
