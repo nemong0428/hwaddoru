@@ -3,7 +3,7 @@
 Apple Silicon Mac과 macOS 12 이상이 필요합니다.
 
 처음 설치
-1. 화또루 배포 페이지에서 Hwaddoru-1.0.2-macOS.zip을 받으세요.
+1. 화또루 배포 페이지에서 Hwaddoru-1.1.0-macOS.zip을 받으세요.
    https://github.com/nemong0428/hwaddoru/releases
 2. ZIP을 풀고 Finder에서 Hwaddoru.app만 ‘응용 프로그램’으로 옮기세요. 폴더째로 옮기면 앱에서 업데이트하지 못할 수 있습니다.
 3. Hwaddoru.app을 여세요. Monginst, Vial, SANA 8BIT, GM 악기는 앱에 포함돼 있습니다.
