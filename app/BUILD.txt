@@ -1,4 +1,4 @@
-화또루 1.1.0 빌드와 배포
+화또루 1.2.0 빌드와 배포
 
 이 문서의 명령은 저장소 루트에서 실행합니다. C++20, CMake 3.24 이상,
 Python 3.10 이상을 사용합니다. 운영체제별 실행 방법은 app/macos와
@@ -17,7 +17,7 @@ SANA 8BIT VST       fb8c1f17ae863e415277939eee47e42320594bcc
 Hwaddoru-SANA-DspUtils.h가 적용되어 있어야 합니다. 이미 준비된 의존성에
 패치를 중복 적용하지 마세요.
 
-릴리즈에 첨부한 Hwaddoru-1.1.0-source.zip에는 필요한 JUCE 모듈,
+릴리즈에 첨부한 Hwaddoru-1.2.0-source.zip에는 필요한 JUCE 모듈,
 빌드 도구 소스, 변경을 적용한 SANA와 별도 Vial 소스 ZIP이 들어 있습니다.
 이 파일을 풀었다면 내려받기 단계는 건너뜁니다.
 
@@ -99,9 +99,9 @@ app/CMakeLists.txt의 project VERSION은 숫자 3개, HWADDORU_RELEASE는
 화면 및 파일 이름에 쓰는 버전입니다. 정식판에서는 두 값을 일치시키세요.
 GitHub에 정식 릴리즈를 만들 때 다음 파일을 같은 태그에 첨부합니다.
 
-  Hwaddoru-1.1.0-macOS.zip
-  Hwaddoru-1.1.0-Windows-x64.zip
-  Hwaddoru-1.1.0-source.zip
+  Hwaddoru-1.2.0-macOS.zip
+  Hwaddoru-1.2.0-Windows-x64.zip
+  Hwaddoru-1.2.0-source.zip
 
 업데이터는 공개된 최신 정식 릴리즈의 플랫폼별 파일명과 주소, 크기,
 GitHub가 제공하는 SHA-256을 검사합니다. 수동 게시와 공개 전환은 별도입니다.
@@ -142,8 +142,8 @@ PCM 한 개입니다. 개별 파일은 2 GiB 미만이며 앱에서 검증하고
 끈 뒤 ‘창 → 소리 라이브러리…’에서 VCSL을 설치해 확인하세요.
 이 ZIP은 GitHub 릴리즈의 파일당 용량 한도를 초과합니다.
 
-  python3 app/tools/package_offline.py outputs/Hwaddoru-1.1.0-macOS.zip --libraries build/libraries --output build/offline
-  python3 app/tools/package_offline.py outputs/Hwaddoru-1.1.0-Windows-x64.zip --libraries build/libraries --output build/offline
+  python3 app/tools/package_offline.py outputs/Hwaddoru-1.2.0-macOS.zip --libraries build/libraries --output build/offline
+  python3 app/tools/package_offline.py outputs/Hwaddoru-1.2.0-Windows-x64.zip --libraries build/libraries --output build/offline
 
 설치 위치는 ~/Library/Hwaddoru/SampleLibraries 또는 %APPDATA%/Hwaddoru/SampleLibraries입니다.
 하위 폴더 vcsl, salamander, vsco2별로 catalog.json과 PCM을 저장합니다. 기존 통합
