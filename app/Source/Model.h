@@ -13,6 +13,9 @@ namespace limits21 {
     inline constexpr int legacyTracks=64, legacyBuses=4, legacyEvents=200000;
     inline constexpr int64_t filePCM=4LL*1024*1024*1024, recordPCM=2LL*1024*1024*1024;
     inline constexpr int streams=256;
+    inline constexpr int inserts=32, legacyInserts=8; // Slots of one strip, and what formats before 23 hold.
+    inline constexpr int cues=4;
+    inline constexpr int rows=tracks+buses; // Strips of the audio engine
 }
 struct Expression22 {
     uint16_t position=0;
@@ -242,6 +245,9 @@ struct Track {
     std::array<float,limits21::buses> busSends{};
     std::array<bool,limits21::buses> sendPre{};
     bool reverbPre=false;
+    // A muted send keeps its amount, its tap and its curves.
+    std::array<bool,limits21::buses> sendMute{};
+    bool reverbMute=false;
     juce::String sidechainId;
     std::vector<juce::String> sidechainExtra;
     juce::String outputSourceId;
@@ -256,10 +262,12 @@ struct Track {
     std::vector<AutomationClip> automationClips;
     std::vector<FxBinding> fxBindings;
     bool sendsOnly=false;
-    // Mixer channels of a Drum Sampler. See DrumOutputs.h.
+    // Mixer channels of a Drum Sampler. See DrumOutputs.h. In the Master these are the
+    // strips of the buses. See BusStrips.h.
     std::vector<Track> channels;
+    bool fxReturn=false; // A bus made with ‘리턴 만들기’.
     // Audio engine playback copy only, never stored in the project file.
-    int kitParent=-1,kitPair=0;
+    int kitParent=-1,kitPair=0,busIndex=-1;
     int touchTarget=-1;
     float touchValue=0;
     std::vector<Clip> clips;
@@ -279,6 +287,18 @@ struct Track {
     std::vector<InstrumentLayer> layers;
     // Use for a lost key. Selecting the internal detector explicitly retains Comp settings.
     void disconnectSidechain();
+};
+// A headphone mix. Which jack it uses belongs to the computer, never to the project.
+struct CueLevel {
+    float gain=0,pan=0;
+    bool operator==(const CueLevel&) const=default;
+};
+struct CueMix {
+    juce::String id=juce::Uuid().toString(),name;
+    bool mute=true,click=false;
+    float level=.5f,clickLevel=.5f;
+    std::map<juce::String,CueLevel> tracks;
+    bool operator==(const CueMix&) const=default;
 };
 struct TempoChange { double beat=0,bpm=120,seconds=0; };
 struct MeterChange { double beat=0; int numerator=4,denominator=4,bar=0; bool operator==(const MeterChange&) const=default; };
@@ -324,6 +344,7 @@ struct Project {
     EqSettings masterEq;
     std::vector<Track> tracks;
     std::vector<MidiControlTrack> controlTracks;
+    std::vector<CueMix> cues;
     double endBeat(bool includeReference=true) const;
     // Drops every link that the file format would drop on load: keys, multi-output
     // inputs and MIDI control targets. Call it after changing a track's instrument,

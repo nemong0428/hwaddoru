@@ -118,7 +118,7 @@ void Studio::startDraft27(RecoveryDraft22& d){
     copy.busCount=project.busCount;copy.busOutput=project.busOutput;copy.busLevels=project.busLevels;
     copy.busPan=project.busPan;copy.busMute=project.busMute;copy.busSolo=project.busSolo;
     copy.busFx=project.busFx;copy.folded=project.folded;copy.collapsedFolders=project.collapsedFolders;
-    copy.panLaw=project.panLaw;copy.master=project.master;copy.loop=project.loop;
+    copy.panLaw=project.panLaw;copy.master=project.master;copy.cues=project.cues;copy.loop=project.loop;
     copy.metronome=project.metronome;copy.masterEq=project.masterEq;
     copy.embedMedia=project.embedMedia;
     copy.gridDivision=project.gridDivision;copy.gridBars=project.gridBars;

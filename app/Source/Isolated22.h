@@ -17,6 +17,8 @@ inline std::atomic<unsigned> missedBlocks{0};
 // Device blocks that stayed silent without asking any plug-in.
 inline std::atomic<unsigned> gaps{0};
 bool failed(const juce::AudioProcessor*) noexcept;
+// True for a few seconds after the plug-in answered too late for the device.
+bool late12(const juce::AudioProcessor*) noexcept;
 bool testDisconnect(juce::AudioProcessor*);
 // Brings the plug-in's own window, which lives in another process, to the front.
 // The title and the number of plug-in windows that are already open, for a new window.

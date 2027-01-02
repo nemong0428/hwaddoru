@@ -16,6 +16,7 @@
 #include "Mpe22.h"
 #include "TempoWindow27.h"
 #include "Latency.h"
+#include "Cues12.h"
 #include "InsertRouting23.h"
 #include "Dynamics.h"
 #include "TempoDelay.h"
@@ -32,6 +33,10 @@
 #include "Resample.h"
 #include "AudioStream19.h"
 #include "RenderWorker.h"
+#include "InsertEdit23.h"
+#include "SongSections.h"
+#include "MixState18.h"
+#include "StemPick12.h"
 #include <set>
 namespace hw {
 using namespace juce;
@@ -112,14 +117,14 @@ struct FxLaneRuntime {
         driven=value>=0;
     }
 };
-using FxLaneTable=std::array<std::vector<FxLaneRuntime>,8>;
+using FxLaneTable=std::array<std::vector<FxLaneRuntime>,limits21::inserts>;
 static FxLaneTable resolveLanes(const Track& t,const std::vector<RackEntry>& rack,StringArray& errors){
         FxLaneTable result;
         // Resolve host parameter IDs once, outside the realtime callback.
         for(size_t n=0;n<t.fxBindings.size();++n){
             const int target=automation::count+(int)n;
             const int slot=automation::slotOf(t,target);
-            if(!isPositiveAndBelow(slot,(int)rack.size())||slot>=8||!rack[slot].healthy())continue;
+            if(!isPositiveAndBelow(slot,(int)rack.size())||slot>=limits21::inserts||!rack[slot].healthy())continue;
             const int index=automation::resolve(t.fxBindings[n],*rack[slot].plugin);
             if(index>=0)result[slot].push_back({target,index,false});
             else errors.add(t.name+" · FX "+String(slot+1)+" · "+t.fxBindings[n].name+String::fromUTF8(" 연결 해제됨"));
@@ -128,8 +133,8 @@ static FxLaneTable resolveLanes(const Track& t,const std::vector<RackEntry>& rac
 }
 static void transferLanes(FxLaneTable& before,FxLaneTable& after,const std::vector<RackEntry>& oldRack,
                           const std::vector<RackEntry>& newRack,const Track& old){
-    for(size_t k=0;k<oldRack.size()&&k<8;++k)
-        for(size_t j=0;j<newRack.size()&&j<8;++j)
+    for(size_t k=0;k<oldRack.size()&&k<before.size();++k)
+        for(size_t j=0;j<newRack.size()&&j<after.size();++j)
         if(oldRack[k].healthy()&&oldRack[k].plugin==newRack[j].plugin)
             for(auto& lane:before[k]){
                 const auto it=std::find_if(after[j].begin(),after[j].end(),[&](auto& l){return l.parameter==lane.parameter;});
@@ -190,6 +195,8 @@ struct AudioEngine::Runtime {
     // or, in a channel, the latency of its own inserts.
     int kitParent=-1,kitFirst=0,kitCount=0,kitLatency=0;
     bool innerSolo=false;
+    int bus=-1; // The strip of a bus. Its latencies: source is the sum, input the FX, total the end.
+    std::unique_ptr<pdc::Glide> entry; // Brings the tracks of a bus in line with the buses that feed it.
     std::unique_ptr<pdc::Delay<pdc::Stereo>> kitDelay;
     void captureTap(int count){
         for(int ch=0;ch<2;++ch)tap.copyFrom(ch,0,scratch,ch,0,count);
@@ -300,9 +307,20 @@ struct AudioEngine::Alignment {
     // destination, including across tempo changes, loop wraps and FX tails.
     pdc::Delay<double,2*pdc::limit> beatHistory;
     int masterDelay=0,masterFlush=0;
+    // Strips of the buses. Without any, a bus is the plain sum it has always been.
+    std::array<int,limits21::buses> busRow{};
+    bool strips=false;
+    int trackEnd=0; // Where the tracks are aligned. Buses with latency end later.
+    pdc::Glide directDelay,reverbDelay;
+    BusRouting route(const Project& p) const noexcept {
+        return BusRouting(p,[&](int k)->const Track*{
+            const int row=strips?busRow[(size_t)k]:-1;
+            return row<0?nullptr:&p.tracks[(size_t)row];
+        });
+    }
     bool changeDuringRender=false;
 };
-AudioEngine::AudioEngine() : alignment(std::make_unique<Alignment>()) { addDefaultFormatsToManager(formats); }
+AudioEngine::AudioEngine() : alignment(std::make_unique<Alignment>()),cues12(std::make_unique<Cues12>()) { addDefaultFormatsToManager(formats); }
 int AudioEngine::sidechainChannels(int i,int slot) const{
     const ScopedLock lock(guard);
     if(!isPositiveAndBelow(i,(int)runtimes.size()))return 0;
@@ -325,10 +343,16 @@ int AudioEngine::outputPairs22(int index)const{
 }
 void AudioEngine::setStemOutput(int index){
     const ScopedLock lock(guard);
-    stemOutput=jlimit(-1,BusRouting::reverbStem,index);
+    stemOutput=jlimit(-1,BusRouting::tapStem+limits21::buses-1,index);
 }
 void AudioEngine::resolveRoutes(){
     for(auto& r:runtimes){r->routedSource=false;r->kitParent=-1;r->kitCount=0;}
+    alignment->busRow.fill(-1);alignment->strips=false;
+    for(size_t i=0;i<runtimes.size();++i){
+        const int bus=project.tracks[i].busIndex;
+        runtimes[i]->bus=bus;
+        if(isPositiveAndBelow(bus,limits21::buses)){alignment->busRow[(size_t)bus]=(int)i;alignment->strips=true;}
+    }
     // Only the message/render-control thread looks up IDs. Slot indices and
     // track order may change when loading a project or undoing an edit.
     for(size_t i=0;i<runtimes.size();++i){
@@ -336,7 +360,8 @@ void AudioEngine::resolveRoutes(){
         auto lookup=[&](const String& id){
             if(t.reference||id.isEmpty())return -1;
             for(size_t j=0;j<project.tracks.size();++j)
-                if(i!=j&&!project.tracks[j].reference&&id==project.tracks[j].id)return (int)j;
+                if(i!=j&&!project.tracks[j].reference&&id==project.tracks[j].id)
+                    return project.tracks[j].busIndex>=0&&t.busIndex<0?-1:(int)j; // Only a bus can wait for a bus.
             return -1;
         };
         decltype(r.keys) keys;keys.fill(-1);
@@ -405,6 +430,7 @@ void AudioEngine::refreshLatency(bool stereo) noexcept {
         ? alignment->master.samples(project.master.inserts) : 0;
     const int master=jmin(reportedMaster,pdc::limit);
     bool exceeded=reportedMaster>pdc::limit;
+    const auto routing=alignment->route(project);
     int longest=0;
     bool solo=false;
     for(const auto& t:project.tracks)if(t.reference==referenceOnly)solo|=t.solo;
@@ -424,7 +450,7 @@ void AudioEngine::refreshLatency(bool stereo) noexcept {
         auto& r=*runtimes[i]; const auto& t=project.tracks[i];
         r.usesKey=false;
         if(r.keys.front()<0||preFader||t.fxBypass||t.mute||t.reference||referenceOnly||
-           (solo&&!t.solo&&!r.innerSolo))continue;
+           (r.bus>=0?!routing.pass[(size_t)r.bus]:solo&&!t.solo&&!r.innerSolo))continue;
         const bool canCompress=t.compressorThreshold<0||r.lanes[automation::threshold];
         bool consumes=t.sidechainComp&&canCompress&&t.compressorRatio>1;
         for(size_t k=0;k<r.rack.size();++k)
@@ -440,15 +466,42 @@ void AudioEngine::refreshLatency(bool stereo) noexcept {
     // Mute and Solo affect the source's main 1/2 mix independently of the taps.
     if(!referenceOnly)for(size_t i=0;i<runtimes.size();++i){
         const auto& r=*runtimes[i];const auto& t=project.tracks[i];
-        if(r.outputSource>=0&&(r.timing.needKey||(r.kitParent<0&&!t.mute&&(!solo||t.solo))))
+        if(r.bus<0&&r.outputSource>=0&&(r.timing.needKey||(r.kitParent<0&&!t.mute&&(!solo||t.solo))))
             runtimes[r.outputSource]->neededOutput=true;
     }
     auto sourceLatency=[this](const Runtime& r){
         if(r.kitCount||r.kitParent>=0)return r.kitLatency;
         return r.outputSource>=0?runtimes[(size_t)r.outputSource]->timing.instrument.samples():r.timing.instrument.samples();
     };
+    // A plug-in that reports another latency while it plays keeps its old path until the
+    // new one is filled. Everything else starts from silence.
+    auto apply=[&](Runtime& r,int source,int input,int total,bool active,bool running){
+        auto& timing=r.timing;
+        if(pdcReposition||timing.source!=source||timing.running!=running||!timing.needKey||
+           (r.kitParent>=0&&timing.total!=total))
+            r.tapHistory.clear();
+        if(pdcReposition||timing.source!=source||timing.running!=running)
+            timing.sourceFlush=source;
+        if(!pdcReposition&&timing.total==total&&timing.input==input&&timing.source==source&&
+           timing.active==active&&timing.running==running)return;
+        change|=running;
+        const bool keep=!pdcReposition&&!rendering&&active&&timing.active&&running&&timing.running&&
+            r.kitParent<0&&!r.kitCount&&(timing.source==source||r.bus>=0);
+        timing.total=total;
+        timing.source=source;
+        timing.input=input;
+        timing.active=active;
+        timing.running=running;
+        if(keep)return;
+        timing.flush=timing.total;
+        timing.clear();
+        clearBlend23(r.rack);r.inputDelay.clear();if(r.stack)r.stack->reset();
+        if(r.kitDelay)r.kitDelay->clear();
+        for(int k=0;k<r.kitCount;++k)runtimes[(size_t)(r.kitFirst+k)]->inputDelay.clear();
+    };
     for(size_t i=0;i<runtimes.size();++i){
         auto& r=*runtimes[i];
+        if(r.bus>=0)continue;
         auto& timing=r.timing;
         const auto& t=project.tracks[i];
         const bool active=r.kitParent>=0
@@ -473,49 +526,68 @@ void AudioEngine::refreshLatency(bool stereo) noexcept {
         const int total=jmin(input+inserts,pdc::limit);
         if(running)exceeded|=reportedSource>pdc::limit;
         if(active)exceeded|=input+inserts>pdc::limit;
-        if(pdcReposition||timing.source!=source||timing.running!=running||!timing.needKey||
-           (r.kitParent>=0&&timing.total!=total))
-            r.tapHistory.clear();
-        if(pdcReposition||timing.source!=source||timing.running!=running)
-            timing.sourceFlush=source;
-        if(pdcReposition||timing.total!=total||timing.input!=input||timing.source!=source||
-           timing.active!=active||timing.running!=running){
-            change|=running;
-            timing.total=total;
-            timing.source=source;
-            timing.input=input;
-            timing.active=active;
-            timing.running=running;
-            timing.flush=timing.total;
-            timing.clear();
-            clearBlend23(r.rack);r.inputDelay.clear();if(r.stack)r.stack->reset();
-            if(r.kitDelay)r.kitDelay->clear();
-            for(int k=0;k<r.kitCount;++k)runtimes[(size_t)(r.kitFirst+k)]->inputDelay.clear();
-        }
+        apply(r,source,input,total,active,running);
         if(active)longest=jmax(longest,timing.total);
     }
     for(const auto& track:runtimes){
+        if(track->bus>=0)continue;
         auto& timing=track->timing;
-        const auto wait=timing.active?longest-timing.total:0;
-        if(wait!=timing.wait){
-            timing.output.clear();
-            timing.wait=wait;
+        timing.wait=timing.active?longest-timing.total:0;
+        timing.output.set(timing.wait,rendering);
+    }
+    // Every bus waits for the slowest of its tracks, buses and detectors. What reaches the
+    // Master earlier than the last bus is delayed there.
+    int last=longest;
+    if(alignment->strips){
+        const bool mixing=!preFader&&!referenceOnly;
+        for(const int step:routing.steps){
+            const int k=step%BusRouting::size,row=alignment->busRow[(size_t)k];
+            if(row<0)continue;
+            auto& r=*runtimes[(size_t)row];const auto& t=project.tracks[(size_t)row];
+            if(step<BusRouting::size){
+                r.kitLatency=mixing?longest:0; // The time of the sum, before the strip is updated.
+                if(mixing)for(int j=0;j<BusRouting::size;++j)
+                    if(const int from=alignment->busRow[(size_t)j];from>=0&&(routing.outputs(j)>>k&1))
+                        r.kitLatency=jmax(r.kitLatency,runtimes[(size_t)from]->timing.total);
+                continue;
+            }
+            const int source=r.kitLatency;
+            int input=source;
+            if(mixing&&r.usesKey)for(const int key:r.keys){
+                if(key<0)break;
+                const auto& from=*runtimes[(size_t)key];
+                if(from.timing.needKey)input=jmax(input,from.bus>=0?from.kitLatency:
+                    from.kitParent>=0?from.timing.total:from.timing.source);
+            }
+            const int inserts=mixing&&!t.fxBypass?r.timing.inserts.samples(t.inserts):0;
+            exceeded|=input+inserts>pdc::limit;
+            apply(r,source,input,jmin(input+inserts,pdc::limit),mixing,mixing);
+            if(r.entry){
+                if(pdcReposition)r.entry->clear();
+                r.entry->set(source-(mixing?longest:0),pdcReposition||rendering);
+            }
+            last=jmax(last,r.timing.total);
         }
     }
+    alignment->trackEnd=longest;
+    if(pdcReposition){alignment->directDelay.clear();alignment->reverbDelay.clear();}
+    alignment->directDelay.set(last-longest,pdcReposition);
+    alignment->reverbDelay.set(last-longest,pdcReposition);
     if(pdcReposition||alignment->masterDelay!=master){
         alignment->referenceDelay.clear();
         clearBlend23(masterRack);alignment->masterDelay=master;
         alignment->masterFlush=alignment->masterDelay;
     }
     if(rendering&&change&&!pdcReposition)alignment->changeDuringRender=true;
-    if(pdcReposition||latencySamples()!=longest+alignment->masterDelay)alignment->click.clear();
+    if(pdcReposition||latencySamples()!=last+alignment->masterDelay)alignment->click.clear();
     if(pdcReposition)alignment->beatHistory.clear();
     pdcReposition=false;
-    reportedLatency.store(longest+alignment->masterDelay,std::memory_order_relaxed);
+    reportedLatency.store(last+alignment->masterDelay,std::memory_order_relaxed);
     excessiveLatency.store(exceeded,std::memory_order_relaxed);
 }
 AudioEngine::~AudioEngine() { finishRecording(); recordThread.stopThread(3000); devices.removeMidiInputDeviceCallback({},this); devices.removeAudioCallback(this); devices.closeAudioDevice(); runtimes.clear(); }
 String AudioEngine::startDevice(const File& settings) {
+    if(outputFile12.existsAsFile()){const ScopedLock lock(guard);cues12->map.load(outputFile12.loadFileAsString());}
     const auto err=deviceMemory.start(devices,settings);
     // Also after an error, or a device chosen later in the settings would stay silent.
     devices.addAudioCallback(this);devices.addMidiInputDeviceCallback({},this);
@@ -604,8 +676,8 @@ String AudioEngine::loadNewPiano(Project& p,int index,bool restore){
 String AudioEngine::setProject(const Project& document,bool restore) {
     const ScopedLock setup(configurationGuard);
     Project wide;
-    const bool kits=drumOut::count(document)>0;
-    if(kits){wide=document;drumOut::expand(wide);}
+    const bool strips=!document.master.channels.empty(),kits=strips||drumOut::count(document)>0;
+    if(kits){wide=document;drumOut::expand(wide);busOut::expand(wide);}
     const Project& p=kits?wide:document;
     StringArray errors;
     // A project switch should not charge the previous project to the new
@@ -825,6 +897,7 @@ String AudioEngine::setProject(const Project& document,bool restore) {
             if(t.kitParent>=0)r->wasAudible=false;
             r->midi.ensureSize(65536); r->released.ensureSize(65536); r->pending.ensureSize(65536);
             r->dynamics.prepare(sampleRate);
+            if(t.busIndex>=0)r->entry=std::make_unique<pdc::Glide>();
         }
         if(kind!="frozen"&&kind!="audio"){
             update.replaceStack=r->stack?(!r->stack->matches(t)||(retryFaults22&&r->stack->faulted())||
@@ -908,6 +981,7 @@ String AudioEngine::setProject(const Project& document,bool restore) {
         if(fresh||project.protectOutput!=prepared.protectOutput)outputProtection.reset();
         if(fresh||project.listenReference!=prepared.listenReference){
             masterParametric.reset();
+            alignment->directDelay.clear();alignment->reverbDelay.clear();
             for(auto& track:next){track->parametric.reset();track->echoes.reset();track->reverb.reset();track->clearEq();}
             for(auto& b:alignment->buses)b.reset();
             sendReverb.reset();
@@ -922,6 +996,7 @@ String AudioEngine::setProject(const Project& document,bool restore) {
         });
         if(streamsPresent&&!offline&&!rendering)requestStreamData(cursor,.2,false);
     }
+    loadCues12(document);
     return errors.joinIntoString("\n");
 
 }
@@ -979,7 +1054,11 @@ bool AudioEngine::captureStates(Project& p,int only,uint64 recoveryTicket,bool* 
             entry.initialState=slots[i].state;
         }
     };
-    if(only<0)captureRack(p.master.inserts,masterRack);
+    if(only<0){
+        captureRack(p.master.inserts,masterRack);
+        for(auto& strip:p.master.channels)for(const auto& row:runtimes)
+            if(row->id==strip.id)captureRack(strip.inserts,row->rack);
+    }
     if(only==-1)return ready;
     std::map<String,Runtime*> index;
     if(only==-2)for(const auto& r:runtimes)index.emplace(r->id,r.get());
@@ -1012,12 +1091,26 @@ bool AudioEngine::captureStates(Project& p,int only,uint64 recoveryTicket,bool* 
     }
     return ready;
 }
-void AudioEngine::updateMixer(const Project& p) {
-    // The same order as drumOut::expand, without copying the document.
+// The same order as drumOut::expand and busOut::expand, without copying the document.
+static std::vector<std::pair<const Track*,const Track*>> rowsOf12(const Project& p){
     std::vector<std::pair<const Track*,const Track*>> rows;
-    rows.reserve(p.tracks.size()+(size_t)drumOut::count(p));
+    rows.reserve((size_t)busOut::engineRows(p));
     for(const auto& t:p.tracks)rows.emplace_back(&t,nullptr);
     for(const auto& t:p.tracks)for(const auto& c:t.channels)rows.emplace_back(&c,&t);
+    for(const auto& strip:p.master.channels)rows.emplace_back(&strip,nullptr);
+    return rows;
+}
+void AudioEngine::loadCues12(const Project& p){
+    if(p.cues.empty()&&!cues12->count)return;
+    auto next=Cues12::build(p,rowsOf12(p));
+    for(size_t k=0;k<p.cues.size()&&k<next.size();++k)if(!cues12->mix[k].ring)
+        next[k].ring=std::make_unique<pdc::Stereo[]>((size_t)Cues12::size);
+    const ScopedLock lock(guard);
+    cues12->swap(next,(int)jmin(p.cues.size(),next.size()));
+}
+void AudioEngine::updateMixer(const Project& p) {
+    const auto rows=rowsOf12(p);
+    loadCues12(p);
     const ScopedLock lock(guard);
     // Track order and processors are stable for this fast mixer update.
     // Fader moves must not rescan all source IDs under the audio lock.
@@ -1087,10 +1180,19 @@ void AudioEngine::updateMixer(const Project& p) {
         t.eqLow=source.eqLow;t.eqMid=source.eqMid;t.eqHigh=source.eqHigh;
         t.delayMix=source.delayMix;t.delayFeedback=source.delayFeedback;t.delayBeats=source.delayBeats;
         t.delayPingPong=source.delayPingPong;t.delayHighCutHz=source.delayHighCutHz;
-        t.fxBypass=source.fxBypass;runtimes[i]->configure(t,sampleRate);
+        t.fxBypass=source.fxBypass;t.sendMute=source.sendMute;t.reverbMute=source.reverbMute;
+        if(t.busIndex>=0)busOut::mirrorRow(t,p);
+        runtimes[i]->configure(t,sampleRate);
     }
+    for(size_t i=rows.size();i<project.tracks.size();++i)if(project.tracks[i].busIndex>=0)busOut::mirrorRow(project.tracks[i],p);
     if(routesChanged)resolveRoutes();
     refreshLatency();
+}
+bool AudioEngine::needsRows12(const Project& p) const {
+    const ScopedLock lock(configurationGuard);
+    const int rows=(int)project.tracks.size();
+    if(rows==busOut::engineRow(p,0))return busOut::used(p);
+    return rows!=busOut::engineRows(p)||project.tracks.back().id!=busOut::id(busOut::rows(p)-1);
 }
 void AudioEngine::touchAutomation(const String& id,int target,float value){
     const ScopedLock lock(guard);
@@ -1264,8 +1366,9 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
     const bool normal=!preFader&&!reference;
     // A loop wrap keeps tails ringing, so the filters and compressors go on too.
     const bool cut=resetPending&&!loopWrapped;
+    if(cut)cues12->clear();
     if(cut || !normal || stemOutput>=0)masterParametric.reset();
-    const BusRouting routing(project);
+    const BusRouting routing=alignment->route(project);
     const bool soloBus=normal&&routing.solo;
     const int meterIndex=offline?-1:layerMonitor.load(std::memory_order_relaxed);
     float measured[4]{};
@@ -1277,6 +1380,26 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         const auto pan=project.busPan[k];
         busGains[k]={gain*jmin(1.f,1.f-pan),gain*jmin(1.f,1.f+pan)};
     }
+    // The same with the curves of a bus.
+    const auto busGain=[&](int k,double beat)->pdc::Stereo {
+        const int row=alignment->busRow[(size_t)k];
+        const auto fixed=busGains[(size_t)k];
+        if(row<0||project.busMute[(size_t)k]||(soloBus&&!routing.pass[(size_t)k]))return fixed;
+        const auto& lanes=runtimes[(size_t)row]->lanes;
+        if(!lanes[automation::level]&&!lanes[automation::pan])return fixed;
+        const auto& t=project.tracks[(size_t)row];
+        const float gain=lanes[automation::level]?automation::at(t,automation::level,beat,t.gain):t.gain;
+        const float pan=lanes[automation::pan]?automation::at(t,automation::pan,beat,t.pan):t.pan;
+        return {gain*jmin(1.f,1.f-pan),gain*jmin(1.f,1.f+pan)};
+    };
+    // Solo on a bus silences the reverb of the tracks, but not what the bus itself sends there.
+    bool busRoom=false;
+    if(soloBus&&alignment->strips)for(int k=0;k<limits21::buses;++k)
+        if(const int row=alignment->busRow[(size_t)k];row>=0&&routing.audible(k)&&!project.busMute[(size_t)k]){
+            const auto& t=project.tracks[(size_t)row];
+            busRoom|=!t.reverbMute&&(t.send>0||runtimes[(size_t)row]->lanes[automation::send]);
+        }
+    const bool toRoom=!busRoom;
     // A track with layers is several synths. Each one is a job of its own.
     auto renderLayer=[&](size_t job){runtimes[job/4]->stack->renderVoice(job%4,samples);};
     for(size_t i=0;i<runtimes.size();++i) {
@@ -1291,6 +1414,7 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         const bool soft=resetPending&&!cut&&!r.missed&&(audible||!r.wasAudible);
         r.rings=soft&&(r.vial||r.kind=="drumsampler"||(r.stack&&r.stack->hasVial));
         if(r.kitParent>=0)r.rings=runtimes[(size_t)r.kitParent]->rings;
+        if(r.bus>=0)r.rings=soft;
         // Nothing but the keyboard sounds during a count-in. An early first note goes on.
         const bool entry=takeEntry&&liveTarget==(int)i&&audible;
         if((resetPending&&!entry) || r.missed || (r.wasAudible && !audible)) {
@@ -1463,7 +1587,7 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
     auto prepareSource=[&](size_t i){
         auto& r=*runtimes[i];const auto& t=project.tracks[i];
         const bool audible=r.timing.running;
-        if(offline&&!audible){if(i<limits21::tracks)trackPeaks[i]=0;return;}
+        if(offline&&!audible){if(i<limits21::rows)trackPeaks[i]=0;return;}
         const bool becameAudible=r.startsNow;
         if(r.stack){
             r.stack->finish(samples,r.timing.source,(int)i==meterIndex?measured+1:nullptr);
@@ -1596,11 +1720,11 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         const bool channel=r.kitParent>=0,active=channel?timing.running:timing.active,dry=preFader&&!channel;
         if(!active||t.fxBypass||dry){
             clearBlend23(r.rack);r.echoes.reset();r.reverb.reset();
-            for(size_t k=0;k<r.rack.size()&&k<8;++k)
+            for(size_t k=0;k<r.rack.size()&&k<r.fxLanes.size();++k)
                 if(r.rack[k].healthy())for(auto& lane:r.fxLanes[k])if(lane.driven)
                     lane.apply(t,*r.rack[k].plugin,0,false);
         }
-        if(!timing.active&&i<limits21::tracks){trackPeaks[i]=0;reductions[i]=0;}
+        if(!timing.active&&i<limits21::rows){trackPeaks[i]=0;reductions[i]=0;}
         if(!active){
             return;
         }
@@ -1731,10 +1855,10 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         processStrip(i);
         if(runtimes[i]->timing.needKey)runtimes[i]->captureTap(samples);
     }
-    for(size_t i=0;i<runtimes.size();++i)if(runtimes[i]->kitParent<0)prepareSource(i);
+    for(size_t i=0;i<runtimes.size();++i)if(runtimes[i]->kitParent<0&&runtimes[i]->bus<0)prepareSource(i);
     for(size_t i=0;i<runtimes.size();++i){
         auto& r=*runtimes[i];
-        if(r.kitParent>=0)continue;
+        if(r.kitParent>=0||r.bus>=0)continue;
         const auto& track=project.tracks[i];
         const bool fxWork=!r.rack.empty()||track.space>0||track.delayMix>0||track.colourFx.active()||
             track.highPassHz>0||track.compressorThreshold<0||r.lanes.any()||r.lastLow||r.lastMid||r.lastHigh;
@@ -1745,9 +1869,10 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
     parallelEffects23.store(alignment->samplePool.render(),std::memory_order_relaxed);
     for(size_t i=0;i<runtimes.size();++i){
         auto& r=*runtimes[i];const auto& t=project.tracks[i];auto& timing=r.timing;
-        if(!timing.active)continue;
+        if(!timing.active||r.bus>=0)continue;
         const bool becameAudible=r.startsNow;
         AudioBuffer<float> block(r.scratch.getArrayOfWritePointers(),2,samples);
+        if(cues12->open&&normal)cues12->add(i,block,samples,jmax(0,latencySamples()-timing.total));
         float trackPeak=0;
         {
             mixRanges(r.mix,mixBeat,samples,mixBps,[&](int start,int count,const MidiMixPoint& state){
@@ -1759,17 +1884,17 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
                 const bool sending=normal&&!(compare&&t.reference);
                 const int law=channel?0:project.panLaw;
                 const int output=normal&&!toReference&&!t.sendsOnly?jlimit(0,limits21::buses,t.bus):0;
-                const auto mainLevel=output?busGains[(size_t)output-1]:pdc::Stereo{1,1};
                 const bool direct=!channel&&output==0&&(!normal||!t.sendsOnly)&&!soloBus&&(stemOutput<=0);
                 const int latency=timing.total+timing.wait;
                 const bool ccPan=r.curves.count(10);
+                const bool room=toRoom&&!t.reverbMute&&(t.send>0||r.lanes[automation::send]);
                 int mask=0;
                 if(sending)for(int k=0;k<limits21::buses;++k)
-                    if(routing.input[k]&&(output==k+1||t.busSends[k]>0||r.lanes[busSendTarget(k)]))mask|=1<<k;
+                    if(routing.input[k]&&(output==k+1||(!t.sendMute[k]&&(t.busSends[k]>0||r.lanes[busSendTarget(k)]))))mask|=1<<k;
                 // The same for a track that only feeds its buses, sample for sample as below.
                 if(sending&&!direct&&!latency&&!ccPan&&!r.panRamp.isSmoothing()
                    &&!r.lanes[automation::pan]&&!r.lanes[automation::level]
-                   &&!(t.send>0||r.lanes[automation::send])){
+                   &&!room){
                     bool steady=true;
                     for(int k=0;k<limits21::buses;++k)steady&=!(mask>>k&1)||!r.lanes[(size_t)busSendTarget(k)];
                     if(steady){
@@ -1794,7 +1919,7 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
                 // Evaluate the pan law once and mix the whole span with SIMD.
                 if(direct&&!toReference&&!mask&&!latency&&!ccPan&&!r.panRamp.isSmoothing()
                    &&!r.lanes[automation::pan]&&!r.lanes[automation::level]
-                   &&!(normal&&(t.send>0||r.lanes[automation::send]))){
+                   &&!(normal&&room)){
                     float l=(1-target)*.5f,rr=1-l;
                     if(law==3){l=std::sqrt(l);rr=std::sqrt(rr);}
                     else if(law==0){l=jmin(1.f,2*l);rr=jmin(1.f,2*rr);}
@@ -1821,14 +1946,14 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
                         const float base=r.lanes[automation::pan]?automation::at(t,automation::pan,beat,t.pan):t.pan;
                         pan=jlimit(-1.f,1.f,base+cc);
                     }
-                    if(timing.total)pan=timing.pan.push(pan,timing.total);
+                    if(timing.total)pan=timing.pan.push(pan,timing.total,pan);
                     float l=(1-pan)*.5f,rr=1-l;
                     if(law==3){l=std::sqrt(l);rr=std::sqrt(rr);}
                     else if(law==0){l=jmin(1.f,2*l);rr=jmin(1.f,2*rr);}
                     if(preFader)l=rr=1;
                     l*=block.getSample(0,j);rr*=block.getSample(1,j);
                     if(timing.wait){
-                        const auto pair=timing.output.push({l,rr},timing.wait);
+                        const auto pair=timing.output.push({l,rr});
                         l=pair.left;rr=pair.right;
                     }
                     if(toReference) {
@@ -1846,7 +1971,8 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
                         const float routeGain=output==k+1?gain:amount*(t.sendPre[k]?1.f:gain);
                         busAudio[k].addSample(0,j,l*routeGain);busAudio[k].addSample(1,j,rr*routeGain);
                     }
-                    if(sending&&(t.send>0||r.lanes[automation::send])){
+                    if(sending&&room){
+                        const auto mainLevel=output?busGain(output-1,routedBeat):pdc::Stereo{1,1};
                         const float amount=r.lanes[automation::send]?automation::at(t,automation::send,routedBeat,t.send):t.send;
                         sendBuffer.addSample(0,j,l*amount*(t.reverbPre?1.f:gain*mainLevel.left));
                         sendBuffer.addSample(1,j,rr*amount*(t.reverbPre?1.f:gain*mainLevel.right));
@@ -1855,30 +1981,107 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
                 }
             });
         }
-        if(i<limits21::tracks){
+        if(i<limits21::rows){
             trackPeaks[i]=jmax(trackPeak,trackPeaks[i].load()*.85f);
             reductions[i]=t.fxBypass||preFader?0.f:r.dynamics.gainReduction();
         }
     }
-    for(auto& r:runtimes)if(r->timing.needKey)r->retainTap(samples);
 
-    for(int k:routing.order){
-        auto& bus=busAudio[k];
-        if(normal)alignment->buses[k].process(bus,samples,project.busFx[k],bpm);
-        float meter=0;
-        if(normal&&!bus.hasBeenCleared())for(int ch=0;ch<2;++ch){
-            float gain=ch==0?busGains[k].left:busGains[k].right;
-            meter=jmax(meter,gain*bus.getMagnitude(ch,0,samples));
-            if(routing.next[k]&&gain>0)
-                busAudio[routing.next[k]-1].addFrom(ch,0,bus,ch,0,samples,gain);
-            else if(ch<out.getNumChannels()&&(stemOutput<0||stemOutput==k+1)&&gain>0)
-                out.addFrom(ch,offset,bus,ch,0,samples,gain);
+    if(normal&&alignment->directDelay.lag){
+        auto* l=out.getWritePointer(0,offset);
+        auto* r=out.getNumChannels()>1?out.getWritePointer(1,offset):nullptr;
+        for(int j=0;j<samples;++j){
+            const auto v=alignment->directDelay.push({l[j],r?r[j]:l[j]});
+            l[j]=v.left;if(r)r[j]=v.right;
+            const auto w=alignment->reverbDelay.push({sendBuffer.getSample(0,j),sendBuffer.getSample(1,j)});
+            sendBuffer.setSample(0,j,w.left);sendBuffer.setSample(1,j,w.right);
         }
-        busPeaks[k]=normal?jmax(meter,busPeaks[k].load()*.85f):0.f;
+    }
+    const int end=latencySamples()-alignment->masterDelay;
+    // One way out of a bus: its Output, a send, or the shared reverb. The destination
+    // hears it `at` samples late, and reads the curves of that moment.
+    const auto leave=[&](int k,AudioBuffer<float>& to,int first,int at,int target,float amount,bool pre){
+        const int row=alignment->busRow[(size_t)k];
+        auto* r=row<0?nullptr:runtimes[(size_t)row].get();
+        const auto& from=r?r->scratch:busAudio[(size_t)k];
+        const int lag=r?at-r->timing.total:0;
+        const bool rides=r&&!pre&&r->lanes[automation::level];
+        const bool pans=r&&r->lanes[automation::pan];
+        const bool moves=r&&target>=0&&r->lanes[(size_t)target];
+        if(!lag&&!rides&&!pans&&!moves){
+            const float pan=project.busPan[(size_t)k];
+            const auto gains=pre?pdc::Stereo{jmin(1.f,1.f-pan),jmin(1.f,1.f+pan)}:busGains[(size_t)k];
+            for(int ch=0;ch<jmin(2,to.getNumChannels());++ch)
+                if(const float gain=(ch==0?gains.left:gains.right)*amount;gain>0)to.addFrom(ch,first,from,ch,0,samples,gain);
+            return;
+        }
+        const auto& t=project.tracks[(size_t)row];
+        const auto* a=from.getReadPointer(0);const auto* b=from.getReadPointer(1);
+        for(int j=0;j<samples;++j){
+            const auto v=j>=lag?pdc::Stereo{a[j-lag],b[j-lag]}:r->timing.output.line.previous(lag-j);
+            const double beat=beatAt(j-at);
+            const float level=pre?1.f:rides?automation::at(t,automation::level,beat,t.gain):t.gain;
+            const float pan=pans?automation::at(t,automation::pan,beat,t.pan):t.pan;
+            const float gain=level*(moves?automation::at(t,target,beat,amount):amount);
+            to.addSample(0,first+j,v.left*gain*jmin(1.f,1.f-pan));
+            if(to.getNumChannels()>1)to.addSample(1,first+j,v.right*gain*jmin(1.f,1.f+pan));
+        }
+    };
+    if(normal)for(const int step:routing.steps){
+        const int k=step%BusRouting::size,row=alignment->busRow[(size_t)k];
+        auto* r=row<0?nullptr:runtimes[(size_t)row].get();
+        auto& bus=busAudio[(size_t)k];
+        if(step<BusRouting::size){
+            if(r&&r->entry&&r->entry->lag){
+                auto* a=bus.getWritePointer(0);auto* b=bus.getWritePointer(1);
+                for(int j=0;j<samples;++j){const auto v=r->entry->push({a[j],b[j]});a[j]=v.left;b[j]=v.right;}
+            }
+            for(int from=0;from<BusRouting::size;++from){
+                if(!(routing.outputs(from)>>k&1)||project.busMute[(size_t)from]||!routing.carries(from,k))continue;
+                const int at=r?r->timing.source:0;
+                if(routing.next[(size_t)from]==k+1)leave(from,bus,0,at,-1,1.f,false);
+                else{
+                    const auto& t=project.tracks[(size_t)alignment->busRow[(size_t)from]];
+                    if(!t.sendMute[(size_t)k])leave(from,bus,0,at,busSendTarget(k),t.busSends[(size_t)k],t.sendPre[(size_t)k]);
+                }
+            }
+            if(r){
+                for(int ch=0;ch<2;++ch)r->scratch.copyFrom(ch,0,bus,ch,0,samples);
+                if(r->timing.needKey)r->captureTap(samples);
+            }
+            continue;
+        }
+        auto& signal=r?r->scratch:bus;
+        alignment->buses[(size_t)k].process(signal,samples,project.busFx[(size_t)k],bpm);
+        if(r)processStrip((size_t)row);
+        float meter=0;
+        if(r||!signal.hasBeenCleared()){
+            auto gains=busGains[(size_t)k];
+            if(r&&(r->lanes[automation::level]||r->lanes[automation::pan]))gains=busGain(k,beatAt(-r->timing.total));
+            meter=jmax(gains.left*signal.getMagnitude(0,0,samples),gains.right*signal.getMagnitude(1,0,samples));
+            const bool heard=!project.busMute[(size_t)k]&&routing.audible(k);
+            if(heard&&(stemOutput==BusRouting::tapStem+k||(!routing.next[(size_t)k]&&(stemOutput<0||stemOutput==k+1))))
+                leave(k,out,offset,end,-1,1.f,false);
+            if(r&&heard){
+                const auto& t=project.tracks[(size_t)row];
+                if(!t.reverbMute&&(t.send>0||r->lanes[automation::send]))leave(k,sendBuffer,0,end,automation::send,t.send,t.reverbPre);
+            }
+        }
+        busPeaks[(size_t)k]=jmax(meter,busPeaks[(size_t)k].load()*.85f);
+        if(r){
+            trackPeaks[(size_t)row]=busPeaks[(size_t)k].load();
+            reductions[(size_t)row]=project.tracks[(size_t)row].fxBypass?0.f:r->dynamics.gainReduction();
+        }
+    }else for(auto& level:busPeaks)level=0.f;
+    for(auto& r:runtimes){
+        if(r->timing.needKey)r->retainTap(samples);
+        if(r->bus<0||!normal)continue;
+        const auto* a=r->scratch.getReadPointer(0);const auto* b=r->scratch.getReadPointer(1);
+        for(int j=0;j<samples;++j)r->timing.output.line.push({a[j],b[j]},pdc::limit);
     }
     if(normal){
         sendRest.process(sendReverb,sendBuffer,samples,sampleRate);
-        if(!soloBus&&(stemOutput<0||stemOutput==BusRouting::reverbStem))
+        if((!soloBus||busRoom)&&(stemOutput<0||stemOutput==BusRouting::reverbStem))
             for(int ch=0;ch<jmin(2,out.getNumChannels());++ch)out.addFrom(ch,offset,sendBuffer,ch,0,samples);
     }
     if(normal&&out.getNumChannels()>=2){
@@ -1913,6 +2116,22 @@ void AudioEngine::renderSegment(AudioBuffer<float>& out,int offset,int samples) 
         monitor.process(out,offset,samples,project.master.gain,playing.load());
     }
     const int latency=latencySamples();
+    if(cues12->open&&cues12->clicks&&(takeWait>0||playing)){
+        const auto beats=project.framesPerBeat11(cursor,sampleRate);
+        for(int n=0;n<samples;++n){
+            if(takeWait>0){
+                const double sec=std::fmod((double)(takeWaited+n),beats)/sampleRate;
+                if(sec<.022)cues12->click(latency+n,(float)(.13*std::sin(sec*MathConstants<double>::twoPi*1300)*std::exp(-sec*190)));
+                continue;
+            }
+            const double b=cursor+n*bps;
+            const auto meter=project.meterAt(b);
+            const double unit=4./meter.denominator,place=b-project.barStart(b);
+            const double sec=std::fmod(place,unit)*60/bpm;
+            if(sec<.035)cues12->click(latency+n,(float)(.12*std::sin(sec*MathConstants<double>::twoPi*(place<unit?1600:1100))*std::exp(-sec*120)));
+        }
+    }
+    if(cues12->open)cues12->render(offset,samples,sampleRate);
     if(taking&&!takeLimit){
         for(auto e:liveEvents){
             if(e.samplePosition<offset-liveOffset||e.samplePosition>=offset-liveOffset+samples)continue;
@@ -2026,6 +2245,8 @@ void AudioEngine::process(AudioBuffer<float>& out,int offset,int count) {
         if(recordActive&&playing)skipCapture(frames);
     }
     const ScopedNoDenormals noDenormals;
+    cues12->lend(lent12,lentCount12);
+    struct Return {Cues12& c;~Return(){c.takeBack();}} giveBack{*cues12};
     refreshLatency(out.getNumChannels()>=2);
     liveOffset=offset;liveEvents.clear();if(!offline&&!rendering)liveCollector.removeNextBlockOfMessages(liveEvents,count);
     const bool pattern = !offline && !rendering && !patternRange.isEmpty();
@@ -2138,6 +2359,7 @@ void AudioEngine::adoptStates(const Project& p){
     }
     for(auto& r:runtimes)if(r->kitParent>=0)for(const auto& t:p.tracks)
         if(const int c=drumOut::find(t,r->id);c>=0)rack(r->rack,t.channels[(size_t)c].inserts);
+    for(auto& r:runtimes)if(r->bus>=0)for(const auto& t:p.master.channels)if(t.id==r->id)rack(r->rack,t.inserts);
 }
 String AudioEngine::switchSound(const Project& current,const Project& next){
     adoptStates(current);
@@ -2177,7 +2399,7 @@ int AudioEngine::ownerIndex25(const AudioProcessor* p)const{
     auto contains=[=](const auto& rack){for(const auto& fx:rack)if(fx.plugin.get()==p)return true;return false;};
     if(contains(masterRack))return -1;
     for(int i=0;i<(int)runtimes.size();++i)if(runtimes[i]->proc.get()==p||contains(runtimes[i]->rack))
-        return runtimes[i]->kitParent>=0?runtimes[i]->kitParent:i;
+        return runtimes[i]->bus>=0?-1:runtimes[i]->kitParent>=0?runtimes[i]->kitParent:i; // Buses are saved with the Master.
     return -2;
 }
 std::vector<ProcessorRow25> AudioEngine::processorRows25()const{
@@ -2198,6 +2420,7 @@ std::vector<ProcessorRow25> AudioEngine::processorRows25()const{
         auto prefix=String(++index).paddedLeft('0',2);
         if(r.kitParent>=0)
             prefix=String(r.kitParent+1).paddedLeft('0',2)+" / "+project.tracks[(size_t)(index-1)].name;
+        if(r.bus>=0)prefix=project.tracks[(size_t)(index-1)].name;
         if(r.proc||r.kind=="vst3"||r.kind=="fami"||r.kind=="sana")
             rows.push_back({prefix,r.proc?r.proc->getName():r.kind,(r.worker?r.worker->meter25:r.meter25).load(sampleRate),
                 !r.proc||r.failed.load()||isolate22::failed(r.proc.get())||(r.kind=="fami"&&!famiRenderHealthy(r.proc.get()))});
@@ -2211,6 +2434,29 @@ std::vector<ProcessorRow25> AudioEngine::processorRows25()const{
     }
     rackRows(masterRack,"Master");
     return rows;
+}
+int AudioEngine::latency12(int row)const{
+    if(row<0)return latencySamples();
+    const ScopedLock lock(guard);
+    return row<(int)runtimes.size()?runtimes[(size_t)row]->timing.total:0;
+}
+bool AudioEngine::instrumentMissing12(int row)const{
+    const ScopedLock lock(configurationGuard);
+    if(!isPositiveAndBelow(row,(int)runtimes.size()))return false;
+    const auto& r=*runtimes[(size_t)row];const auto& t=project.tracks[(size_t)row];
+    if((t.instrument!="vst3"&&t.instrument!="fami")||t.frozenFile.isNotEmpty()||r.bus>=0||r.kitParent>=0||
+       t.outputSourceId.isNotEmpty()||(r.stack&&r.stack->ready))return false;
+    return !r.proc||r.failed||isolate22::failed(r.proc.get());
+}
+AudioEngine::Slot12 AudioEngine::slotState12(int row,int slot)const{
+    const ScopedLock lock(configurationGuard);
+    if(row>=(int)runtimes.size())return Slot12::ok;
+    const auto& rack=row<0?masterRack:runtimes[(size_t)row]->rack;
+    if(!isPositiveAndBelow(slot,(int)rack.size()))return Slot12::ok;
+    const auto& fx=rack[(size_t)slot];
+    if(!fx.plugin)return Slot12::missing;
+    if(!fx.healthy()||isolate22::failed(fx.plugin.get()))return Slot12::stopped;
+    return isolate22::late12(fx.plugin.get())?Slot12::late:Slot12::ok;
 }
 int AudioEngine::faultCount22()const{
     const ScopedLock lock(configurationGuard);
@@ -2336,14 +2582,18 @@ Result AudioEngine::exportMix(const File& f,double end,int bits,bool flac,std::a
             // A whole-beat delayed return may start later than the quiet window.
             double minTempo=project.bpm;
             for(const auto& e:project.tempos)minTempo=jmin(minTempo,e.bpm);
-            BusRouting busRouting(project);
+            const auto busRouting=alignment->route(project);
+            const auto lands=[&](int k){
+                return stemOutput<0||stemOutput>=BusRouting::reverbStem||
+                    (stemOutput>0&&(busRouting.finals(k+1)>>(stemOutput-1)&1));
+            };
             std::array<int,limits21::buses> delays{};
             for(int k:busRouting.order){
                 delays[k]+=project.busFx[k]==2?1:0;
-                if(busRouting.next[k])delays[busRouting.next[k]-1]=jmax(delays[k],delays[busRouting.next[k]-1]);
-                if(delays[k]>1&&(stemOutput<0||stemOutput==busRouting.finalOutput(k+1)))
+                for(auto m=busRouting.outputs(k);m;m&=m-1){auto& next=delays[(size_t)std::countr_zero(m)];next=jmax(delays[k],next);}
+                if(delays[k]>1&&lands(k))
                     quietWindow=jmax(quietWindow,jmin(30.,.1+delays[k]*jmin(8.,60./jmax(minTempo,1.))));
-                if(project.busFx[k]!=2||(stemOutput>=0&&stemOutput!=busRouting.finalOutput(k+1)))continue;
+                if(project.busFx[k]!=2||!lands(k))continue;
                 if(std::find(project.busOutput.begin(),project.busOutput.end(),k+1)!=project.busOutput.end())
                     quietWindow=jmax(quietWindow,.1+jmin(8.,60./jmax(minTempo,1.)));
                 for(size_t i=0;i<project.tracks.size();++i){
@@ -2500,6 +2750,8 @@ namespace hw {
 #include "RoutingProbe22.inc"
 #include "LoopWrap28.inc"
 #include "KitOutputs11.inc"
+#include "BusStripTests12.inc"
+#include "CueTests12.inc"
 #include "SampleStart28.inc"
 bool verifyLatencyCompensation(){
     // Sample impulses instead of external plug-ins make the test repeatable on

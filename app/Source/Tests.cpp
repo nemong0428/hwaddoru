@@ -407,6 +407,12 @@ bool runSelfTests(const File& dir){
     check(verifyGridKitProject(dir),"Step Grid and sampler state, kit migration, invalid pads and portable media");
     check(verifyDrumSampler(),"Drum Sampler voices, trims, choke, preview, live edits and WAV export");
     check(verifyKitOutputs11(),"Drum Sampler channels: exact sum, choke, mute, solo, latency, sends, detector, reopening and removal");
+    check(verifyBusStrips12(),"Bus strips: old modes, sends, solo, stems, curves, detectors, loops and reopening");
+    check(verifyOutputs12(),"Outputs of this computer: lost and restored jacks stay silent, never mixed into Main");
+    check(verifyCues12(),"Headphone mixes: level, pan, click, latency, fade, lost jacks, and no trace in Main or a file");
+    check(verifyStemList12(),"Stem list: final files add up, buses in the middle and pads show what they repeat");
+    check(verifyBusEdits12(),"Bus edits: removal, returns, effect curves, signal path, song sections and snapshots");
+    check(verifyBusTiming12(),"Bus strips: 525 and 314 samples of latency meet on time, with detector, reverb and Master");
     check(verifyDrumLayers11(),"Drum sampler: velocity layers, round robin, envelope, swing, repeats, MIDI export and reopening");
     check(verifyTakeKeys11(),"Loop recording keeps an early first note, a held pedal and the downbeat, and ends with its device");
     check(verifyLoopTake11(),"MIDI loop recording: overdub, replace, takes, edges, pedal, cancel, count-in, latency and reopening");

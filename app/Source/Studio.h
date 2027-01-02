@@ -402,6 +402,9 @@ public:
     auto begin()const{return windows.begin();}
     auto end()const{return windows.end();}
 };
+// The selected track, the Master, or from 0 on a bus.
+enum class Place12 : int {track=-2,master=-1};
+inline Place12 busPlace(int bus){return (Place12)bus;}
 class Studio : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget, private juce::Timer {
 public:
     Studio(); ~Studio() override;
@@ -414,7 +417,14 @@ public:
     // The strip that the mixer, EQ and Sound FX edit: a channel of the selected kit, or
     // the selected track itself. mixerRow is its row in the audio engine.
     juce::String mixerChannel;
+    // It may also hold the strip of a bus, which then has no track behind it.
     Track* mixerTrack(); int mixerRow() const;
+    int mixerBus() const; float mixerLevel() const;
+    // The strip whose curves and effects a window edits.
+    Track* placeTrack(Place12); int placeRow(Place12) const;
+    // Shows a track, a pad channel, a bus or the Master (its own id) in an open mixer.
+    void showInMixer(const juce::String& id);
+    std::function<void(const juce::String&)> mixerReveal;
     void select(int track,int clip,bool keepAudioEditor=false); void checkpoint(); void changed(bool refresh=false,int newPiano=-1); void refreshInspector();
     RecordingOptions recordingOptions;
     void toggleTrackMute();void toggleTrackSolo();void clearTrackFlags(bool solo);
@@ -472,9 +482,13 @@ public:
     void openAnalysis();
     void openSoundFx();
     void openMasterTools();
+    void openCues12();
+    juce::File audioFile12()const;
     void editSoundAutomation(int);
     void openRoutingMatrix();
     void openMasterAutomation();
+    void openBusAutomation(int bus);
+    void openPlaceAutomation(Place12);
     void openLayers();
     bool addInstrumentLayer(const Track&);
     bool isInterestedInDragSource(const juce::DragAndDropTarget::SourceDetails&) override;
@@ -495,7 +509,7 @@ public:
     bool revealSearchResult(int trackIndex, int part, double beat, bool move, bool edit);
     void openPresets(bool master=false,bool sound=false);
     void openEq(bool master=false);
-    void openFxAutomation(int slot,bool master=false);
+    void openFxAutomation(int slot,Place12 place=Place12::track);
     bool finishAutomation(bool cancel=false);
     void endMixerWrite();
     bool writeMixerValue(const juce::String& trackId,int target,float value);
@@ -528,13 +542,13 @@ public:
     std::map<int,int> customKeys;
     juce::File motifFolder;
     juce::Component* makeShortcutPanel(const juce::File& file);
-    juce::Component* makeAutomationOverview(bool master);
+    juce::Component* makeAutomationOverview(Place12);
     juce::Component* makeControlPanel();
     void openControlPanel();
     void openEditor();void openMixer();void openHelp();void importAudio();void importAudioFile(const juce::File&);void toggleRecord();void finishRecording();
     void importMidiDialog();void importMidiFile(const juce::File&);void exportMidi();void splitPart(double beat);
     AudioClip* audioClip();
-    void mixerChanged(){++editGeneration;dirty=true;audio.updateMixer(project);refreshInspector();}
+    void mixerChanged();
     bool isInterestedInFileDrag(const juce::StringArray&) override;
     void filesDropped(const juce::StringArray&,int,int) override;
 
@@ -608,6 +622,7 @@ private:
     juce::String flattenGroove11(int track);
   private:
     void beginRender(juce::String mode, juce::Range<double> range={});
+    void chooseRender12(juce::String mode, juce::Range<double> range);
     void renderTo(juce::File,juce::String mode,juce::Range<double> range={});
     void stretchAudio(double beats);
     void setupRecovery();
@@ -677,6 +692,9 @@ private:
     juce::File studioData(juce::String)const;
     double exportRate=48000,returnPosition=0;
     int exportBits=24;
+    juce::StringArray picked12; // stem12::Item::key of the files to write.
+    juce::StringArray unresolved12(bool selectedOnly=false);
+    bool instrumentMissing12(int track);
     bool exportFlac=false,exportMp3=false;
     std::function<void()> renderCompletion;
     juce::String takeTrack;

@@ -64,6 +64,8 @@ public:
     EqSpectrum& outputScope(){return *analysisTap;}
     std::atomic<bool> offline{false};bool preFader=false;
     std::atomic<bool> cancelRender{false};
+    // The delay of the sound where it leaves a strip. The Master is -1.
+    int latency12(int row)const;
     int latencySamples() const noexcept {return reportedLatency.load(std::memory_order_relaxed);}
     bool latencyExceeded() const noexcept {return excessiveLatency.load(std::memory_order_relaxed);}
     juce::Result exportMix(const juce::File&,double end,int bits=24,bool flac=false,
@@ -79,11 +81,12 @@ public:
     std::array<float,3> readMasterPeaks() noexcept {
         return {masterPeaks[0].exchange(0),masterPeaks[1].exchange(0),masterPeaks[2].exchange(0)};
     }
-    float gainReduction(int i) const noexcept {return juce::isPositiveAndBelow(i,limits21::tracks)?reductions[(size_t)i].load():0.f;}
+    float gainReduction(int i) const noexcept {return juce::isPositiveAndBelow(i,limits21::rows)?reductions[(size_t)i].load():0.f;}
     float busLevel(int i) const noexcept {return juce::isPositiveAndBelow(i,limits21::buses)?busPeaks[(size_t)i].load():0.f;}
     int sidechainChannels(int track,int slot) const;
     bool sidechainSupported(int track,int slot) const;
     // Offline tap before Master. -1 sums all outputs, 0 is direct, 1..16 are groups, 17 is the wet return.
+    // 18..33 tap a single bus after its fader, wherever it goes next.
     void setStemOutput(int index);
 
 
@@ -107,6 +110,11 @@ public:
     juce::String switchSound(const Project& current,const Project& next);
     int ownerIndex25(const juce::AudioProcessor*)const;
     int faultCount22()const;
+    // Why an Insert does not do its work.
+    enum class Slot12 {ok,missing,stopped,late};
+    Slot12 slotState12(int row,int slot)const;
+    // The instrument of the row did not open or stopped, so the row is silent.
+    bool instrumentMissing12(int row)const;
     std::vector<ProcessorRow25> processorRows25()const;
     bool containsEffect23(const juce::AudioPluginInstance*)const;
     std::atomic<bool> pluginFault{false};
@@ -132,7 +140,7 @@ public:
     float readLayerPeak(int row) noexcept {
         return juce::isPositiveAndBelow(row,4)?layerPeaks[(size_t)row].exchange(0.f):0.f;
     }
-    float trackLevel(int i) const {return i>=0&&i<limits21::tracks?trackPeaks[(size_t)i].load():0;}
+    float trackLevel(int i) const {return i>=0&&i<limits21::rows?trackPeaks[(size_t)i].load():0;}
     juce::Result beginRecording(const juce::File&,const RecordingOptions& = {});
     juce::Result enableMonitor(bool on,int source);
     void setMonitorLevel(float db) noexcept;
@@ -153,7 +161,22 @@ public:
     bool isRecording() const { return recordActive.load(); }
     bool recordingOverrun() const { return recordOverrun.load(); }
 
+    // Headphone mixes. A name keeps its jack on this computer, for each device.
+    struct CueView12 {int state=1;juce::String jack;float peak=0;}; // out12::State
+    CueView12 cueView12(int cue)const;
+    juce::String mainJack12()const;
+    juce::StringArray outputNames12()const; // Every real output of the device, also one that is off.
+    std::atomic<int> separate12{0}; // Outputs that are not folded into others. 0 is no limit.
+    // The first channel, and the second or -1. Opens the channels when they are off.
+    juce::Result connectCue12(const juce::String& name,int left,int right);
+    juce::Result connectMain12(int left,int right);
+    void releaseCue12(const juce::String& name);
+    void renameCue12(const juce::String& from,const juce::String& to);
+    void watchOutputs12(); // UI timer
+    juce::File outputFile12;
     void updateMixer(const Project&);
+    // True when the strips of the engine are no longer those of the project.
+    bool needsRows12(const Project&) const;
     void touchAutomation(const juce::String& trackId,int target,float value);
     void releaseAutomation();
     EqSpectrum& eqMonitor(bool master) noexcept { return master ? *masterMonitor : *trackMonitor; }
@@ -203,6 +226,9 @@ private:
     friend bool verifyRouting22();
     friend bool verifyLoopWrap28();
     friend bool verifyKitOutputs11();
+    friend bool verifyBusStrips12();
+    friend bool verifyCues12();
+    friend bool verifyBusTiming12();
     friend bool verifyLoopTake11();
     friend bool verifyTakeKeys11();
     friend bool verifySampleStart28();
@@ -223,9 +249,15 @@ private:
     void refreshLatency(bool stereo=true) noexcept;
     void resolveRoutes();
     int stemOutput=-1;
+    std::unique_ptr<struct Cues12> cues12;
+    float* const* lent12=nullptr; // The jacks of the running device block.
+    int lentCount12=0;
+    void loadCues12(const Project&);
+    juce::Result openOutputs12(int left,int right);
+    void saveOutputs12();
     std::array<juce::AudioBuffer<float>,limits21::buses> busAudio;
     std::array<std::atomic<float>,limits21::buses> busPeaks{};
-    std::array<std::atomic<float>,limits21::tracks> reductions{};
+    std::array<std::atomic<float>,limits21::rows> reductions{};
     juce::AudioBuffer<float> detector,keyPart;
 
     std::vector<RackEntry> makeRack(const std::vector<EffectSlot>&,const std::vector<RackEntry>&,bool,juce::StringArray&);
@@ -259,7 +291,7 @@ private:
     std::map<juce::String,std::shared_ptr<AudioAsset>> assets;
     std::atomic<int> layerMonitor{-1};
     std::array<std::atomic<float>,4> layerPeaks{};
-    std::array<std::atomic<float>,limits21::tracks> trackPeaks{};
+    std::array<std::atomic<float>,limits21::rows> trackPeaks{};
     juce::TimeSliceThread recordThread{"Hwaddoru audio writer"};
     juce::CriticalSection recordGuard;
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> recordWriter;
@@ -344,6 +376,12 @@ bool runSelfTests(const juce::File&);
 bool verifyRouting22();
 bool verifyLatencyCompensation();
 bool verifyKitOutputs11();
+bool verifyBusStrips12();
+bool verifyBusTiming12();
+bool verifyOutputs12();
+bool verifyCues12();
+bool verifyStemList12();
+bool verifyBusEdits12();
 bool verifyLoopTake11();
 bool verifyTakeKeys11();
 bool verifyLoopWrap28();

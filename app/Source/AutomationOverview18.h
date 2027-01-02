@@ -8,7 +8,7 @@ namespace hw {
 // changed data. The source remains immutable during selection and preview.
 class AutomationOverview final : public juce::Component, private juce::Timer {
     Studio& studio;
-    bool master;
+    Place12 place;
     juce::String owner;
     uint64_t version=0;
     int first=0;
@@ -28,7 +28,7 @@ class AutomationOverview final : public juce::Component, private juce::Timer {
     juce::Slider curve,shift;
     juce::TextButton apply{tr("곡선 적용")},invert{tr("상하 반전")},mute{"Mute"},up{"<"},down{">"},
         all{tr("전체 선택")},reset{tr("초기화")};
-    Track* track() const {return master?&studio.project.master:studio.track();}
+    Track* track() const {return studio.placeTrack(place);}
     int rows()const{return juce::jmax(1,(getHeight()-top-footer)/72);}
     int rowHeight()const{return juce::jlimit(54,140,(getHeight()-top-footer)/juce::jmax(1,juce::jmin(rows(),(int)lanes.size())));}
     int width()const{return juce::jmax(1,getWidth()-left-18);}
@@ -186,15 +186,17 @@ class AutomationOverview final : public juce::Component, private juce::Timer {
         if(c.muted&&n>=42)g.drawText("M",b.toNearestInt().reduced(6),Justification::topLeft);
     }
 public:
-    AutomationOverview(Studio& s,bool useMaster):studio(s),master(useMaster){
+    AutomationOverview(Studio& s,Place12 from):studio(s),place(from){
         using namespace juce;
         setWantsKeyboardFocus(true);
         auto add=[this](Component& c,String id){addAndMakeVisible(c);c.setComponentID("lanes"+id);};
         add(source,"Source");add(shape,"Shape");add(curve,"Curve");add(apply,"Apply");
         add(invert,"Invert");add(mute,"Mute");add(up,"Up");add(down,"Down");
         add(shift,"Shift");add(all,"All");add(reset,"Reset");
-        source.addItemList({tr("선택 트랙"),"Master"},1);source.setSelectedId(master?2:1,dontSendNotification);
-        source.onChange=[this]{master=source.getSelectedId()==2;refresh();};
+        source.addItemList({tr("선택 트랙"),"Master"},1);
+        for(int k=0;k<s.project.busCount;++k)source.addItem(busOut::letter(k)+(busOut::named(s.project,k)?"   "+busOut::name(s.project,k):juce::String()),3+k);
+        source.setSelectedId((int)place+3,dontSendNotification);
+        source.onChange=[this]{place=(Place12)(source.getSelectedId()-3);refresh();};
         shape.addItemList({tr("원래 곡선"),"Linear","Step","Curve",tr("S자 곡선"),"Ease In","Ease Out"},1);
         shape.onChange=[this]{
             if(shape.getSelectedId()==5&&curve.getValue()==0.)curve.setValue(.55,dontSendNotification);

@@ -1,6 +1,8 @@
 #include "AudioSettings28.h"
 #include "Isolated22.h"
 #include "Recording.h"
+#include "Cues12.h"
+#include "SharedOutputs12.h"
 #include "Studio.h"
 #include "EditorStyle21.h"
 #include "MicAccess.h"
@@ -432,18 +434,24 @@ void AudioEngine::processDeviceBlock(const float* const* inputs,int inputChannel
             recordOverrun=true;recordComplete=true;run=0;
         }
     }
-    if(!outputs||channels<1||!outputs[0]){
+    float* main[2]{};
+    const int jacks=cues12->main.load(),left=jacks/65536-1,right=jacks%65536-1;
+    if(outputs&&isPositiveAndBelow(left,channels))main[0]=outputs[left];
+    if(main[0]&&isPositiveAndBelow(right,channels))main[1]=outputs[right];
+    if(!main[0]){
         for(int ch=0;outputs&&ch<channels;++ch)if(outputs[ch])FloatVectorOperations::clear(outputs[ch],samples);
         if(rec){recordOverrun=true;recordComplete=true;}
         return;
     }
-    const int outCh=channels>1&&outputs[1]?2:1;
-    for(int ch=outCh;ch<channels;++ch)if(outputs[ch])FloatVectorOperations::clear(outputs[ch],samples);
-    AudioBuffer<float> buffer(outputs,outCh,samples);
+    const int outCh=main[1]?2:1;
+    for(int ch=0;ch<channels;++ch)if(outputs[ch]&&outputs[ch]!=main[0]&&outputs[ch]!=main[1])FloatVectorOperations::clear(outputs[ch],samples);
+    AudioBuffer<float> buffer(main,outCh,samples);
     if(lead>0||run<samples)buffer.clear();
     // Short neutral clicks, delayed like the music. They never enter the recording,
     // master chain, meters, or offline render.
     const auto countIn=[&](int first,int amount,int64 elapsed){
+        const ScopedTryLock lock(guard);
+        if(lock.isLocked())cues12->lend(outputs,channels);
         for(int i=0;i<amount&&elapsed+i<recordPlan.preRoll;++i){
             if(elapsed+i<0)continue;
             const auto phase=std::fmod((double)(elapsed+i),recordPlan.framesPerBeat);
@@ -451,14 +459,19 @@ void AudioEngine::processDeviceBlock(const float* const* inputs,int inputChannel
             if(seconds>.022)continue;
             const auto pulse=(float)(.13*std::sin(seconds*MathConstants<double>::twoPi*1300)*std::exp(-seconds*190.));
             for(int ch=0;ch<outCh;++ch)buffer.addSample(ch,first+i,pulse);
+            if(lock.isLocked()&&cues12->clicks)for(int k=0;k<cues12->count;++k)
+                if(const auto& m=cues12->mix[(size_t)k];m.click)cues12->feed(k,first+i,{pulse*m.clickLevel,pulse*m.clickLevel});
         }
+        if(lock.isLocked())cues12->takeBack();
     };
     if(lead>0){
         countIn(0,lead,recordPlan.preRoll-preRollLeft.load()-recordPlan.pdc);
         preRollLeft-=lead;
     }
     if(run>0){
+        lent12=outputs;lentCount12=channels;
         process(buffer,lead,run);
+        lent12=nullptr;lentCount12=0;
         if(!rec)mixAudition(buffer);
         // The last clicks still sound while the music is on its way through the plug-ins.
         else if(recordPlan.preRoll>0)countIn(lead,run,recordPlan.preRoll-recordPlan.pdc+recordedSamples.load()-run);
@@ -485,6 +498,18 @@ void AudioEngine::processDeviceBlock(const float* const* inputs,int inputChannel
 }
 void AudioEngine::audioDeviceAboutToStart(AudioIODevice* device){
     monitorRamp=0;
+    {
+        auto name=devices.getAudioDeviceSetup().outputDeviceName;
+        if(name.isEmpty())name=device->getName();
+        StringArray shared;std::vector<int> counts;
+        for(const auto& o:sharedOutputs12()){shared.add(String(o.name.c_str()));counts.push_back(o.channels);}
+        separate12=out12::separate(device->getTypeName(),name,shared,counts);
+        const ScopedLock lock(guard);
+        cues12->device=device->getTypeName()+"|"+name;
+        cues12->active=out12::limited(device->getActiveOutputChannels(),separate12);
+        cues12->clear();for(auto& m:cues12->mix)m.ramp=0;
+        cues12->resolve();
+    }
     prepare(device->getCurrentSampleRate(),device->getCurrentBufferSizeSamples());
 }
 void AudioEngine::audioDeviceStopped(){

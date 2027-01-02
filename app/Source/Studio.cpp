@@ -12,6 +12,7 @@
 #include "Patterns.h"
 #include "Browser.h"
 #include "Studio.h"
+#include "BusEdit12.h"
 #include "Editors.h"
 #include "Help.h"
 #include "GuidePractice.h"
@@ -476,6 +477,7 @@ Studio::Studio():arrangement(*this),piano(*this) {
     titleLabel.setText(displayText(project.title),dontSendNotification);
     positionLabel.setText("001.1.1",dontSendNotification);
     showStatus(startup.isEmpty()?String::fromUTF8("준비됨"):startup);
+    audio.outputFile12=studioData("outputs-v1.json");
     const auto err=audio.startDevice(studioData("audio-v1.xml")); if(err.isNotEmpty())showError(err);
     else if(audio.deviceMemory.usesSubstitute())showStatus(String::fromUTF8("저장한 오디오 장치를 열지 못해 다른 장치로 재생합니다. 창 → 오디오 설정"));
     startTimerHz(20);
@@ -598,14 +600,45 @@ void Studio::resized() {
 Track* Studio::track(){return selectedTrack>=0&&selectedTrack<(int)project.tracks.size()?&project.tracks[(size_t)selectedTrack]:nullptr;}
 Clip* Studio::clip(){auto* t=track();return t&&selectedClip>=0&&selectedClip<(int)t->clips.size()?&t->clips[(size_t)selectedClip]:nullptr;}
 const Clip* Studio::clip()const{return const_cast<Studio*>(this)->clip();}
+int Studio::mixerBus()const{
+    const int k=busOut::index(mixerChannel);
+    return k<project.busCount?k:-1;
+}
 Track* Studio::mixerTrack(){
+    if(const int k=mixerBus();k>=0)return &busOut::strip(project,k);
     auto* t=track();
     if(t)if(const int c=drumOut::find(*t,mixerChannel);c>=0)return &t->channels[(size_t)c];
     return t;
 }
 int Studio::mixerRow()const{
+    if(const int k=mixerBus();k>=0)return busOut::engineRow(project,k);
     if(!isPositiveAndBelow(selectedTrack,(int)project.tracks.size()))return -1;
     return drumOut::engineIndex(project,selectedTrack,drumOut::find(project.tracks[(size_t)selectedTrack],mixerChannel));
+}
+float Studio::mixerLevel()const{
+    const int k=mixerBus();
+    return k>=0?audio.busLevel(k):audio.trackLevel(mixerRow());
+}
+Track* Studio::placeTrack(Place12 place){
+    if(place==Place12::track)return track();
+    if(place==Place12::master)return &project.master;
+    return (int)place<project.busCount?&busOut::strip(project,(int)place):nullptr;
+}
+int Studio::placeRow(Place12 place)const{
+    return place==Place12::track?selectedTrack:place==Place12::master?-1:busOut::engineRow(project,(int)place);
+}
+void Studio::mixerChanged(){
+    ++editGeneration;dirty=true;
+    busOut::mirror(project);
+    // The first use of a bus strip, or the end of it, changes the rows of the engine.
+    if(audio.needsRows12(project)){
+        if(const auto error=audio.setProject(project);error.isNotEmpty())showStatus(error);
+    }else audio.updateMixer(project);
+    refreshInspector();
+}
+void Studio::showInMixer(const String& id){
+    openMixer();
+    if(mixerReveal)mixerReveal(id);
 }
 void Studio::select(int ti,int ci,bool keepAudioEditor){
     if(selectedTrack!=ti){finishAutomation();mixerChannel.clear();}
@@ -831,7 +864,10 @@ void Studio::refreshInspector(){
     }
     else {trackName.getProperties().remove("trackID");trackName.setText("",false);instrument.setSelectedId(0,dontSendNotification);instrument.setTooltip({});editSound.setButtonText(tr("Edit instrument"));editSound.setTooltip({});editSound.setEnabled(false);mute.setToggleState(false,dontSendNotification);solo.setToggleState(false,dontSendNotification);}
     const int voices=audio.voiceDemand(selectedTrack);
-    instrumentLabel.setText(voices>6&&track()&&track()->instrument=="fami"?String::fromUTF8("악기 · 동시음 ")+String(voices)+String::fromUTF8(" / 최대 6"):tr("INSTRUMENT"),dontSendNotification);
+    const bool silent=instrumentMissing12(selectedTrack);
+    instrumentLabel.setColour(Label::textColourId,silent?studio_ui::warning:muted);
+    if(silent)instrumentLabel.setText(String::fromUTF8("악기 없음 · 무음"),dontSendNotification);
+    else instrumentLabel.setText(voices>6&&track()&&track()->instrument=="fami"?String::fromUTF8("악기 · 동시음 ")+String(voices)+String::fromUTF8(" / 최대 6"):tr("INSTRUMENT"),dontSendNotification);
     if(auto* c=clip()){if(!partLength.hasKeyboardFocus(false)||partLength.getProperties()["partID"].toString()!=track()->id+"_"+String(selectedClip))partLength.setText(String(project.barPosition(c->start+c->length)-project.barPosition(c->start),6).trimCharactersAtEnd("0").trimCharactersAtEnd("."),false);partLength.getProperties().set("partID",track()->id+"_"+String(selectedClip));editorLabel.setText(tr("KEY EDITOR  /  ")+displayText(c->name),dontSendNotification);}
     else {partLength.clear();partLength.getProperties().remove("partID");editorLabel.setText(tr("KEY EDITOR  /  No part selected"),dontSendNotification);}
     partLength.setEnabled(clip()!=nullptr);duplicatePart.setEnabled(clip()!=nullptr||audioClip()!=nullptr);editPartButton.setEnabled(clip()!=nullptr||audioClip()!=nullptr);updating=false;
@@ -1324,6 +1360,7 @@ void Studio::updatePlayhead(double beat){
 }
 void Studio::timerCallback(){
     pollMidiLearn23();
+    audio.watchOutputs12();
     if(setupDue28&&!busy())applySetup28(false);
     if(!exporting){
         if(tempoDue28&&(int32)(Time::getMillisecondCounter()-tempoDue28)>=0)settleTempo28();

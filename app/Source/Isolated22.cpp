@@ -520,6 +520,9 @@ class Remote final:public AudioPluginInstance,private Timer {
     std::array<float,channels> lastSample{};
     unsigned lastGap=0;
     std::atomic<double> missedAt{0};
+public:
+    std::atomic<double> lateAt12{0};
+private:
     static bool overdue(double since){return since>0&&Time::getMillisecondCounterHiRes()-since>1000.;}
     static bool starts(const Event* list,int count){
         return std::any_of(list,list+count,[](const Event& e){return e.len==3&&(e.bytes[0]&0xf0)==0x90&&e.bytes[2]>0;});
@@ -675,7 +678,7 @@ public:
             store(carried.data(),waiting,true);
             clearing=clearing&&!starts(carried.data(),waiting);
             buffer.clear();lastSample.fill(0);
-            if(!clearing)missedBlocks.fetch_add(1,std::memory_order_relaxed);
+            if(!clearing){missedBlocks.fetch_add(1,std::memory_order_relaxed);lateAt12=Time::getMillisecondCounterHiRes();}
             return;
         }
         if(h.processor==2){h.processor=0;missedAt=0;clearing=false;}
@@ -719,7 +722,7 @@ public:
             const auto now=Time::getMillisecondCounterHiRes();
             if(h.failed||(!live&&now>deadline)){h.failed=1;note();throw 1;}
             if(now>deadline){
-                note();behind=true;missedAt=now;
+                note();behind=true;missedAt=now;lateAt12=now;
                 buffer.clear();lastSample.fill(0);missedBlocks.fetch_add(1,std::memory_order_relaxed);return;
             }
             Thread::yield();
@@ -804,6 +807,11 @@ uint64 editSerial25(const AudioProcessor* p) noexcept{
     return 0;
 }
 bool remote23(const AudioProcessor* p) noexcept{return dynamic_cast<const Remote*>(p)!=nullptr;}
+bool late12(const AudioProcessor* p) noexcept{
+    const auto* r=dynamic_cast<const Remote*>(p);
+    const double at=r?r->lateAt12.load(std::memory_order_relaxed):0;
+    return at>0&&Time::getMillisecondCounterHiRes()-at<5000;
+}
 bool failed(const AudioProcessor* p) noexcept{
     if(auto* x=dynamic_cast<const Remote*>(p))return x->broken();
     return false;

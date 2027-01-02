@@ -151,7 +151,7 @@ class AudioSettings28 final:public juce::Component,private juce::ChangeListener,
     void childBoundsChanged(juce::Component*)override{if(!placing)triggerAsyncUpdate();}
 public:
     AudioSettings28(juce::AudioDeviceManager& manager,std::function<void()> save)
-        :devices(manager),store(std::move(save)),selector(manager,0,16,0,2,true,false,false,false),before(state()){
+        :devices(manager),store(std::move(save)),selector(manager,0,16,0,64,true,false,false,false),before(state()){
         addAndMakeVisible(selector);devices.addChangeListener(this);setSize(570,450);
     }
     ~AudioSettings28()override{devices.removeChangeListener(this);keep();}

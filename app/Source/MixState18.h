@@ -41,15 +41,16 @@ struct Channel {
     float gain,pan,send;
     std::array<float,limits21::buses> sends;
     std::array<bool,limits21::buses> pre;
-    bool reverbPre,mute,solo,bypass;
+    std::array<bool,limits21::buses> off;
+    bool reverbPre,reverbOff,mute,solo,bypass;
     bool operator==(const Channel&) const=default;
     static Channel read(const Track& t){
-        return {StripFx::read(t),t.gain,t.pan,t.send,t.busSends,t.sendPre,t.reverbPre,t.mute,t.solo,t.fxBypass};
+        return {StripFx::read(t),t.gain,t.pan,t.send,t.busSends,t.sendPre,t.sendMute,t.reverbPre,t.reverbMute,t.mute,t.solo,t.fxBypass};
     }
     void put(Track& t) const {
         fx.put(t);
-        t.gain=gain;t.pan=pan;t.send=send;t.busSends=sends;t.sendPre=pre;
-        t.reverbPre=reverbPre;t.mute=mute;t.solo=solo;t.fxBypass=bypass;
+        t.gain=gain;t.pan=pan;t.send=send;t.busSends=sends;t.sendPre=pre;t.sendMute=off;
+        t.reverbPre=reverbPre;t.reverbMute=reverbOff;t.mute=mute;t.solo=solo;t.fxBypass=bypass;
     }
 };
 struct Master {
@@ -70,9 +71,11 @@ struct Master {
 struct Snapshot {
     Master master;
     std::map<String,Channel> channels;
+    std::vector<Channel> buses; // The strips, by position. Level and Pan are in Master.
     static Snapshot read(const Project& p) {
         Snapshot out{Master::read(p),{}};
         drumOut::each(p.tracks,[&](const Track& t){if(!t.reference)out.channels.emplace(t.id,Channel::read(t));});
+        for(const auto& t:p.master.channels)out.buses.push_back(Channel::read(t));
         return out;
     }
     struct Diff {int found=0,edits=0;};
@@ -86,13 +89,31 @@ struct Snapshot {
             }
         });
         d.edits+=Master::read(p)!=master;
+        for(size_t k=0;k<limits21::buses;++k)d.edits+=bus(p,k)!=(k<buses.size()?buses[k]:Channel::read(busOut::make((int)k)));
         return d;
     }
+    // Level, Pan, Mute and Solo are compared with the Master.
+    Channel bus(const Project& p,size_t k)const{
+        auto out=Channel::read(k<p.master.channels.size()?p.master.channels[k]:busOut::make((int)k));
+        if(k<buses.size()){out.gain=buses[k].gain;out.pan=buses[k].pan;out.mute=buses[k].mute;out.solo=buses[k].solo;}
+        else{out.gain=1;out.pan=0;out.mute=out.solo=false;}
+        return out;
+    }
+    // Sends that would now close a loop, because an output was changed meanwhile, stay as they are.
     void put(Project& p)const {
         drumOut::each(p.tracks,[&](Track& t){
             if(auto it=channels.find(t.id);!t.reference&&it!=channels.end())it->second.put(t);
         });
-        master.put(p);p.busCount=juce::jmax(p.busCount,minimumBusCount22(p));
+        master.put(p);
+        if(!buses.empty())busOut::strip(p,(int)buses.size()-1);
+        for(size_t k=0;k<p.master.channels.size();++k){
+            auto& t=p.master.channels[k];
+            const auto before=t;
+            (k<buses.size()?buses[k]:Channel::read(busOut::make((int)k))).put(t);
+            if(!BusRouting(p).valid){t.busSends=before.busSends;t.sendPre=before.sendPre;t.sendMute=before.sendMute;}
+        }
+        busOut::mirror(p);
+        p.busCount=juce::jmax(p.busCount,minimumBusCount22(p));
     }
 };
 

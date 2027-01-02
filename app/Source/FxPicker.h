@@ -46,13 +46,13 @@ class FxPicker final : public juce::Component, private juce::ListBoxModel {
     void listBoxItemDoubleClicked(int i,const juce::MouseEvent&)override{choose(i);}
     void returnKeyPressed(int i)override{choose(i);}
 public:
-    FxPicker(Studio& owner,int slotFilter,std::function<void(FxBinding)> callback,bool master=false)
+    FxPicker(Studio& owner,int slotFilter,std::function<void(FxBinding)> callback,Place12 place=Place12::track)
         : complete(std::move(callback)){
         using namespace juce;
-        const auto& t=master?owner.project.master:*owner.track();
+        const auto& t=*owner.placeTrack(place);
         for(int k=0;k<(int)t.inserts.size();++k){
             if(slotFilter>=0&&k!=slotFilter)continue;
-            auto* proc=owner.audio.effect(master?-1:owner.selectedTrack,k);
+            auto* proc=owner.audio.effect(owner.placeRow(place),k);
             if(!proc)continue;
             const auto caption=String(k+1)+"   "+proc->getName();
             auto& parameters=proc->getParameters();

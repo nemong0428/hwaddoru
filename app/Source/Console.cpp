@@ -12,6 +12,8 @@
 #include "MixState18.h"
 #include "InsertEdit23.h"
 #include "AutomationMonitor22.h"
+#include "SignalPath12.h"
+#include "Notice12.h"
 #include <map>
 
 namespace hw {
@@ -101,6 +103,7 @@ class MixerTrackSearch final : public Component, private ListBoxModel {
     ListBox list{ko("트랙 찾기")};
     TextButton go{ko("이동")},cancel{ko("취소")};
     uint64_t revision=0;
+    size_t listed=0; // Tracks. The buses follow them.
     String filtered;
     bool ready=false;
     Rectangle<int> panelBounds;
@@ -138,7 +141,7 @@ class MixerTrackSearch final : public Component, private ListBoxModel {
     }
     void refresh(const String& prefer={}) {
         // Cache instrument labels and XML lookups while typing.
-        const bool changed=revision!=studio.revision() || tracks.size()!=studio.project.tracks.size();
+        const bool changed=revision!=studio.revision() || listed!=studio.project.tracks.size();
         if(changed){
             revision=studio.revision();
             tracks.clear();
@@ -154,10 +157,18 @@ class MixerTrackSearch final : public Component, private ListBoxModel {
                 if(t.mute)detail << "   M";
                 if(t.solo)detail << "   S";
                 if(t.frozenFile.isNotEmpty())detail << "   Freeze";
-                const auto route=t.reference ? "A/B" : t.sendsOnly ? "Sends" : busName(t.bus);
+                const auto route=t.reference ? "A/B" : t.sendsOnly ? "Sends" : busOut::destination(studio.project,t.bus);
                 tracks.push_back({t.id,t.name,String(index+1).paddedLeft('0',2),detail,route,
                                   projectsearch::trackText(t,index)+" "+route,displayTrackColour(t.colour)});
             }
+            for(int k=0;k<studio.project.busCount;++k){
+                const auto* t=busOut::at(studio.project,k);
+                const auto route=busOut::destination(studio.project,studio.project.busOutput[(size_t)k]);
+                const auto title=busOut::name(studio.project,k);
+                tracks.push_back({busOut::id(k),title,String::charToString((juce_wchar)('A'+k)),busOut::letter(k),route,
+                                  title+" "+busOut::letter(k)+ko(" 버스 리턴 Return"),displayTrackColour(t?t->colour:busOut::colour(k))});
+            }
+            listed=studio.project.tracks.size();
         }
         filtered=query.getText().trim();
         auto terms=projectsearch::terms(filtered);
@@ -175,7 +186,7 @@ class MixerTrackSearch final : public Component, private ListBoxModel {
         rows.clear();
         for(int i=0;i<(int)tracks.size();++i){
             const auto& t=tracks[(size_t)i];
-            if(required>=0 && required!=i+1)continue;
+            if(required>=0 && (required!=i+1||i>=(int)listed))continue;
             if(!projectsearch::matches(t.searchText,words))continue;
             if((prefer.isNotEmpty() && t.id==prefer) ||
                (prefer.isEmpty() && numeric && filtered.getIntValue()==i+1))
@@ -200,7 +211,7 @@ class MixerTrackSearch final : public Component, private ListBoxModel {
         if(!result)return;
         // A track may have been removed or reordered in another window.
         const auto id=result->id;
-        if(revision!=studio.revision() || tracks.size()!=studio.project.tracks.size()){
+        if(revision!=studio.revision() || listed!=studio.project.tracks.size()){
             refresh(id);
             if(auto* revised=item(list.getSelectedRow());!revised || revised->id!=id)return;
         }
@@ -242,15 +253,15 @@ public:
         if(!isVisible()){
             setVisible(true);
             toFront(false);
-            tracks.clear();
+            tracks.clear();listed=~size_t(0);
             query.setText({},false);
-            refresh(studio.track()?studio.track()->id:String{});
+            refresh(studio.mixerTrack()?studio.mixerTrack()->id:String{});
         }
         focusQuery();
     }
     void update() {
         if(!isVisible())return;
-        if(revision!=studio.revision() || tracks.size()!=studio.project.tracks.size()){
+        if(revision!=studio.revision() || listed!=studio.project.tracks.size()){
             auto* old=item(list.getSelectedRow());
             refresh(old?String(old->id):String{});
         }
@@ -314,15 +325,17 @@ public:
     }
 
     std::function<void()> startGroup;
+    // Asked before the undo step and before a write to a lane. A refused control goes back.
+    std::function<bool(double)> allow;
     bool isDragging()const { return dragging; }
     int automationId=-1;
     void automate(Studio& studio,int parameter,String track={},bool db=false) {
         automationId=parameter;
         if(parameter<0)return;
         write=[this,&studio,parameter,track,db] {
-            auto* selected=studio.track();
+            auto* selected=studio.mixerTrack();
             // Kit channels have no automation lanes. Their controls are always manual.
-            if(track.isEmpty()&&selected!=studio.mixerTrack())return false;
+            if(track.isEmpty()&&studio.mixerBus()<0&&selected!=studio.track())return false;
             const float value=(float)(db?Decibels::decibelsToGain(getValue(),-72.):getValue());
             return (selected||!track.isEmpty())&&studio.writeMixerValue(track.isEmpty()?selected->id:track,parameter,value);
         };
@@ -334,6 +347,7 @@ public:
     void bind(Studio& studio, std::function<void(double)> apply) {
         onValueChange = [this, &studio, apply = std::move(apply)] {
             if (studio.busy()) return;
+            if(allow&&!allow(getValue())){setValue(getMinimum(),dontSendNotification);return;}
             if(dragging && write && !checkpointed){
                 if(!finished && write()){recording=true;return;}
                 if(recording){finished=true;return;}
@@ -603,7 +617,7 @@ public:
 };
 
 class MixingConsole final : public Component, private Timer {
-    enum class Page { tone, compression, inserts, routing };
+    enum class Page { tone, compression, inserts, routing, path };
     Studio& studio;
     float atHead(const Track& t,int param)const{
         return studio.audio.isPlaying()?automation::monitor22(studio.automationLane.get(),t,param,studio.audio.position())
@@ -632,6 +646,7 @@ class MixingConsole final : public Component, private Timer {
         MixingConsole& owner;
         const String id;
         const bool master, channel;
+        const int bus; // From 0, or -1.
         int indexHint=-1;
         int children=0;
         ChannelFader gain;
@@ -640,12 +655,13 @@ class MixingConsole final : public Component, private Timer {
         mix18::GroupGesture gainGroup,panGroup;
         ConsoleButton mute{"M"}, solo{"S"}, protect{ko("출력 보호")}, masterFx{"Master FX"}, fold;
         PeakMeter meter{gain};
-        String route, panLabel, number, keyLabel;
+        String route, panLabel, number, keyLabel, tag;
+        bool silent12=false;
         Colour colour = accent;
         bool active = false;
 
         Strip(MixingConsole& console, const String& trackId, bool isMaster = false, bool isChannel = false)
-            : owner(console), id(trackId), master(isMaster), channel(isChannel) {
+            : owner(console), id(trackId), master(isMaster), channel(isChannel), bus(busOut::index(trackId)) {
             setOpaque(true);
             addAndMakeVisible(name);
             name.kind=ConsoleButton::title;
@@ -666,7 +682,7 @@ class MixingConsole final : public Component, private Timer {
                 if(expand && !mods.isAnyModifierKeyDown())owner.showInspector(true);
             };
             if(!master){
-                name.setComponentID(channel?"mixDrumChannel":"mixTrack");
+                name.setComponentID(bus>=0?"mixBus"+String(bus+1):channel?"mixDrumChannel":"mixTrack");
                 addChildComponent(fold);
                 fold.setComponentID("mixFold");fold.kind=ConsoleButton::secondary;
                 fold.setWantsKeyboardFocus(false);
@@ -678,11 +694,16 @@ class MixingConsole final : public Component, private Timer {
                 pan.startGroup=[this]{owner.beginGroup(panGroup,id,true);};
             }
             if(!channel)gain.automate(owner.studio,automation::level,master?owner.studio.project.master.id:id,true);
+            if(bus>=0){
+                // A bus could always go up to 200%.
+                gain.setRange(-72.,Decibels::gainToDecibels(2.),0);gain.setSkewFactorFromMidPoint(-15.);
+            }
             gain.bind(owner.studio, [this](double value) {
                 const float level = (float)Decibels::decibelsToGain(value, -72.);
                 if (master) owner.studio.project.master.gain = level;
                 else if (auto* t = track()) {
                     if (!owner.groupValue(gainGroup,id,false,level,gain.isDragging()))t->gain=level;
+                    if (bus>=0) busEdit::store(owner.studio.project,bus);
                 }
                 else return;
                 owner.studio.mixerChanged();
@@ -713,8 +734,8 @@ class MixingConsole final : public Component, private Timer {
                 addAndMakeVisible(pan);
                 addAndMakeVisible(mute);
                 addAndMakeVisible(solo);
-                mute.setTooltip(ko("Mute · 이 트랙 음소거"));
-                solo.setTooltip(ko("Solo · 이 트랙만 듣기"));
+                mute.setTooltip(bus>=0?ko("Mute · 이 Bus 음소거"):ko("Mute · 이 트랙 음소거"));
+                solo.setTooltip(bus>=0?ko("Solo · 이 Bus를 지나는 소리만 듣기"):ko("Solo · 이 트랙만 듣기"));
                 mute.onClick = [this] { toggle(false); };
                 solo.onClick = [this] { toggle(true); };
                 pan.setRange(-1, 1, .01);
@@ -726,6 +747,7 @@ class MixingConsole final : public Component, private Timer {
                 pan.bind(owner.studio, [this](double v) {
                     if (auto* t = track()) {
                         if(!owner.groupValue(panGroup,id,true,(float)v,pan.isDragging()))t->pan=(float)v;
+                        if(bus>=0)busEdit::store(owner.studio.project,bus);
                         owner.studio.mixerChanged();
                     }
                 });
@@ -741,6 +763,7 @@ class MixingConsole final : public Component, private Timer {
         }
 
         Track* track() const {
+            if(bus>=0)return bus<owner.studio.project.busCount?&busOut::strip(owner.studio.project,bus):nullptr;
             const int i = index();
             if(i<0)return nullptr;
             auto& t=owner.studio.project.tracks[(size_t)i];
@@ -752,6 +775,12 @@ class MixingConsole final : public Component, private Timer {
                 owner.linked.clear();owner.anchor.clear();
                 if (!owner.masterSelected) owner.trackPage = owner.page;
                 owner.masterSelected = true;
+            } else if (bus>=0) {
+                if(!track())return;
+                owner.linked.clear();owner.anchor.clear();
+                if (owner.masterSelected) owner.page = owner.trackPage;
+                owner.masterSelected = false;
+                owner.studio.mixerChannel=id;
             } else if (int i = index(); i >= 0) {
                 if(channel){owner.linked.clear();owner.anchor.clear();}
                 else i=owner.chooseTrack(i,mods);
@@ -790,6 +819,7 @@ class MixingConsole final : public Component, private Timer {
                 owner.studio.checkpoint();
                 auto& flag = isSolo ? t->solo : t->mute;
                 flag = !flag;
+                if(bus>=0)busEdit::store(owner.studio.project,bus);
                 owner.studio.mixerChanged();
                 owner.studio.arrangement.repaint();
                 sync();
@@ -798,9 +828,11 @@ class MixingConsole final : public Component, private Timer {
 
         void sync() {
             auto& s = owner.studio;
-            const int i = master ? -1 : index();
-            if (!master && i < 0) return;
+            const int i = master||bus>=0 ? -1 : index();
             const auto* t = master ? nullptr : track();
+            if (!master && !t) return;
+            if (const auto next=owner.pathTag(id); next!=tag) {tag=next;repaint();}
+            if(const bool none=i>=0&&!channel&&s.instrumentMissing12(i);none!=silent12){silent12=none;repaint();}
             const auto* kit = channel ? &s.project.tracks[(size_t)i] : nullptr;
             const int inside = kit ? drumOut::find(*kit,id) : -1;
             const float level=owner.atHead(t?*t:s.project.master,automation::level);
@@ -811,13 +843,13 @@ class MixingConsole final : public Component, private Timer {
                 name.setToggleState(active, dontSendNotification);
                 repaint();
             }
-            meter.update(master ? s.audio.level() : s.audio.trackLevel(drumOut::engineIndex(s.project,i,inside)));
+            meter.update(master ? s.audio.level() : bus>=0 ? s.audio.busLevel(bus) : s.audio.trackLevel(drumOut::engineIndex(s.project,i,inside)));
             if (master) {
                 protect.setToggleState(s.project.protectOutput, dontSendNotification);
                 return;
             }
             const auto text=displayText(t->name);
-            const auto where=kit?displayText(kit->name)+" / "+text:text;
+            const auto where=bus>=0&&busOut::named(s.project,bus)?text+"  ("+busOut::letter(bus)+")":kit?displayText(kit->name)+" / "+text:text;
             if (name.getButtonText() != text || name.getTooltip().upToFirstOccurrenceOf("\n",false,false)!=where) {
                 name.setButtonText(text);
                 name.setTooltip(where+ko("\n더블클릭   채널 설정\n우클릭   EQ · Insert · Send · Routing\nCmd/Ctrl+클릭   추가 · 제외\nShift+클릭   연속 선택\nEsc   묶기 해제"));
@@ -835,11 +867,11 @@ class MixingConsole final : public Component, private Timer {
                 fold.setButtonText((closed?ko("▸ "):ko("◂ "))+String(children));
                 repaint(0,0,getWidth(),90);
             }
-            const auto nextRoute = kit ? ko("키트") : t->reference ? String("A/B") : t->sendsOnly ? String("Sends") : busName(t->bus);
+            const auto nextRoute = bus>=0 ? busOut::destination(s.project,s.project.busOutput[(size_t)bus]) : kit ? ko("키트") : t->reference ? String("A/B") : t->sendsOnly ? String("Sends") : busOut::destination(s.project,t->bus);
             const auto nextKey = t->sidechainId.isEmpty() ? String{} : String("SC");
             const int balance = roundToInt(balanceAtHead * 100);
             const String nextPan = balance ? String(balance < 0 ? "L " : "R ") + String(std::abs(balance)) : "C";
-            const auto nextNumber = String(i + 1).paddedLeft('0', 2)+(kit?"-"+String(inside+1):String());
+            const auto nextNumber = bus>=0 ? String::charToString((juce_wchar)('A'+bus)) : String(i + 1).paddedLeft('0', 2)+(kit?"-"+String(inside+1):String());
             if (colour != nextColour || route != nextRoute || panLabel != nextPan ||
                 number != nextNumber || keyLabel != nextKey) {
                 const bool changedTint=colour!=nextColour || number.isEmpty();
@@ -884,11 +916,13 @@ class MixingConsole final : public Component, private Timer {
             if(active){
                 g.setColour(colour.withAlpha(.75f));
                 g.drawRect(getLocalBounds());
+            }else if(tag.isNotEmpty()){
+                g.setColour(accent);g.drawRect(getLocalBounds(),2);
             }
             auto row = getLocalBounds().reduced(9, 0).withY(6).withHeight(19);
             caption(g, row, master ? "OUT" : number, colour.interpolatedWith(ink,.25f), Justification::centredLeft, 13, true);
             const bool compactLabel=!master&&keyLabel.isNotEmpty()&&number.length()>2&&row.getWidth()<99;
-            caption(g, row, master ? "Stereo" : route, consoleQuiet, Justification::centredRight, compactLabel?12:13);
+            caption(g, row, tag.isNotEmpty() ? tag : silent12 ? ko("악기 없음") : master ? "Stereo" : route, tag.isNotEmpty() ? accent : silent12 ? warning : consoleQuiet, Justification::centredRight, compactLabel?12:13);
             if (!master) {
                 caption(g, row.withTrimmedLeft(number.length()>2?27:21), keyLabel, warning, Justification::centredLeft, 12, true);
                 auto r=pan.getBounds().withY(55).withHeight(19).reduced(4,0);
@@ -918,7 +952,7 @@ class MixingConsole final : public Component, private Timer {
     TextButton masterLane{"Automation"};
     ConsoleButton matrix{ko("그룹 · Send")},analysis{ko("분석")};
     ConsoleButton play, clearMute{ko("Mute 해제")}, clearSolo{ko("Solo 해제")}, reset{ko("미터 초기화")};
-    ConsoleButton toneTab{ko("EQ · FX")}, compressionTab{"Comp"}, insertsTab{"Insert"}, routingTab{"Routing"};
+    ConsoleButton toneTab{ko("EQ · FX")}, compressionTab{"Comp"}, insertsTab{"Insert"}, routingTab{"Routing"}, pathTab{ko("경로")};
     TextButton bypass{"FX Bypass"}, addFx{ko("+ FX 추가")}, scan{ko("플러그인 관리")};
     ComboBox output, panLaw, sidechain, busEffect, delayMode, delaySync;
     ComboBox extraKeys, multiOut;
@@ -932,7 +966,7 @@ class MixingConsole final : public Component, private Timer {
     TextButton openBuses{ko("Bus 설정")}, parametric{"Parametric EQ"}, presets{ko("프리셋")};
     MixerSlider send, busLevel, busBalance, delay, keyTrim;
     DelayDisplay18 delayPreview;
-    TextButton clearKey{ko("해제")}, keyTap, reverbTap;
+    TextButton clearKey{ko("해제")}, keyTap, reverbTap, reverbMute{"M"}, makeReturn{ko("리턴 만들기…")}, busLane{"Automation"};
     ToggleButton compLink{ko("Comp 연결")};
     Label keyStatus, sendStatus;
     InlineMeter reduction;
@@ -941,18 +975,67 @@ class MixingConsole final : public Component, private Timer {
     uint64_t keyRevision = 0;
     struct BusControls {
         MixerSlider level, balance, send;
-        TextButton mute{"M"}, solo{"S"}, tap;
+        TextButton mute{"M"}, solo{"S"}, tap, sendMute{"M"};
         ComboBox fx,route;
         InlineMeter meter;
     };
     std::array<MixerSlider, std::size(tone)> toneSliders;
     std::array<MixerSlider, std::size(compressor)> compSliders;
     std::array<BusControls, limits21::buses> buses;
+    // Dragged up or down, the name of a slot moves the slot.
+    struct SlotName final : TextButton {
+        std::function<void(int)> drag;
+        std::function<void(int,bool)> drop;
+        bool moving=false;
+        void mouseDown(const MouseEvent& e) override {moving=false;TextButton::mouseDown(e);}
+        void mouseDrag(const MouseEvent& e) override {
+            if(!moving&&isEnabled()&&std::abs(e.getDistanceFromDragStartY())>7){moving=true;setState(buttonNormal);}
+            if(!moving){TextButton::mouseDrag(e);return;}
+            if(drag)drag(getY()+e.y);
+        }
+        void mouseUp(const MouseEvent& e) override {
+            if(!std::exchange(moving,false)){TextButton::mouseUp(e);return;}
+            setState(buttonNormal);
+            if(drop)drop(getY()+e.y,contains(e.getPosition().withX(jlimit(0,getWidth()-1,e.x))));
+        }
+    };
     struct Slot {
-        TextButton editor, enable, options{"..."};
+        SlotName editor;
+        TextButton enable, options{"..."};
         String xml, name;
     };
-    std::array<Slot, 8> slots;
+    std::array<Slot, limits21::inserts> slots;
+    int shownSlots=1, slotTop=0;
+    struct DropMark final : Component {
+        void paint(Graphics& g) override {g.fillAll(accent);}
+    } dropMark;
+    // One connection on the path page. A click goes there.
+    struct PathRow final : TextButton {
+        path12::Link link;
+        float level=0;
+        String info;
+        void paintButton(Graphics& g,bool over,bool) override {
+            g.setColour(over&&isEnabled()?consoleField.brighter(.12f):consoleField);
+            g.fillRoundedRectangle(getLocalBounds().toFloat(),3.f);
+            const int w=getWidth();
+            caption(g,{8,0,w-150,getHeight()-5},displayText(link.name),link.muted?consoleQuiet:ink);
+            caption(g,{w-142,0,134,getHeight()-5},link.muted?ko("음소거"):info,link.muted?warning:consoleQuiet,Justification::centredRight,13);
+            g.setColour(consoleTrack);g.fillRect(8,getHeight()-6,w-16,3);
+            const float db=Decibels::gainToDecibels(level,-60.f);
+            g.setColour(db>0?warning:accent);g.fillRect(8,getHeight()-6,roundToInt((w-16)*jlimit(0.f,1.f,(db+60.f)/60.f)),3);
+        }
+    };
+    std::vector<std::unique_ptr<PathRow>> pathRows;
+    std::vector<path12::Link> path;
+    std::map<String,String> pathTags;
+    uint64_t pathRevision=~uint64_t(0);
+    String pathOwner{"-"};
+    int shownKind=-1, shownBus=-1;
+    String shownBuses;
+    bool allBuses=false; // Strips of buses that nothing uses.
+    BusRouting::Mask busMask=0;
+    uint64_t busRevision=~uint64_t(0);
+    int busTotal=-1;
     Label loudness, header, channelName;
     std::vector<std::unique_ptr<Label>> labels;
     int labelIndex = 0;
@@ -962,7 +1045,7 @@ public:
         setWantsKeyboardFocus(true);
         setOpaque(true);
         for (auto* child : std::initializer_list<Component*>{&stripView, &detailView, &master, &play, &clearMute,
-             &clearSolo, &reset, &matrix,&analysis,&masterLane,&soundFx,&masterTools,&loudness, &header, &channelName, &toneTab, &compressionTab, &insertsTab, &routingTab, &bypass, &parametric, &presets})
+             &clearSolo, &reset, &matrix,&analysis,&masterLane,&soundFx,&masterTools,&loudness, &header, &channelName, &toneTab, &compressionTab, &insertsTab, &routingTab, &pathTab, &busLane, &bypass, &parametric, &presets})
             addAndMakeVisible(child);
         stripView.setViewedComponent(&bank, false);
         stripView.setComponentID("mixView");
@@ -974,11 +1057,11 @@ public:
         inspect.onClick=[this]{showInspector(!inspectorOpen);};
         addAndMakeVisible(inspect);
         play.kind=ConsoleButton::transport;
-        for(auto* tab:{&toneTab,&compressionTab,&insertsTab,&routingTab})tab->kind=ConsoleButton::tab;
+        for(auto* tab:{&toneTab,&compressionTab,&insertsTab,&routingTab,&pathTab})tab->kind=ConsoleButton::tab;
         toneTab.setComponentID("mixTone");
         compressionTab.setComponentID("mixComp");
         insertsTab.setComponentID("mixInserts");
-        routingTab.setComponentID("mixRouting");
+        routingTab.setComponentID("mixRouting");pathTab.setComponentID("mixPath");
         addAndMakeVisible(findTrack);
         findTrack.setComponentID("mixFind");
         findTrack.setWantsKeyboardFocus(false);
@@ -988,17 +1071,10 @@ public:
         addChildComponent(search);
         search.finish=[this](String id){
             search.setVisible(false);
-            if(id.isNotEmpty()){
-                // Never use a cached strip index after an insert or a reorder.
-                syncStrips();
-                int i=ids.indexOf(id);
-                if(isPositiveAndBelow(i,(int)strips.size())){
-                    strips[(size_t)i]->select();
-                    revealStrip(i);
-                    for(auto& strip:strips)
-                        if(stripView.getViewArea().intersects(strip->getBounds()))strip->sync();
-                    master.sync();
-                }
+            if(id.isNotEmpty()&&reveal(id)){
+                for(auto& strip:strips)
+                    if(stripView.getViewArea().intersects(strip->getBounds()))strip->sync();
+                master.sync();
             }
             if(isShowing())grabKeyboardFocus();
         };
@@ -1009,7 +1085,7 @@ public:
         detailView.setScrollBarsShown(true, false);
         detailView.setScrollBarThickness(10);
         for (auto* button : std::initializer_list<TextButton*>{&play, &clearMute, &clearSolo, &reset, &toneTab, &compressionTab, &insertsTab,
-                             &routingTab, &clearKey, &keyTap, &reverbTap, &addFx, &scan, &bypass})
+                             &routingTab, &pathTab, &busLane, &clearKey, &keyTap, &reverbTap, &reverbMute, &makeReturn, &addFx, &scan, &bypass})
             button->setWantsKeyboardFocus(false);
         channelName.setFont(FontOptions(15,Font::bold));
         header.setFont(FontOptions(14));
@@ -1052,6 +1128,15 @@ public:
         compressionTab.onClick = [this] { showPage(Page::compression); };
         insertsTab.onClick = [this] { showPage(Page::inserts); };
         routingTab.onClick = [this] { showPage(Page::routing); };
+        pathTab.onClick = [this] { showPage(Page::path); };
+        pathTab.setTooltip(ko("신호 경로 보기"));
+        busLane.setComponentID("mixBusLane");
+        busLane.onClick=[this]{if(studio.mixerBus()>=0)studio.openBusAutomation(studio.mixerBus());};
+        busLane.setTooltip(ko("이 Bus의 Automation 편집"));
+        studio.mixerReveal=[safe=SafePointer<MixingConsole>(this)](const String& id){
+            if(!safe)return;
+            if(id.isEmpty())safe->master.select();else safe->reveal(id);
+        };
         toneTab.setTooltip(ko("EQ, Reverb, Delay"));
         compressionTab.setTooltip(ko("Compressor와 Sidechain"));
         routingTab.setTooltip(ko("출력과 Send 설정"));
@@ -1078,6 +1163,7 @@ public:
         };
         setupBusFx(busEffect);
         busEffect.onChange = [this] {
+            if (busSelected()) {chooseBusFx((size_t)studio.mixerBus(), busEffect.getSelectedId() - 1);return;}
             if (auto* t = inspectedTrack(); t && !t->reference && t->bus > 0)
                 chooseBusFx((size_t)t->bus - 1, busEffect.getSelectedId() - 1);
         };
@@ -1088,6 +1174,9 @@ public:
         multiOut.onChange=[this]{editPort();};
         output.setTooltip(ko("Sends only는 원음을 끄고 Send로만 출력합니다."));
         output.onChange = [this] {
+            if (busSelected()) {
+                chooseBusOutput((size_t)studio.mixerBus(),output.getSelectedId()-1);return;
+            }
             if (auto* t = inspectedTrack()) {
                 const int bus = output.getSelectedId() - 1;
                 if (studio.busy() || t->reference || bus < 0 || (bus>studio.project.busCount&&bus!=BusRouting::sendsOnly) || (t->sendsOnly?BusRouting::sendsOnly:t->bus)==bus) return;
@@ -1118,6 +1207,15 @@ public:
                 syncInspector();
             }
         };
+        styleMute(reverbMute);
+        reverbMute.setTooltip(ko("Reverb Send 음소거"));
+        reverbMute.onClick=[this]{
+            if(auto* t=inspectedTrack();t&&!t->reference&&!studio.busy()){
+                studio.checkpoint();t->reverbMute=!t->reverbMute;studio.mixerChanged();syncInspector();
+            }
+        };
+        makeReturn.setComponentID("mixMakeReturn");
+        makeReturn.onClick=[this]{chooseReturn();};
         setupBusControls(busLevel, busBalance);
         busLevel.setTooltip(ko("선택한 출력 Bus 전체의 음량입니다.\n같은 Bus를 쓰는 트랙에 함께 적용됩니다."));
         busBalance.setTooltip(ko("선택한 출력 Bus 전체의 좌우 균형입니다.\n더블클릭하면 중앙으로 돌아갑니다."));
@@ -1197,6 +1295,24 @@ public:
             slot.editor.setComponentID("mixInsertEdit"+String(i+1));
             slot.options.setWantsKeyboardFocus(false);
             slot.editor.onClick = [this, i] { openEffect(i); };
+            slot.editor.drag=[this,i](int y){
+                const auto* rack=inspectedRack();
+                if(!rack||i>=(int)rack->size())return;
+                const int to=slotAt(y);
+                details.addChildComponent(dropMark);
+                dropMark.setInterceptsMouseClicks(false,false);
+                dropMark.setBounds(54,slotTop+35*(to>i?to+1:to)-4,jmax(0,details.getWidth()-96),2);
+                dropMark.setVisible(to!=i);dropMark.toFront(false);
+            };
+            slot.editor.drop=[this,i](int y,bool){
+                dropMark.setVisible(false);
+                auto* rack=inspectedRack();
+                if(!rack||i>=(int)rack->size()||!unlocked())return;
+                const int to=slotAt(y);
+                if(to==i)return;
+                insert23::apply(studio,masterSelected?String{}:selectedId,i,(*rack)[(size_t)i].uid,insert23::Edit::move,to);
+                syncInspector();
+            };
             slot.enable.onClick = [this, i] {
                 auto* rack = inspectedRack();
                 if (!rack || i >= (int)rack->size()) return;
@@ -1215,6 +1331,7 @@ public:
 
     ~MixingConsole() override {
         stopTimer();
+        studio.mixerReveal=nullptr;
         stripView.setViewedComponent(nullptr, false);
         detailView.setViewedComponent(nullptr, false);
     }
@@ -1267,6 +1384,19 @@ public:
                 case Shortcut::deleteTrack: case Shortcut::rename: case Shortcut::split:
                 case Shortcut::mute: case Shortcut::solo: case Shortcut::editor:
                 case Shortcut::instrument: return true;
+                default: break;
+            }
+        }
+        if (busSelected()) {
+            // The arranged track that was selected before is not the target.
+            const int row=ids.indexOf(selectedId);
+            switch (const auto action=shortcutFor(key)) {
+                case Shortcut::mute: case Shortcut::solo:
+                    if(row>=0)strips[(size_t)row]->toggle(action==Shortcut::solo);
+                    return true;
+                case Shortcut::deleteTrack: removeBus(); return true;
+                case Shortcut::rename: renameChannel(); return true;
+                case Shortcut::split: case Shortcut::editor: case Shortcut::instrument: return true;
                 default: break;
             }
         }
@@ -1331,7 +1461,7 @@ public:
         for(int i=0;i<count;++i)
             strips[(size_t)i]->setBounds(i*pitch,0,pitch-5,h);
         for(auto* child:std::initializer_list<Component*>{&detailView,&channelName,&header,&masterLane,&bypass,
-                &soundFx,&masterTools,&parametric,&presets,&toneTab,&compressionTab,&insertsTab,&routingTab})
+                &soundFx,&masterTools,&parametric,&presets,&toneTab,&compressionTab,&insertsTab,&routingTab,&pathTab,&busLane})
             child->setVisible(inspectorOpen);
         if(!inspectorOpen)return;
         auto inspector=inspectorBounds;
@@ -1341,7 +1471,10 @@ public:
         if(masterSelected)masterLane.setBounds(title.removeFromRight(108));
         if (!masterSelected) bypass.setBounds(title.removeFromRight(96));
         channelName.setBounds(title);
-        header.setBounds(inspector.removeFromTop(22));
+        auto info=inspector.removeFromTop(22);
+        busLane.setVisible(busSelected());
+        if(busSelected())busLane.setBounds(info.removeFromRight(96));
+        header.setBounds(info);
         inspector.removeFromTop(4);
         auto buttons=inspector.removeFromTop(26);
         soundFx.setVisible(!masterSelected);masterTools.setVisible(masterSelected);
@@ -1355,7 +1488,7 @@ public:
         inspector.removeFromTop(7);
         auto tabs = inspector.removeFromTop(28);
         const int gap = 4;
-        const int width = (tabs.getWidth() + gap) / (masterSelected ? 2 : 4);
+        const int width = (tabs.getWidth() + gap) / (masterSelected ? 3 : 5);
         toneTab.setBounds(tabs.removeFromLeft(width - gap));
         tabs.removeFromLeft(gap);
         if (!masterSelected) {
@@ -1363,10 +1496,13 @@ public:
             tabs.removeFromLeft(gap);
             insertsTab.setBounds(tabs.removeFromLeft(width - gap));
             tabs.removeFromLeft(gap);
-            routingTab.setBounds(tabs);
+            routingTab.setBounds(tabs.removeFromLeft(width - gap));
+            tabs.removeFromLeft(gap);
         } else {
-            insertsTab.setBounds(tabs);
+            insertsTab.setBounds(tabs.removeFromLeft(width - gap));
+            tabs.removeFromLeft(gap);
         }
+        pathTab.setBounds(tabs);
         inspector.removeFromTop(10);
         detailView.setBounds(inspector);
         layoutDetails();
@@ -1549,7 +1685,92 @@ private:
         if (auto* t = studio.mixerTrack(); t && t->id == selectedId) return t;
         return nullptr;
     }
-    bool channelSelected() const {return !masterSelected&&studio.mixerTrack()!=studio.track();}
+    bool busSelected() const {return !masterSelected&&studio.mixerBus()>=0;}
+    bool channelSelected() const {return !masterSelected&&!busSelected()&&studio.mixerTrack()!=studio.track();}
+    // Which controls the inspector needs.
+    int stripKind() const {return masterSelected?0:busSelected()?3:channelSelected()?2:1;}
+    // For captureStates: the selected strip, or everything where it is a bus.
+    int captureRow() const {return masterSelected?-1:busSelected()?-2:studio.selectedTrack;}
+    int slotAt(int y) const {
+        const auto* rack=inspectedRack();
+        return jlimit(0,jmax(0,rack?(int)rack->size()-1:0),(y-slotTop)/35);
+    }
+    bool reveal(const String& id){
+        if(id.isEmpty()){master.select();return true;}
+        if(const int k=busOut::index(id);k>=0){
+            if(k>=studio.project.busCount)return false;
+            busMask|=BusRouting::Mask(1)<<k;studio.mixerChannel=id;
+        }else if(const auto at=drumOut::locate(studio.project,id);at.channel>=0)
+            folded.erase(studio.project.tracks[(size_t)at.track].id);
+        // Never use a cached strip index after an insert or a reorder.
+        syncStrips();
+        const int i=ids.indexOf(id);
+        if(!isPositiveAndBelow(i,(int)strips.size()))return false;
+        strips[(size_t)i]->select();
+        revealStrip(i);
+        return true;
+    }
+    String pathTag(const String& id) const {
+        const auto it=pathTags.find(id);
+        return it==pathTags.end()?String{}:it->second;
+    }
+    bool refused(const String& loop,Component& at){
+        if(loop.isEmpty())return false;
+        studio.showStatus(busEdit::refusal(loop));
+        showNotice12(at,busEdit::refusal(loop));
+        return true;
+    }
+    void chooseBusOutput(size_t bus,int to){
+        auto& p=studio.project;
+        if(studio.busy()||to<0||to>p.busCount||(int)bus>=p.busCount||to==p.busOutput[bus]||to==(int)bus+1)return;
+        if(refused(busEdit::loopAfter(p,[&](Project& q){q.busOutput[bus]=to;}),busSelected()?static_cast<Component&>(output):buses[bus].route)){syncInspector();return;}
+        studio.checkpoint();
+        p.busOutput[bus]=to;studio.mixerChanged();syncInspector();
+    }
+    // A new bus with an effect, fed by the selected strips. Their sends start at zero.
+    void chooseReturn(){
+        if(!unlocked()||!inspectedTrack())return;
+        PopupMenu m;
+        m.addItem(2,"Reverb");m.addItem(3,"Delay 1/4");m.addSeparator();m.addItem(1,ko("빈 리턴"));
+        m.showMenuAsync(PopupMenu::Options().withTargetComponent(&makeReturn),
+            [safe=SafePointer<MixingConsole>(this),id=selectedId](int choice){
+                if(!safe||!choice||!safe->targetMatches(id)||!safe->unlocked())return;
+                auto& s=safe->studio;
+                std::set<String> chosen=safe->linked;
+                chosen.insert(id);
+                if(s.project.busCount>=limits21::buses&&[&]{auto copy=s.project;return busEdit::spare(copy)<0;}()){
+                    s.showStatus(ko("Bus는 16개까지"));return;
+                }
+                s.checkpoint();
+                std::vector<Track*> sources;
+                busEdit::eachSource(s.project,[&](Track& t,const String&){if(chosen.contains(t.id))sources.push_back(&t);});
+                const int bus=busEdit::makeReturn(s.project,sources,choice-1,choice==2?"Reverb Return":choice==3?"Delay Return":"Return");
+                if(bus<0)return;
+                s.mixerChanged();
+                safe->syncStrips();safe->layoutDetails();safe->syncInspector();
+                safe->message(busOut::name(s.project,bus)+ko(" 추가됨 · Send 0%"));
+            });
+    }
+    void removeBus(){
+        const int bus=studio.mixerBus();
+        if(!busSelected()||!unlocked())return;
+        if(studio.project.busCount<2){studio.showStatus(ko("마지막 Bus는 삭제할 수 없음"));return;}
+        const auto effects=busEdit::impact(studio.project,bus);
+        AlertWindow::showAsync(MessageBoxOptions().withIconType(MessageBoxIconType::QuestionIcon)
+            .withTitle(ko("Bus 삭제 · ")+busOut::name(studio.project,bus)).withMessage(effects.text())
+            .withButton(ko("삭제")).withButton(ko("취소")).withAssociatedComponent(this),
+            [safe=SafePointer<MixingConsole>(this),id=selectedId,bus,rev=studio.revision()](int choice){
+                if(!safe||choice!=1||!safe->targetMatches(id)||safe->studio.revision()!=rev||!safe->unlocked())return;
+                auto& s=safe->studio;
+                s.finishAutomation();
+                s.audio.captureStates(s.project);
+                s.checkpoint();
+                if(!busEdit::remove(s.project,bus))return;
+                s.mixerChannel.clear();
+                s.changed(true);
+                safe->syncStrips();safe->syncSelection();
+            });
+    }
     int engineRow() const {return masterSelected?-1:studio.mixerRow();}
 
     void foldKit(const String& id){
@@ -1562,9 +1783,12 @@ private:
     }
     void renameChannel(){
         auto* t=inspectedTrack();
-        if(!t||!channelSelected()||!unlocked())return;
+        if(!t||(!channelSelected()&&!busSelected())||!unlocked())return;
         studio.inputValue(ko("채널 이름 변경"),{},t->name,[safe=SafePointer<MixingConsole>(this),id=t->id](String text){
-            if(!safe||text.isEmpty()||!safe->targetMatches(id))return;
+            if(!safe||!safe->targetMatches(id))return;
+            // Without a name a bus goes by its letter again.
+            if(text.isEmpty()&&safe->busSelected())text=busOut::letter(safe->studio.mixerBus());
+            if(text.isEmpty())return;
             auto* target=safe->inspectedTrack();
             text=text.substring(0,96);
             if(target->name==text)return;
@@ -1649,9 +1873,7 @@ private:
                 int dest=buses[i].route.getSelectedId()-1;
                 auto& links=studio.project.busOutput;
                 if(!masterSelected||studio.busy()||dest>studio.project.busCount||i>=(size_t)studio.project.busCount||dest==links[i])return;
-                if(!BusRouting::accepts(links,(int)i,dest)){syncInspector();return;}
-                studio.checkpoint();
-                links[i]=dest;studio.mixerChanged();syncInspector();
+                chooseBusOutput(i,dest);
             };
             bus.fx.setTitle(name + " FX");
             bus.fx.onChange = [this, i] {
@@ -1680,13 +1902,27 @@ private:
             percentage(bus.send);
             bus.send.setTextBoxStyle(Slider::TextBoxRight, false, 58, 24);
             bus.send.automate(studio,busSendTarget((int)i));
+            bus.send.allow=[this,i](double v){
+                auto* t=inspectedTrack();
+                if(v<=0||!t||!busSelected()||t->busSends[i]>0)return true;
+                if(studio.mixerBus()==(int)i)return false;
+                return !refused(busEdit::loopAfter(studio.project,[&](Project& p){p.master.channels[(size_t)studio.mixerBus()].busSends[i]=1;}),buses[i].send);
+            };
             bus.send.bind(studio, [this, i](double v) {
                 if (auto* t = inspectedTrack(); t && !t->reference && t->bus != (int)i + 1) {
                     t->busSends[i] = (float)v;
                     studio.mixerChanged();
                 }
             });
-            for (auto* button : {&bus.mute, &bus.solo, &bus.tap})
+            styleMute(bus.sendMute);
+            bus.sendMute.setTitle(name+" Send Mute");
+            bus.sendMute.setTooltip(ko("이 Send 음소거"));
+            bus.sendMute.onClick=[this,i]{
+                if(auto* t=inspectedTrack();t&&!t->reference&&!studio.busy()&&t->bus!=(int)i+1){
+                    studio.checkpoint();t->sendMute[i]=!t->sendMute[i];studio.mixerChanged();syncInspector();
+                }
+            };
+            for (auto* button : {&bus.mute, &bus.solo, &bus.tap, &bus.sendMute})
                 button->setWantsKeyboardFocus(false);
             bus.tap.setTitle(name + " Send Pre/Post");
             bus.tap.setTooltip(ko("Pre는 트랙 Level 조절 전, Post는 조절 후의 신호를 보냅니다."));
@@ -1714,15 +1950,16 @@ private:
         visibleBusCount=jlimit(1,limits21::buses,studio.project.busCount);
         auto fill=[&](ComboBox& menu){
             menu.hidePopup();menu.clear(dontSendNotification);
-            for(int i=0;i<=visibleBusCount;++i)menu.addItem(busName(i),i+1);
+            for(int i=0;i<=visibleBusCount;++i)menu.addItem(busOut::destination(studio.project,i),i+1);
         };
+        shownBuses=busOut::allTitles(studio.project);
         fill(output);
         output.addSeparator();output.addItem("Sends only",BusRouting::sendsOnly+1);
         for(int i=0;i<visibleBusCount;++i)fill(buses[(size_t)i].route);
     }
 
     int portKind(const Track* t)const{
-        if(!t||t->reference||channelSelected())return 0;
+        if(!t||t->reference||channelSelected()||busSelected())return 0;
         return t->instrument=="vst3"?1:t->instrument=="audio"?2:0;
     }
     void refreshPorts(const Track& t){
@@ -1808,8 +2045,13 @@ private:
             auto& more=t->sidechainExtra;
             auto found=std::find(more.begin(),more.end(),keyIds[i]);
             if(found==more.end()&&more.size()>=7)return;
+            if(found==more.end()&&busSelected()&&refused(busEdit::loopAfter(studio.project,[&](Project& p){
+                p.master.channels[(size_t)studio.mixerBus()].sidechainExtra.push_back(keyIds[i]);}),extraKeys))return;
+            // The test above put copies in place of the strips.
+            t=inspectedTrack();
             studio.checkpoint();
-            if(found!=more.end())more.erase(found);else more.push_back(keyIds[i]);
+            auto& list=t->sidechainExtra;
+            if(const auto old=std::find(list.begin(),list.end(),keyIds[i]);old!=list.end())list.erase(old);else list.push_back(keyIds[i]);
             studio.mixerChanged();syncInspector();
         };
         sidechain.setTitle("Sidechain");
@@ -1865,7 +2107,12 @@ private:
         auto* t = inspectedTrack();
         if (!t || studio.busy() || t->reference || t->sidechainId == id) return;
         if(channelSelected())return;
-        if(id.isNotEmpty()){
+        if(busSelected()&&id.isNotEmpty()){
+            const int bus=studio.mixerBus();
+            if(!busOut::keySource(studio.project,bus,id))return;
+            if(refused(busEdit::loopAfter(studio.project,[&](Project& p){p.master.channels[(size_t)bus].sidechainId=id;}),sidechain)){syncInspector();return;}
+            t=inspectedTrack();
+        }else if(id.isNotEmpty()){
             const auto at=drumOut::locate(studio.project,id);
             if(at.track<0||id==t->id||studio.project.tracks[(size_t)at.track].reference)return;
         }
@@ -1896,6 +2143,10 @@ private:
             const auto name=String(index).paddedLeft('0', 2) + "  " + displayText(key.name);
             if (key.id != t.id) {keys.add(key.id);names.add(name);}
             for (const auto& c : key.channels) {keys.add(c.id);names.add(name+" / "+displayText(c.name));}
+        }
+        if(busSelected())for(int k=0;k<studio.project.busCount;++k)if(k!=studio.mixerBus()){
+            keys.add(busOut::id(k));
+            names.add(busOut::letter(k)+(busOut::named(studio.project,k)?"  "+displayText(busOut::name(studio.project,k)):String()));
         }
         extraKeys.hidePopup();extraKeys.clear(dontSendNotification);
         StringArray summary;
@@ -1971,7 +2222,7 @@ private:
     // A menu action should not unexpectedly retarget another channel when the
     // Playlist is edited while the popup is open.
     void channelMenu(Strip& strip) {
-        const bool outputChannel=strip.master;
+        const bool outputChannel=strip.master, isBus=strip.bus>=0;
         PopupMenu menu;
         menu.addSectionHeader(strip.name.getButtonText());
         menu.addItem(1,outputChannel?ko("출력 · Bus"):ko("EQ · FX"));
@@ -1986,13 +2237,23 @@ private:
             menu.addSeparator();
             menu.addItem(7,ko("이름 변경…"),unlocked());
             menu.addItem(8,ko("채널 삭제…"),unlocked());
+        }else if(isBus){
+            menu.addSeparator();
+            menu.addItem(11,"Automation");
+            menu.addItem(7,ko("이름 변경…"),unlocked());
+            menu.addItem(12,ko("Bus 삭제…"),unlocked()&&studio.project.busCount>1);
         }else if(strip.children){
             menu.addSeparator();
             menu.addItem(9,folded.contains(strip.id)?ko("개별 채널 펼치기"):ko("개별 채널 접기"));
         }
+        menu.addItem(10,ko("신호 경로 보기"));
+        menu.addSeparator();
+        if(!outputChannel)menu.addItem(14,ko("리턴 만들기…"),unlocked());
+        menu.addItem(13,ko("사용하지 않는 Bus 표시"),true,allBuses);
         menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&strip.name),
             [self=SafePointer<MixingConsole>(this),id=strip.id,outputChannel](int action){
                 if(!self || !action || self->studio.busy())return;
+                if(action==13){self->allBuses=!self->allBuses;self->syncStrips();return;}
                 self->syncStrips();
                 if(outputChannel)self->master.select();
                 else {
@@ -2010,6 +2271,10 @@ private:
                     case 7:self->renameChannel();break;
                     case 8:self->removeChannel();break;
                     case 9:self->foldKit(id);break;
+                    case 10:self->showPage(Page::path);break;
+                    case 11:self->busLane.onClick();break;
+                    case 12:self->removeBus();break;
+                    case 14:self->showPage(Page::routing);self->chooseReturn();break;
                 }
             });
     }
@@ -2020,7 +2285,7 @@ private:
         for (int i = 0; i < details.getNumChildComponents(); ++i)
             details.getChildComponent(i)->setVisible(false);
         const int width = detailView.getWidth() - 12;
-        if(visibleBusCount!=studio.project.busCount)rebuildBusMenus();
+        if(visibleBusCount!=studio.project.busCount||shownBuses!=busOut::allTitles(studio.project))rebuildBusMenus();
         multiKind=portKind(inspectedTrack());
         int y = 0;
         auto label = [&](String text, Rectangle<int> area, Colour c) {
@@ -2050,10 +2315,11 @@ private:
             y += 35;
         };
 
-        auto sendRow = [&](const String& title, Component& slider, TextButton& tap) {
-            label(title, {0, y, 68, 28}, ink);
+        auto sendRow = [&](const String& title, Component& slider, TextButton& off, TextButton& tap) {
+            label(title, {0, y, 88, 28}, ink);
             slider.setTitle(title + " Send");
-            put(slider, 68, width - 126);
+            put(slider, 88, width - 178);
+            put(off, width - 86, 30);
             put(tap, width - 52, 52);
             y += 35;
         };
@@ -2065,7 +2331,8 @@ private:
         compressionTab.setToggleState(page == Page::compression, dontSendNotification);
         insertsTab.setToggleState(page == Page::inserts, dontSendNotification);
         routingTab.setToggleState(page == Page::routing, dontSendNotification);
-        shownChannel=channelSelected();
+        pathTab.setToggleState(page == Page::path, dontSendNotification);
+        shownChannel=channelSelected();shownKind=stripKind();shownBus=studio.mixerBus();
         routingTab.setButtonText(shownChannel?"Send":"Routing");
         if (!masterSelected && !shownChannel && (page == Page::compression || page == Page::inserts)) {
             label("Sidechain", {0, y, width - 114, 28}, accent);
@@ -2086,18 +2353,23 @@ private:
             put(addFx, 0, (width - 6) / 2);
             put(scan, (width - 6) / 2 + 6, (width - 6) / 2);
             y += 42;
-            for (auto& slot : slots) {
+            const auto* rack=inspectedRack();
+            shownSlots=jlimit(1,(int)slots.size(),rack?(int)rack->size():1);slotTop=y;
+            for (int i=0;i<shownSlots;++i) {
+                auto& slot=slots[(size_t)i];
                 put(slot.enable, 0, 48);
                 put(slot.editor, 54, width - 96);
                 put(slot.options, width - 36, 36);
                 y += 35;
             }
+        } else if (page == Page::path) {
+            layoutPath(y,width);
         } else if (masterSelected) {
             row("Pan law", panLaw);
             put(manageBuses,0,width);y+=35;
             for (size_t i = 0; i < (size_t)visibleBusCount; ++i) {
                 auto& bus = buses[i];
-                const auto name = busName((int)i + 1);
+                const auto name = busOut::destination(studio.project,(int)i + 1);
                 label(name, {0, y, 65, 25}, accent);
                 put(bus.meter, 66, width - 146, 25);
                 put(bus.mute, width - 72, 34, 25);
@@ -2129,14 +2401,19 @@ private:
                 if(multiKind)row(multiKind==1?ko("추가 출력"):ko("악기 입력"),multiOut);
                 row("Output", output);
                 row("Bus FX", busEffect);
-                row("Bus level", busLevel);
-                row("Bus pan", busBalance);
+                if(!busSelected()){
+                    row("Bus level", busLevel);
+                    row("Bus pan", busBalance);
+                }
             }
             sendTop=y;
-            section("Send");
-            sendRow("Reverb", send, reverbTap);
+            label("Send",{0,y,width-124,26},accent);
+            put(makeReturn,width-118,118,26);
+            y+=33;
+            sendRow("Reverb", send, reverbMute, reverbTap);
             for (size_t i = 0; i < (size_t)visibleBusCount; ++i)
-                sendRow(busName((int)i + 1), buses[i].send, buses[i].tap);
+                if((int)i!=studio.mixerBus()||masterSelected)
+                    sendRow(busOut::destination(studio.project,(int)i + 1), buses[i].send, buses[i].sendMute, buses[i].tap);
             put(sendStatus, 0, width);
             y += 28;
         } else {
@@ -2174,8 +2451,9 @@ private:
             revealStrip(ids.indexOf(current));
         }
         if (current.isEmpty()) masterSelected = true;
-        if (masterSelected && page != Page::inserts) page = Page::tone;
-        if (inspectorOpen && bypass.isVisible() == masterSelected) {
+        if (masterSelected && page != Page::inserts && page != Page::path) page = Page::tone;
+        syncPath();
+        if (inspectorOpen && (bypass.isVisible() == masterSelected || busLane.isVisible() != busSelected())) {
             detailView.setViewPosition(0, 0);
             resized();
             repaint();
@@ -2230,6 +2508,7 @@ private:
     void syncRouting(const Track& t) {
         refreshPorts(t);
         const auto& p = studio.project;
+        if(busSelected()){syncBusRouting(t);return;}
         const bool group = t.bus > 0 && !t.reference;
         output.setSelectedId(t.reference ? 1 : t.sendsOnly?BusRouting::sendsOnly+1:t.bus+1, dontSendNotification);
         output.setEnabled(!t.reference);
@@ -2250,29 +2529,145 @@ private:
             bus.tap.setEnabled(enabled);
             bus.send.follow(atHead(t,bus.send.automationId));
             tapState(bus.tap, t.sendPre[i]);
+            bus.sendMute.setEnabled(enabled);
+            bus.sendMute.setToggleState(t.sendMute[i],dontSendNotification);
         }
+        reverbMute.setEnabled(!t.reference);
+        reverbMute.setToggleState(t.reverbMute,dontSendNotification);
         const bool solo = std::any_of(p.busSolo.begin(), p.busSolo.end(), [](bool v) { return v; });
         String status;
         if (channelSelected()) status = displayText(studio.track()->name)+ko("로 합산");
         else if (t.reference) status = ko("레퍼런스는 Master로 바로 출력됩니다.");
         else if(t.sendsOnly)status=ko("원음 꺼짐 · Send로만 출력");
-        else if (group && p.busMute[(size_t)t.bus - 1]) status = busName(t.bus) + ko(" 음소거 · Master에서 해제");
+        else if (group && p.busMute[(size_t)t.bus - 1]) status = busOut::destination(p,t.bus) + ko(" 음소거 · Master에서 해제");
         else if (solo && (!group || !BusRouting(p).input[(size_t)t.bus - 1])) status = ko("Bus Solo 켜짐 · Master에서 해제");
         else if (group && (p.busFx[(size_t)t.bus - 1] == 1 || p.busFx[(size_t)t.bus - 1] == 2))
-            status = busName(t.bus) + ko(" 출력 · 100% Wet (효과음만)");
-        else if (group) status = busName(t.bus) + ko("로 출력 중 · 같은 Bus의 Send는 꺼짐");
+            status = busOut::destination(p,t.bus) + ko(" 출력 · 100% Wet (효과음만)");
+        else if (group) status = busOut::destination(p,t.bus) + ko("로 출력 중 · 같은 Bus의 Send는 꺼짐");
         else status = ko("Bus의 Level과 Pan은 Master에서 조절");
         sendStatus.setText(status, dontSendNotification);
     }
 
+    void syncBusRouting(const Track& t) {
+        const auto& p=studio.project;
+        const auto k=(size_t)studio.mixerBus();
+        output.setEnabled(true);
+        output.setSelectedId(p.busOutput[k]+1,dontSendNotification);
+        busEffect.setEnabled(true);
+        busEffect.setSelectedId(p.busFx[k]+1,dontSendNotification);
+        send.setEnabled(true);reverbTap.setEnabled(true);reverbMute.setEnabled(true);
+        send.follow(atHead(t,automation::send));
+        tapState(reverbTap,t.reverbPre);
+        reverbMute.setToggleState(t.reverbMute,dontSendNotification);
+        for(size_t i=0;i<buses.size();++i){
+            auto& bus=buses[i];
+            const bool enabled=i!=k&&p.busOutput[k]!=(int)i+1;
+            for(auto* c:std::initializer_list<Component*>{&bus.send,&bus.tap,&bus.sendMute})c->setEnabled(enabled);
+            bus.send.follow(atHead(t,bus.send.automationId));
+            tapState(bus.tap,t.sendPre[i]);
+            bus.sendMute.setToggleState(t.sendMute[i],dontSendNotification);
+        }
+        String status;
+        if(p.busMute[k])status=busOut::destination(p,(int)k+1)+ko(" 음소거");
+        else if(!BusRouting(p).pass[k])status=ko("다른 Bus의 Solo 켜짐");
+        else if(p.busFx[k]==1||p.busFx[k]==2)status=ko("100% Wet (효과음만)");
+        else status=busOut::destination(p,p.busOutput[k])+ko("로 출력");
+        sendStatus.setText(status,dontSendNotification);
+    }
+    static String latencyText(int samples,double rate){
+        return samples<=0?String("0 ms"):String(samples*1000./jmax(1.,rate),1)+" ms";
+    }
+    int rowOf(const String& id) const {return insert23::row(studio.project,id);}
+    float levelOf(const String& id) const {
+        if(id.isEmpty())return studio.audio.level();
+        if(const int k=busOut::index(id);k>=0)return studio.audio.busLevel(k);
+        const int row=rowOf(id);
+        return row<0?0.f:studio.audio.trackLevel(row);
+    }
+    int latencyOf(const String& id) const {
+        const int k=busOut::index(id);
+        return k>=0&&!busOut::used(studio.project)?0:studio.audio.latency12(id.isEmpty()?-1:rowOf(id));
+    }
+    // The connections of the selected strip and the marks on the strips at their other end.
+    void syncPath(){
+        const bool on=inspectorOpen&&page==Page::path;
+        const auto id=masterSelected?String{}:selectedId;
+        if(!on){
+            if(!pathTags.empty())pathTags.clear();
+            pathOwner="-";return;
+        }
+        if(pathRevision==studio.revision()&&pathOwner==id)return;
+        pathRevision=studio.revision();pathOwner=id;
+        path=path12::links(studio.project,id);
+        pathTags.clear();
+        for(const auto& link:path)if(link.jump){
+            auto& tag=pathTags[link.id];
+            const auto name=link.kind==path12::Kind::detector||link.kind==path12::Kind::listener?String("SC"):path12::title(link.kind);
+            if(!tag.contains(name))tag=tag.isEmpty()?name:tag+" "+name;
+        }
+        layoutDetails();
+    }
+    void layoutPath(int& y,int width){
+        while(pathRows.size()<path.size()){
+            auto& row=pathRows.emplace_back(std::make_unique<PathRow>());
+            row->setWantsKeyboardFocus(false);
+            row->onClick=[this,button=row.get()]{
+                if(!studio.busy()&&button->link.jump){const auto id=button->link.id;reveal(id);}
+            };
+            details.addChildComponent(*row);
+        }
+        const auto text=[&](const String& title,Colour colour){
+            if(labelIndex==(int)labels.size()){
+                auto& l=labels.emplace_back(std::make_unique<Label>());
+                l->setFont(FontOptions(14));details.addChildComponent(*l);
+            }
+            auto& l=*labels[(size_t)labelIndex++];
+            l.setText(title,dontSendNotification);l.setColour(Label::textColourId,colour);
+            l.setBounds(0,y,width,25);l.setVisible(true);y+=26;
+        };
+        pathDelayLabel=labelIndex;
+        text({},ink);
+        for(auto kind:{path12::Kind::input,path12::Kind::output,path12::Kind::send,path12::Kind::detector,path12::Kind::listener}){
+            bool titled=false;
+            for(size_t i=0;i<path.size();++i)if(path[i].kind==kind){
+                if(!titled){text(path12::title(kind),accent);titled=true;}
+                auto& row=*pathRows[i];
+                row.link=path[i];row.setTitle(path12::title(kind)+" "+path[i].name);
+                row.setButtonText(path[i].name);row.setEnabled(path[i].jump);
+                row.setTooltip(displayText(path[i].name));
+                row.setBounds(0,y,width,32);row.setVisible(true);y+=36;
+            }
+            if(titled)y+=4;
+        }
+    }
+    int pathDelayLabel=-1;
+    void syncPathMeters(){
+        const auto rate=studio.audio.rate();
+        if(isPositiveAndBelow(pathDelayLabel,(int)labels.size()))
+            labels[(size_t)pathDelayLabel]->setText(ko("누적 지연 · ")+latencyText(latencyOf(pathOwner),rate),dontSendNotification);
+        for(size_t i=0;i<path.size()&&i<pathRows.size();++i){
+            auto& row=*pathRows[i];
+            if(!row.isVisible())continue;
+            const auto& link=path[i];
+            const float level=link.jump?levelOf(link.id):0.f;
+            const auto info=link.detail.isNotEmpty()?link.detail:latencyText(latencyOf(link.id),rate);
+            if(row.level!=level||row.info!=info){row.level=level;row.info=info;row.repaint();}
+        }
+    }
+
     void syncInspector() {
         if(!inspectorOpen)return;
-        if(visibleBusCount!=studio.project.busCount||multiKind!=portKind(inspectedTrack())||shownChannel!=channelSelected())layoutDetails();
+        const auto* chain=page==Page::inserts?inspectedRack():nullptr;
+        // The rows leave out the own bus, so another bus has other rows.
+        if(shownKind!=stripKind()||shownBus!=studio.mixerBus()||(chain&&shownSlots!=jlimit(1,(int)slots.size(),(int)chain->size())))layoutDetails();
+        if(page==Page::path){syncPath();syncPathMeters();}
+        if(visibleBusCount!=studio.project.busCount||shownBuses!=busOut::allTitles(studio.project)||multiKind!=portKind(inspectedTrack())||shownChannel!=channelSelected())layoutDetails();
         presets.setEnabled(!channelSelected());
+        soundFx.setEnabled(true);
         if (auto* t = inspectedTrack()) {
             channelName.setColour(Label::textColourId,displayTrackColour(t->colour).interpolatedWith(ink,.25f));
             channelName.setText(displayText(t->name), dontSendNotification);
-            header.setText(channelSelected()?displayText(studio.track()->name)+ko(" · 드럼 개별 채널"):soundLabel(*t), dontSendNotification);
+            header.setText(busSelected()?busOut::letter(studio.mixerBus())+(t->fxReturn?ko(" · 리턴"):String()):channelSelected()?displayText(studio.track()->name)+ko(" · 드럼 개별 채널"):soundLabel(*t), dontSendNotification);
             bypass.setToggleState(t->fxBypass, dontSendNotification);
             if (!channelSelected() && (page == Page::compression || page == Page::inserts)) syncSource(*t);
             if (page == Page::routing) {
@@ -2324,13 +2719,22 @@ private:
                 slot.name = filled ? description.name : ko("빈 슬롯");
             }
             String tag, hint;
+            using State=AudioEngine::Slot12;
+            const auto state=filled?studio.audio.slotState12(engineRow(),(int)i):State::ok;
+            slot.editor.setColour(TextButton::textColourOffId,state==State::ok?ink:warning);
+            if(state!=State::ok){
+                const auto why=studio.audio.safePlugins?ko("보호 모드"):state==State::missing?ko("열 수 없음"):
+                    state==State::stopped?ko("중단됨"):ko("응답 지연");
+                tag=why+"  ";
+                hint=ko("\n")+why;
+            }
             if (!masterSelected && filled && (*rack)[i].sidechain) {
                 const int channels = studio.audio.sidechainChannels(engineRow(), (int)i);
                 const bool ready = channels > 0 && inspectedTrack()->sidechainId.isNotEmpty();
-                tag = ready ? "SC  " : "SC!  ";
-                if (channels < 1) hint = ko("\nSidechain 비활성 · 외부 입력을 열 수 없음");
-                else if (!ready) hint = ko("\nSidechain 입력이 비어 있습니다.");
-                else hint = ko(channels == 1 ? "\nSidechain · Mono" : "\nSidechain · Stereo");
+                tag += ready ? "SC  " : "SC!  ";
+                if (channels < 1) hint += ko("\nSidechain 비활성 · 외부 입력을 열 수 없음");
+                else if (!ready) hint += ko("\nSidechain 입력이 비어 있습니다.");
+                else hint += ko(channels == 1 ? "\nSidechain · Mono" : "\nSidechain · Stereo");
             }
             if(filled){
                 const auto& fx=(*rack)[i];
@@ -2359,6 +2763,14 @@ private:
             rows.emplace_back(&t,i);
             if(!folded.contains(t.id))for(const auto& c:t.channels)rows.emplace_back(&c,-1);
         }
+        // The buses follow the tracks. Those that nothing uses stay away unless they are wanted.
+        auto& p=studio.project;
+        if(busRevision!=studio.revision()||busTotal!=p.busCount){
+            busRevision=studio.revision();busTotal=p.busCount;busMask=busEdit::inUse(p);
+        }
+        const int current=studio.mixerBus();
+        for(int k=p.busCount;--k>=0;)if(allBuses||k==current||(busMask>>k&1)){busOut::strip(p,k);break;}
+        for(int k=0;k<p.busCount;++k)if(allBuses||k==current||(busMask>>k&1))rows.emplace_back(&p.master.channels[(size_t)k],-1);
         if(strips.size()==rows.size()&&std::equal(strips.begin(),strips.end(),rows.begin(),
             [](const auto& strip,const auto& row){return strip->id==row.first->id;}))return;
         // Keep meter state and controls alive on reorder, insertion and deletion.
@@ -2371,7 +2783,7 @@ private:
             ids.add(t.id);
             auto& strip=strips.emplace_back(std::move(previous[t.id]));
             if(!strip){
-                strip=std::make_unique<Strip>(*this,t.id,false,index<0);
+                strip=std::make_unique<Strip>(*this,t.id,false,index<0&&busOut::index(t.id)<0);
                 bank.addAndMakeVisible(*strip);
             }
             strip->indexHint=index;
@@ -2413,6 +2825,8 @@ private:
         if (!inspectedRack()) return;
         auto plugin = studio.audio.effectHandle(engineRow(), slot);
         if (!plugin) {
+            // The Bypass key and the restart are one click away.
+            if (studio.audio.slotState12(engineRow(), slot) == AudioEngine::Slot12::stopped) {effectMenu(slot);return;}
             studio.showError(ko("FX를 열 수 없습니다. 플러그인 관리에서 설치 경로를 확인하세요."));
             return;
         }
@@ -2430,6 +2844,7 @@ private:
     void chooseEffect() {
         auto* rack = inspectedRack();
         if (!rack || rack->size() >= slots.size()) return;
+        if (const auto reason=insert23::crowded(); reason.isNotEmpty()) {studio.showStatus(reason);return;}
         auto types = studio.audio.plugins.getTypes();
         types.removeIf([](const PluginDescription& p) { return p.isInstrument; });
         PopupMenu menu,kh,others;
@@ -2470,12 +2885,17 @@ private:
                 }
                 auto& rack = *safe->inspectedRack();
                 if (rack.size() >= safe->slots.size()) return;
-                owner.audio.captureStates(owner.project,safe->masterSelected?-1:owner.selectedTrack);
+                owner.audio.captureStates(owner.project,safe->captureRow());
                 auto candidate = owner.project;
                 auto& proposed = insert23::track(candidate, trackId)->inserts;
                 proposed.push_back({types[action - 1].createXml()->toString(), {}, false});
                 const String error = owner.audio.setProject(candidate);
-                if (!owner.audio.effect(safe->engineRow(), (int)rack.size())) {
+                if (owner.audio.effect(insert23::row(candidate,trackId), (int)rack.size()) && owner.audio.latencyExceeded()) {
+                    owner.audio.setProject(owner.project);
+                    owner.showStatus(ko("지연 한도 초과 · 채널마다 65,536샘플까지"));
+                    return;
+                }
+                if (!owner.audio.effect(insert23::row(candidate,trackId), (int)rack.size())) {
                     owner.audio.setProject(owner.project);
                     owner.showError(error.isNotEmpty() ? error : ko("스테레오 FX를 불러올 수 없습니다."));
                     return;
@@ -2493,13 +2913,30 @@ private:
         return inspectedTrack() && selectedId == id;
     }
 
+    // A slot with curves asks what to do with them. Undo brings back both.
+    void removeSlot(int index,const String& uid){
+        const auto id=masterSelected?String{}:selectedId;
+        auto* t=insert23::track(studio.project,id);
+        if(!t||!unlocked())return;
+        const int curves=insert23::curvesOf(*t,uid);
+        const auto go=[safe=SafePointer<MixingConsole>(this),id,index,uid,rev=studio.revision()](int choice){
+            if(!safe||choice<1||choice>2||!safe->targetMatches(id)||safe->studio.revision()!=rev||!safe->unlocked())return;
+            insert23::apply(safe->studio,id,index,uid,insert23::Edit::remove,choice==2?1:0);
+            safe->syncInspector();
+        };
+        if(!curves){go(1);return;}
+        AlertWindow::showAsync(MessageBoxOptions().withIconType(MessageBoxIconType::QuestionIcon)
+            .withTitle(ko("슬롯 제거 · ")+slots[(size_t)index].name).withMessage(ko("연결된 Automation 곡선 · ")+String(curves)+ko("개"))
+            .withButton(ko("곡선 보관")).withButton(ko("곡선도 삭제")).withButton(ko("취소")).withAssociatedComponent(this),go);
+    }
+
     void effectMenu(int index) {
         auto* rack = inspectedRack();
         if (!rack || index >= (int)rack->size()) return;
         PopupMenu menu;
         if (auto* track = inspectedTrack(); track && !channelSelected()) {
             const bool linked = (*rack)[(size_t)index].sidechain;
-            const bool supported = studio.audio.sidechainSupported(studio.selectedTrack, index);
+            const bool supported = studio.audio.sidechainSupported(engineRow(), index);
             const bool assigned = !track->reference && track->sidechainId.isNotEmpty();
             String label = ko("Sidechain 입력");
             if (!supported) label += ko("  ·  미지원");
@@ -2510,6 +2947,14 @@ private:
             }
 
             menu.addItem(4, label, linked || (supported && assigned), linked);
+            menu.addSeparator();
+        }
+        using State=AudioEngine::Slot12;
+        if(const auto state=studio.audio.slotState12(engineRow(),index);state!=State::ok){
+            menu.addSectionHeader(studio.audio.safePlugins?ko("보호 모드 · 외부 플러그인 중지"):state==State::missing?ko("플러그인을 열 수 없음"):
+                state==State::stopped?ko("플러그인 처리 중단"):ko("플러그인 응답 지연"));
+            menu.addItem(10,ko("이 슬롯 우회"),!(*rack)[(size_t)index].bypass);
+            menu.addItem(9,ko("중단된 플러그인 다시 시작"),unlocked()&&!studio.audio.safePlugins);
             menu.addSeparator();
         }
         menu.addItem(5,ko("FX Automation…"),!channelSelected()&&studio.audio.effect(engineRow(),index)!=nullptr);
@@ -2537,12 +2982,21 @@ private:
             if((j<0?masterSelected:!masterSelected&&t.id==selectedId)||t.reference)return;
             const int n=destinations.size();
             destinations.add(j<0?String{}:t.id);
-            auto name=(j<0?String("Master"):String(j+1)+"   "+(kit+displayText(t.name)).substring(0,38))+
-                "    ("+String((int)t.inserts.size())+"/8)";
+            auto name=(busOut::index(t.id)>=0?busOut::letter(busOut::index(t.id))+"   "+displayText(t.name).substring(0,30):j<0?String("Master"):String(j+1)+"   "+(kit+displayText(t.name)).substring(0,38))+
+                "    ("+String((int)t.inserts.size())+"/"+String((int)slots.size())+")";
             one.addItem(10000+n,name,t.inserts.size()<slots.size());
             many.addItem(20000+n,name,t.inserts.size()+rack->size()<=slots.size());
         };
         addTarget(studio.project.master,-1,single,chain);
+        {
+            PopupMenu one,many;
+            for(int k=0;k<studio.project.busCount;++k){
+                const auto* t=busOut::at(studio.project,k);
+                const auto blank=t?Track{}:busOut::make(k);
+                addTarget(t?*t:blank,k,one,many);
+            }
+            if(one.getNumItems()){single.addSubMenu("Bus",one);chain.addSubMenu("Bus",many);}
+        }
         const auto& tracks=studio.project.tracks;
         for(int a=0;a<(int)tracks.size();a+=20){
             PopupMenu one,many;
@@ -2570,20 +3024,26 @@ private:
                 auto& owner = safe->studio;
                 auto& rack = *safe->inspectedRack();
                 if (revision!=owner.revision()||!isPositiveAndBelow(index,(int)rack.size())||rack[(size_t)index].uid!=uid) return;
-                if (action == 5) {owner.openFxAutomation(index,safe->masterSelected);return;}
+                if (action == 5) {owner.openFxAutomation(index,safe->masterSelected?Place12::master:safe->busSelected()?busPlace(owner.mixerBus()):Place12::track);return;}
+                if (action == 9) {
+                    MessageManager::callAsync([s=SafePointer<Studio>(&owner)]{if(s)s->retryProjectPlugins();});
+                    return;
+                }
+                if (action == 10) {safe->slots[(size_t)index].enable.onClick();return;}
+                if (action == 3) {safe->removeSlot(index,uid);return;}
                 if (action == 4) {
                     auto* track = safe->inspectedTrack();
                     auto& slot = rack[(size_t)index];
                     if (!track || (!slot.sidechain &&
                         (track->reference || track->sidechainId.isEmpty() ||
-                         !owner.audio.sidechainSupported(owner.selectedTrack, index)))) return;
+                         !owner.audio.sidechainSupported(safe->engineRow(), index)))) return;
                     // A window retains its plug-in through a layout change.
                     // Retire only editors whose instance was actually replaced.
-                    owner.audio.captureStates(owner.project,safe->masterSelected?-1:owner.selectedTrack);
+                    owner.audio.captureStates(owner.project,safe->captureRow());
                     owner.recordUndo();
                     slot.sidechain = !slot.sidechain;
                     owner.changed(true);
-                    if (slot.sidechain && owner.audio.sidechainChannels(owner.selectedTrack, index) < 1)
+                    if (slot.sidechain && owner.audio.sidechainChannels(safe->engineRow(), index) < 1)
                         owner.showStatus(ko("이 FX의 Sidechain 입력을 열 수 없습니다."));
                     safe->syncInspector();
                     return;
@@ -2604,10 +3064,9 @@ private:
                 }
                 Edit op;int value=0;String dest;
                 if(action==1||action==2){op=Edit::move;value=index+(action==1?-1:1);}
-                else if(action==3)op=Edit::remove;
                 else if(action==6){op=Edit::pair;if(index&&rack[(size_t)index-1].parallelNext)--from;}
                 else if(action==7)op=Edit::duplicate;
-                else if(action>=20&&action<28){op=Edit::move;value=action-20;}
+                else if(action>=20&&action<20+limits21::inserts){op=Edit::move;value=action-20;}
                 else if(action>=100&&action<=200){op=Edit::wet;value=action-100;}
                 else if(action>=10000){
                     op=action<20000?Edit::appendSlot:Edit::appendChain;

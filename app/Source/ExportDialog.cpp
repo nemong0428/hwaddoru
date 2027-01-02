@@ -1,6 +1,7 @@
 #include "Studio.h"
 #include "DrumOutputs.h"
 #include "Patterns.h"
+#include "StemPick12.h"
 
 namespace hw {
 using namespace juce;
@@ -24,13 +25,70 @@ Range<double> Studio::selectedBeats()const{
     else if(selectedAudio>=0)read({selectedTrack,-2-selectedAudio});
     return hi>lo?Range<double>(lo,hi):Range<double>();
 }
-class ExportDialog final : public Component {
+class ExportDialog final : public Component,private ListBoxModel {
     Studio& studio;
     ComboBox mode,region,rate,bits;
     TextButton wav{"WAV"},flac{"FLAC"},mp3{"MP3"},go{ko("저장 위치 선택…")},cancel{ko("취소")};
     int format=1;
     uint64_t revision;
     std::vector<Range<double>> regions;
+    // Files of ‘스템 골라 담기’.
+    std::vector<stem12::Item> items;
+    std::set<int> picked;
+    ListBox list{{},this};
+    struct Row final:Component {
+        ExportDialog& owner;int index=0;
+        ToggleButton on;String detail,overlap;
+        explicit Row(ExportDialog& o):owner(o){
+            addAndMakeVisible(on);on.setWantsKeyboardFocus(false);
+            on.onClick=[this]{if(on.getToggleState())owner.picked.insert(index);else owner.picked.erase(index);owner.refresh();};
+        }
+        void resized()override{on.setBounds(8,2,getWidth()-16,24);}
+        void paint(Graphics& g)override{
+            g.setFont(FontOptions(13.f));
+            auto r=getLocalBounds().withTrimmedTop(25).withTrimmedLeft(36).withTrimmedRight(10).withHeight(18);
+            if(overlap.isNotEmpty()){
+                g.setColour(warning);
+                g.drawText(overlap,r.removeFromRight(r.getWidth()*2/5),Justification::centredRight,true);
+            }
+            g.setColour(muted);g.drawText(detail,r,Justification::centredLeft,true);
+        }
+    };
+    bool choosing()const{return mode.getSelectedId()==5;}
+    int getNumRows()override{return (int)items.size();}
+    void paintListBoxItem(int row,Graphics& g,int,int,bool)override{g.fillAll(row%2?panel:panel.brighter(.03f));}
+    Component* refreshComponentForRow(int i,bool,Component* old)override{
+        if(!isPositiveAndBelow(i,(int)items.size())){delete old;return nullptr;}
+        auto* row=dynamic_cast<Row*>(old);if(!row){delete old;row=new Row(*this);}
+        const auto& item=items[(size_t)i];
+        row->index=i;
+        static constexpr const char* kinds[]{"최종","중간 Bus","패드"};
+        row->on.setButtonText(displayText(item.name)+ko("   ·   ")+ko(kinds[item.kind]));
+        row->on.setToggleState(picked.contains(i),dontSendNotification);
+        row->detail=item.place+ko("   ·   ")+item.fx;
+        const auto others=shared(i);
+        row->overlap=others.isEmpty()?String():ko("겹침 · ")+others.joinIntoString(", ");
+        row->on.setTooltip(row->detail+(others.isEmpty()?String():"\n"+row->overlap));
+        row->repaint();
+        return row;
+    }
+    StringArray shared(int index)const{
+        if(!picked.contains(index))return {};
+        std::vector<stem12::Item> chosen;size_t at=0;
+        for(const int i:picked){if(i==index)at=chosen.size();chosen.push_back(items[(size_t)i]);}
+        return stem12::overlaps(chosen,at);
+    }
+    void refresh(){
+        list.updateContent();
+        for(int i=0;i<(int)items.size();++i)if(auto* c=list.getComponentForRowNumber(i))refreshComponentForRow(i,false,c);
+        go.setEnabled(!studio.project.tracks.empty()&&(!choosing()||!picked.empty()));
+        repaint();
+    }
+    void modeChanged(){
+        list.setVisible(choosing());
+        fit();
+        refresh();
+    }
     void addRange(String name,Range<double> range){
         regions.push_back(range);region.addItem(name,(int)regions.size());
     }
@@ -57,16 +115,28 @@ class ExportDialog final : public Component {
         const int outputMode=mode.getSelectedId();
         if(save){
             studio.exportMp3=format==3;studio.exportFlac=format==2;
+            studio.picked12.clear();
+            for(const int i:picked)studio.picked12.add(items[(size_t)i].key());
             studio.exportRate=rate.getSelectedId();studio.exportBits=bits.getSelectedId();
         }
         MessageManager::callAsync([s=Component::SafePointer<Studio>(&studio),dialog=Component::SafePointer<ExportDialog>(this),save,r,outputMode]{
             auto* window=s?s->settingsWindow.holding(dialog):nullptr;
             if(!window)return;
             s->settingsWindow.close(window);
-            if(save)s->beginRender(outputMode==4?"drums":outputMode==3?"buses":outputMode==2?"stems":"mix",r);
+            if(save)s->beginRender(outputMode==5?"pick":outputMode==4?"drums":outputMode==3?"buses":outputMode==2?"stems":"mix",r);
         });
     }
 public:
+    void fit(){
+        const int w=choosing()?720:612,h=choosing()?664:414;
+        auto* window=findParentComponentOfClass<DocumentWindow>();
+        if(!window){setSize(w,h);return;}
+        // Only the list gets shorter on a low screen. The buttons below it stay in reach.
+        const int extraW=window->getWidth()-getWidth(),extraH=window->getHeight()-getHeight();
+        const auto next=display22::keepInside(window->getBounds().withSize(w+extraW,h+extraH),display22::connected());
+        setSize(next.getWidth()-extraW,next.getHeight()-extraH);
+        window->setTopLeftPosition(next.getPosition());
+    }
     explicit ExportDialog(Studio& s,bool stems=false):studio(s),revision(s.revision()){
         setWantsKeyboardFocus(true);
         for(auto* c:{&mode,&region,&rate,&bits}){
@@ -82,7 +152,12 @@ public:
         mode.setItemEnabled(3,std::any_of(s.project.tracks.begin(),s.project.tracks.end(),[](const auto& t){return !t.reference;}));
         mode.addItem(ko("드럼 개별 채널"),4);
         mode.setItemEnabled(4,!drumOut::stems(s.project).empty());
+        items=stem12::items(s.project);
+        for(size_t i=0;i<items.size();++i)if(items[i].kind==stem12::Item::final)picked.insert((int)i);
+        mode.addItem(ko("스템 골라 담기"),5);mode.setItemEnabled(5,!items.empty());
         mode.setSelectedId(stems?2:1,dontSendNotification);
+        mode.onChange=[this]{modeChanged();};
+        addChildComponent(list);list.setRowHeight(48);list.setColour(ListBox::backgroundColourId,panel);list.setTitle(ko("내보낼 파일"));
         addRange(ko("곡 전체 · 잔향 포함"),{});
         addRange(ko("루프 구간"),{s.project.loopStart,s.project.loopEnd});
         if(!s.arrangement.selectionBeats().isEmpty())addRange(ko("눈금 선택 범위"),s.arrangement.selectionBeats());
@@ -111,6 +186,7 @@ public:
         const int col=(w-12)/3;
         wav.setBounds(140,165,col,31);flac.setBounds(146+col,165,col,31);mp3.setBounds(152+2*col,165,col,31);
         rate.setBounds(140,208,(w-8)/2,32);bits.setBounds(rate.getRight()+8,208,(w-8)/2,32);
+        list.setBounds(24,350,getWidth()-48,jmax(40,getHeight()-350-66));
         go.setBounds(getWidth()-190,getHeight()-53,166,33);cancel.setBounds(go.getX()-98,go.getY(),88,33);
     }
     void paint(Graphics& g)override{
@@ -128,7 +204,10 @@ public:
         g.setColour(line);g.drawHorizontalLine(257,24,getWidth()-24);
         auto duration=timeText(start)+ko("   —   ")+timeText(end)+"       "+ko("길이   ")+timeText(end-start);
         text(duration,{24,269,getWidth()-48,26},accent);
-        text(mode.getSelectedId()==4?ko("채널 FX까지 담습니다. 키트 스템과 함께 쓰면 같은 소리가 두 번 합쳐집니다."):
+        const bool twice=choosing()&&std::any_of(picked.begin(),picked.end(),[this](int i){return !shared(i).isEmpty();});
+        if(choosing())text(twice?ko("겹치는 파일이 있습니다. 함께 합치면 같은 소리가 커집니다."):
+            ko("최종만 모두 합치면 Master FX 앞의 믹스와 같습니다."),{24,297,getWidth()-48,22},twice?warning:ink,14);
+        else text(mode.getSelectedId()==4?ko("채널 FX까지 담습니다. 키트 스템과 함께 쓰면 같은 소리가 두 번 합쳐집니다."):
             mode.getSelectedId()==3?ko("Direct · Bus · Reverb를 따로 저장합니다. Master FX는 제외됩니다."):
             mode.getSelectedId()==2?ko("트랙마다 한 파일로 저장합니다. Master FX는 제외됩니다."):
             ko("현재 믹서와 Master FX 설정이 반영됩니다."),{24,297,getWidth()-48,22},ink,14);
@@ -146,6 +225,9 @@ void Studio::exportAudio(){showExportDialog(false);}
 void Studio::showExportDialog(bool stems){
     if(exporting||audio.isRecording()||audio.midiRecording())return;
     openUtility(String::fromUTF8("오디오 내보내기"),makeExportDialog(*this,stems));
-    settingsWindow->setResizable(false,false);settingsWindow->getContentComponent()->grabKeyboardFocus();
+    settingsWindow->setResizable(false,false);
+    // The window comes back at its last size, which can be that of the stem list.
+    if(auto* dialog=dynamic_cast<ExportDialog*>(settingsWindow->getContentComponent()))dialog->fit();
+    settingsWindow->getContentComponent()->grabKeyboardFocus();
 }
 }

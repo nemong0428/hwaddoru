@@ -248,7 +248,7 @@ class Panel final:public Component,private Timer{
            (studio.audio.isPlaying()!=(play.getButtonText()==ko("정지")))||
            (t&&shown&&t->space!=shown->wet))sync();
         if(!t||!isShowing()||!enabled)return;
-        const auto level=jlimit(0.f,1.f,1.f+Decibels::gainToDecibels(studio.audio.trackLevel(studio.mixerRow()),-54.f)/54.f);
+        const auto level=jlimit(0.f,1.f,1.f+Decibels::gainToDecibels(studio.mixerLevel(),-54.f)/54.f);
         float nextMeter=jmax(level,meter-.055f);
         if(nextMeter!=meter){meter=nextMeter;repaint(284,getHeight()-43,getWidth()-539,36);}
         const bool run=studio.audio.isPlaying();

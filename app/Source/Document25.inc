@@ -11,7 +11,7 @@ void Studio::watch25(const std::shared_ptr<AudioProcessor>& owner){
         w.trackId=t.id;
         for(int i=0;i<(int)t.inserts.size();++i)
             if(audio.effect(row,i)==owner.get()){w.slotId=t.inserts[(size_t)i].uid;break;}
-        if(row>=0)for(int c=0;c<(int)t.channels.size();++c)for(int i=0;i<(int)t.channels[(size_t)c].inserts.size();++i)
+        for(int c=0;c<(int)t.channels.size();++c)for(int i=0;i<(int)t.channels[(size_t)c].inserts.size();++i)
             if(audio.effect(drumOut::engineIndex(project,row,c),i)==owner.get())w.slotId=t.channels[(size_t)c].inserts[(size_t)i].uid;
     }
     w.fingerprint=w.input?w.input->serial.load():isolate22::editSerial25(owner.get());

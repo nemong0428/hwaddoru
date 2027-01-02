@@ -58,6 +58,12 @@ inline Rect safeArea(Rect area){
     // even on displays with a negative logical origin or a top-aligned Dock.
     return area.withTrimmedTop(32).reduced(4);
 }
+// A window that changed its own size: kept on its screen, moved no more than needed.
+inline Rect keepInside(Rect window,const Layout& screens){
+    const auto screen=bestOverlap(window,screens);
+    const auto area=screen.valid()?safeArea(screen.area):Rect();
+    return area.isEmpty()?window:window.withSize(juce::jmin(window.getWidth(),area.getWidth()),juce::jmin(window.getHeight(),area.getHeight())).constrainedWithin(area);
+}
 inline Rect place(Rect window,Screen previous,const Layout& screens,int minW,int minH,int maxW,int maxH){
     if(screens.empty()||window.isEmpty())return {};
     Screen target;

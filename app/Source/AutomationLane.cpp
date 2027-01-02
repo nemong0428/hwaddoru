@@ -1,5 +1,6 @@
 #include "Studio.h"
-#include "BusRouting.h"
+#include "BusEdit12.h"
+#include "Notice12.h"
 #include "FxPicker.h"
 #include "AutomationOverview18.h"
 #include "FxGestures.h"
@@ -24,10 +25,12 @@ String valueLabel(int target,float v){
 class AutomationLane final:public Component,public SettableTooltipClient,private Timer {
     Studio& s;
     Arrangement& a;
-    bool master=false;
-    TextButton mode{"Master"},overview{ko("전체 레인")};
-    Track* sourceTrack()const{return master?&s.project.master:s.track();}
-    std::array<std::unique_ptr<FxGestures>,8> listeners;
+    Place12 place=Place12::track;
+    TextButton mode{ko("트랙")},overview{ko("전체 레인")};
+    bool master()const{return place==Place12::master;}
+    int bus()const{return jmax(-1,(int)place);}
+    Track* sourceTrack()const{return s.placeTrack(place);}
+    std::array<std::unique_ptr<FxGestures>,limits21::inserts> listeners;
     std::optional<FxBinding> learned;
     int fxSlot=-1,fxParam=-1;
     bool changedKnob=false;
@@ -38,9 +41,9 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
             detach();return;
         }
         auto& rack=sourceTrack()->inserts;
-        for(int i=0;i<8;++i){
+        for(int i=0;i<limits21::inserts;++i){
             auto& tap=listeners[(size_t)i];
-            auto p=i<(int)rack.size()?s.audio.effectHandle(master?-1:s.selectedTrack,i):nullptr;
+            auto p=i<(int)rack.size()?s.audio.effectHandle(s.placeRow(place),i):nullptr;
             if(!p){tap.reset();continue;}
             if(!tap||tap->plugin!=p||tap->slot!=rack[i].uid)
                 tap=std::make_unique<FxGestures>(s.audio,rack[i].uid,p);
@@ -80,7 +83,7 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
         else repaint();
     }
     void consumeGestures(){
-        for(int i=0;i<8;++i)if(listeners[i]){
+        for(int i=0;i<limits21::inserts;++i)if(listeners[i]){
             const bool idle=listeners[i]->consume([&](const auto& e){receive(i,e);});
             // A busy lock may drop an end callback on the audio thread.
             if(idle&&writing&&!latched&&fxSlot==i)releaseGesture();
@@ -145,6 +148,7 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
         if(!s.audio.isPlaying()){s.showStatus(ko("재생 중 Write 옆 슬라이더를 움직이세요."));return;}
         if(s.audio.isRecording()||s.audio.midiRecording()){s.showStatus(ko("다른 녹음을 먼저 마쳐 주세요."));return;}
         if(target>=automation::count&&automation::slotOf(*sourceTrack(),target)<0)return;
+        if(refuses(target))return;
         writing=true;take={target,s.audio.position(),0,false,{}};
         const auto& t=*sourceTrack();
         anchor=mixer?automation::at(t,target,take.start,automation::baseline(t,target)):(float)writeValue.getValue();
@@ -158,7 +162,7 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
         auto& binds=t.fxBindings;
         auto slot=std::find_if(t.inserts.begin(),t.inserts.end(),[&](auto& x){return x.uid==choice.slot;});
         if(slot==t.inserts.end())return;
-        auto* processor=s.audio.effect(master?-1:s.selectedTrack,(int)(slot-t.inserts.begin()));
+        auto* processor=s.audio.effect(s.placeRow(place),(int)(slot-t.inserts.begin()));
         if(!processor)return;
         int idx=automation::resolve(choice,*processor);
         if(idx<0)return;
@@ -243,12 +247,16 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
         }
         std::vector<int> counts((size_t)targetCount,0);
         const int busCount=jlimit(1,limits21::buses,s.project.busCount);
-        const auto hidden=[&](int i){return master?(i>0&&i<automation::count):targetBusIndex(i)>=busCount;};
+        const auto hidden=[&](int i){return master()?(i>0&&i<automation::count):targetBusIndex(i)>=busCount||(bus()>=0&&targetBusIndex(i)==bus());};
         if(hidden(target))target=automation::level;
-        if(destinations.getNumItems()!=targetCount-(master?automation::count-1:limits21::buses-busCount)
-           ||destinations.indexOfItemId(target+1)<0
-           ||(!master && destinations.indexOfItemId(busSendTarget(busCount-1)+1)<0)
-           ||(!master && busCount<limits21::buses && destinations.indexOfItemId(busSendTarget(busCount)+1)>=0)){
+        bool same=true;
+        int shownTargets=0;
+        for(int i=0;i<targetCount;++i){
+            const bool wanted=!hidden(i);
+            shownTargets+=wanted;
+            same&=wanted==(destinations.indexOfItemId(i+1)>=0);
+        }
+        if(!same||destinations.getNumItems()!=shownTargets){
             destinations.clear(dontSendNotification);
             for(int n=0;n<targetCount;++n){
                 const int i=automation::menuTarget(n);
@@ -291,7 +299,7 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
         arm.setEnabled(connected||writing);
         writeMode.setEnabled(!writing);overview.setEnabled(!writing);
         writeValue.setEnabled(connected&&arm.getToggleState()&&!fromMixer);
-        part.setEnabled(!master&&s.clip()!=nullptr&&!writing);mode.setEnabled(!writing);
+        part.setEnabled(place==Place12::track&&s.clip()!=nullptr&&!writing);mode.setEnabled(!writing);
         if(fxSlot>=0)writeValue.setEnabled(false);
         if(c){
             if(point<0||point>=(int)c->points.size())point=0;
@@ -302,12 +310,22 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
         curve.setEnabled(!writing&&shapes.getSelectedId()==3);
         repaint();
     }
+    // A curve on the send of a bus connects the two buses, whatever its values are.
+    bool refuses(int wanted,bool muted=false){
+        const int to=targetBusIndex(wanted);
+        if(bus()<0||to<0||muted)return false;
+        const auto loop=busEdit::loopAfter(s.project,[&](Project& p){p.master.channels[(size_t)bus()].busSends[(size_t)to]=1;});
+        if(loop.isEmpty())return false;
+        s.showStatus(busEdit::refusal(loop));showNotice12(*this,busEdit::refusal(loop));
+        return true;
+    }
     int segment(const AutomationClip& c)const{return jlimit(0,(int)c.points.size()-2,point);}
     void commit(AutomationClip c,bool add=false){
         if(!sourceTrack()||s.busy()||!current())return;
         if(!fits(c,add?-1:index)){s.showStatus(ko("다른 클립과 겹치거나 편집 범위를 벗어났습니다."));return;}
         auto& t=*sourceTrack();
         if(!add&&(!active()||c==*active())){updateButtons();return;}
+        if(refuses(c.target,c.muted))return;
         s.checkpoint();chosenStart=c.start;
         if(add)t.automationClips.push_back(std::move(c));
         else t.automationClips[index]=std::move(c);
@@ -375,7 +393,7 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
             }else sampleTake();
         }
         if(!current()){
-            drag=Drag::idle;sync();repaint();
+            drag=Drag::idle;if(!sourceTrack()&&bus()>=0)selectPlace(Place12::track);sync();repaint();
         }
         if(lastTime!=s.audio.position()||offset!=a.offset||width!=a.beatWidth){
             if(!writing&&!writeValue.isMouseButtonDown()&&sourceTrack())
@@ -397,14 +415,32 @@ class AutomationLane final:public Component,public SettableTooltipClient,private
     }
 public:
     void selectSoundParameter(int parameter){
-        if(!isPositiveAndBelow(parameter,(int)automation::count)||!s.track())return;
-        finish(false);selectMaster(false);sync();
+        if(!isPositiveAndBelow(parameter,(int)automation::count)||!sourceTrack())return;
+        finish(false);sync();
         target=parameter;point=-1;chosenStart=-1;sync();repaint();
     }
-    void selectMaster(bool state){
-        if(master==state)return;
-        finish(false);detach();master=state;drag=Drag::idle;owner.clear();
-        mode.setToggleState(master,dontSendNotification);destinations.clear(dontSendNotification);
+    String placeName(Place12 p)const{
+        return p==Place12::track?ko("트랙"):p==Place12::master?String("Master"):busOut::letter((int)p);
+    }
+    void choosePlace(){
+        PopupMenu m;
+        m.addItem(1,ko("선택 트랙"),s.track()!=nullptr,place==Place12::track);
+        m.addItem(2,"Master",true,master());
+        m.addSeparator();
+        for(int k=0;k<s.project.busCount;++k){
+            const auto* t=busOut::at(s.project,k);
+            m.addItem(3+k,busOut::letter(k)+(busOut::named(s.project,k)?"   "+busOut::name(s.project,k):String())+
+                (t&&!t->automationClips.empty()?"   "+String::charToString(0x00b7)+" "+String((int)t->automationClips.size()):String()),true,bus()==k);
+        }
+        m.showMenuAsync(PopupMenu::Options().withTargetComponent(&mode),[safe=SafePointer<AutomationLane>(this)](int i){
+            if(!safe||!i||safe->s.busy()||i-3>=safe->s.project.busCount)return;
+            safe->selectPlace(i==1?Place12::track:i==2?Place12::master:busPlace(i-3));
+        });
+    }
+    void selectPlace(Place12 next){
+        if(place==next)return;
+        finish(false);detach();place=next;drag=Drag::idle;owner.clear();
+        mode.setButtonText(placeName(place));mode.setToggleState(place!=Place12::track,dontSendNotification);destinations.clear(dontSendNotification);
         target=automation::level;chosenStart=-1;point=-1;
         sync(true);repaint();
     }
@@ -472,14 +508,14 @@ public:
         sync();
         auto picker=std::make_unique<FxPicker>(s,filter,[safe=SafePointer<AutomationLane>(this),id=owner](FxBinding binding){
             if(safe&&safe->owner==id)safe->selectParameter(binding);
-        },master);
+        },place);
         if(!picker->available()){s.showStatus(ko("이 트랙에서 자동화할 수 있는 Insert 파라미터가 없습니다."));return;}
         CallOutBox::launchAsynchronously(std::move(picker),pickFx.getScreenBounds(),nullptr);
     }
     explicit AutomationLane(Studio& ownerStudio):s(ownerStudio),a(s.arrangement){
         setComponentID("automationLane");setWantsKeyboardFocus(true);
         addAndMakeVisible(overview);
-        overview.onClick=[this]{s.openUtility(ko("Automation · 전체 레인"),s.makeAutomationOverview(master));s.settingsWindow->setResizeLimits(680,360,2400,1500);};
+        overview.onClick=[this]{s.openUtility(ko("Automation · 전체 레인"),s.makeAutomationOverview(place));s.settingsWindow->setResizeLimits(680,360,2400,1500);};
         addAndMakeVisible(writeValue);writeValue.setTitle("Automation Write");
         writeValue.setSliderStyle(Slider::LinearHorizontal);
         writeValue.setTextBoxStyle(Slider::NoTextBox,false,0,0);
@@ -495,8 +531,8 @@ public:
         arm.setClickingTogglesState(true);
         arm.setColour(TextButton::buttonOnColourId,studio_ui::warning);
         arm.setColour(TextButton::textColourOnId,studio_ui::bg);
-        mode.setTooltip(ko("트랙과 Master Automation 전환"));
-        mode.onClick=[this]{selectMaster(!master);};
+        mode.setTooltip(ko("트랙 · Master · Bus Automation 선택"));
+        mode.onClick=[this]{choosePlace();};
         arm.onClick=[this]{finish(false);if(!current())sync();watch();updateButtons();};
         arm.setTooltip(ko("재생 중 레인 슬라이더, Mixer 페이더 또는 Insert 창의 노브를 드래그해 녹음합니다.\nEsc로 취소"));
         writeValue.setTooltip(ko("Write를 켜고 재생 중 드래그하세요."));
@@ -560,7 +596,7 @@ public:
             g.setColour(colour);g.setFont(FontOptions((float)size));g.drawText(displayText(text),bounds,Justification::centredLeft,true);
         };
         auto* t=sourceTrack();
-        label(latched?"HOLD":writing?"REC":master?"OUT":"TRK",{101,7,45,24},writing?warning:accent,14);
+        label(latched?"HOLD":writing?"REC":master()?"OUT":bus()>=0?"BUS":"TRK",{101,7,45,24},writing?warning:accent,14);
         if(!t)return;
         const int tx=writeValue.getRight()+9;
         if(overview.getX()-tx>=52)label(learned?learned->name:t->name,{tx,7,overview.getX()-tx-4,24},t->colour,15);
@@ -758,28 +794,30 @@ void Studio::editAutomationTrack(int ti){
         addAndMakeVisible(*automationLane);resized();
         automationButton.setToggleState(true,dontSendNotification);
     }
-    if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get()))lane->selectMaster(false);
+    if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get()))lane->selectPlace(Place12::track);
     automationLane->grabKeyboardFocus();
 }
-void Studio::openMasterAutomation(){
-    if(busy())return;
+void Studio::openMasterAutomation(){openPlaceAutomation(Place12::master);}
+void Studio::openBusAutomation(int bus){openPlaceAutomation(busPlace(bus));}
+void Studio::openPlaceAutomation(Place12 place){
+    if(busy()||!placeTrack(place))return;
     if(!automationLane){
         automationLane=std::make_unique<AutomationLane>(*this);
         addAndMakeVisible(*automationLane);resized();
         automationButton.setToggleState(true,dontSendNotification);
     }
-    if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get()))lane->selectMaster(true);
+    if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get()))lane->selectPlace(place);
     automationLane->grabKeyboardFocus();
 }
 void Studio::editSoundAutomation(int parameter){
-    if(!track()||busy())return;
-    editAutomationTrack(selectedTrack);
+    if(!mixerTrack()||busy())return;
+    if(mixerBus()>=0)openBusAutomation(mixerBus());else editAutomationTrack(selectedTrack);
     if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get()))lane->selectSoundParameter(parameter);
     if(auto* top=getTopLevelComponent();top&&top->isShowing())top->toFront(true);
 }
-void Studio::openFxAutomation(int slot,bool master){
-    if((!track()&&!master)||busy())return;
-    if(master)openMasterAutomation();else editAutomationTrack(selectedTrack);
+void Studio::openFxAutomation(int slot,Place12 place){
+    if(!placeTrack(place)||busy())return;
+    if(place==Place12::track)editAutomationTrack(selectedTrack);else openPlaceAutomation(place);
     if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get()))lane->openPicker(slot);
 }
 float automation::monitor22(Component* lane,const Track& track,int parameter,double beat){
@@ -791,7 +829,7 @@ bool Studio::writeMixerValue(const String& id,int target,float value){
     if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get()))return lane->fromFader(id,target,value);
     return false;
 }
-Component* Studio::makeAutomationOverview(bool master){return new AutomationOverview(*this,master);}
+Component* Studio::makeAutomationOverview(Place12 place){return new AutomationOverview(*this,place);}
 void Studio::endMixerWrite(){
     if(auto* lane=dynamic_cast<AutomationLane*>(automationLane.get())){
         lane->endFader();

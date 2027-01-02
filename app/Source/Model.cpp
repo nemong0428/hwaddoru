@@ -236,9 +236,9 @@ bool flatXml(const String& xml){
     for(auto* c=xml.toRawUTF8();*c;++c)if(*c=='<'&&(c[1]=='!'||++tags>16))return false;
     return true;
 }
-bool readRack(const var& value,std::vector<EffectSlot>& rack,bool allowSidechain=false){
+bool readRack(const var& value,std::vector<EffectSlot>& rack,int most,bool allowSidechain=false){
     if(value.isVoid())return true;
-    auto* rows=value.getArray();if(!rows||rows->size()>8)return false;
+    auto* rows=value.getArray();if(!rows||rows->size()>most)return false;
     for(const auto& x:*rows){
         if(!x.isObject()||x["state"].toString().length()>maxStateLength||!flatXml(x["xml"].toString()))return false;
         rack.push_back({x["xml"].toString(),x["state"].toString(),(bool)x["bypass"],
@@ -279,6 +279,25 @@ int Project::validateSidechains(){
     // A kit channel can key other tracks like a track of its own.
     for(const auto& t:tracks)if(!t.reference)for(const auto& c:t.channels)
         if(!index.emplace(c.id,&c).second)index[c.id]=nullptr;
+    // A bus may hear tracks, pads and other buses. Nothing but a bus can hear a bus.
+    for(int k=0;k<(int)master.channels.size();++k){
+        auto& t=master.channels[(size_t)k];
+        const auto source=[&](const String& id){
+            if(busOut::index(id)>=0)return busOut::keySource(*this,k,id);
+            const auto i=index.find(id);
+            return id.isNotEmpty()&&i!=index.end()&&i->second&&!i->second->reference;
+        };
+        std::set<String> seen{t.sidechainId};
+        std::erase_if(t.sidechainExtra,[&](const auto& id){
+            if(!source(id)||!seen.insert(id).second){++disconnected;return true;}
+            return false;
+        });
+        if(source(t.sidechainId))continue;
+        if(t.sidechainId.isNotEmpty())++disconnected;
+        if(!t.sidechainExtra.empty()){
+            t.sidechainId=t.sidechainExtra.front();t.sidechainExtra.erase(t.sidechainExtra.begin());
+        }else t.disconnectSidechain();
+    }
     for(auto& t:tracks){
         auto source=[&](const String& id)->const Track*{
             auto i=index.find(id);
@@ -324,6 +343,7 @@ String legalTitle(const String& name){
 double Project::endBeat(bool includeReference) const {
     double end = 0;
     for(const auto& c:master.automationClips)end=jmax(end,c.start+c.length);
+    for(const auto& bus:master.channels)for(const auto& c:bus.automationClips)end=jmax(end,c.start+c.length);
     for (const auto& t : tracks) { if(!includeReference&&t.reference)continue; for(const auto& c:t.automationClips)end=jmax(end,c.start+c.length); for (const auto& c : t.clips) end = jmax(end, c.start + c.length); for(const auto& c:t.audioClips) end=jmax(end,c.start+audioLength(c)); }
     // Include e.g. a pedal release beyond the last note. An unassigned lane
     // should not append silence to a bounce.
@@ -653,6 +673,48 @@ static bool requiresV22(const Project& p){
             });
     });
 }
+// Everything 1.2 stores.
+static bool requiresV23(const Project& p){
+    if(busOut::used(p)||!p.cues.empty()||p.master.inserts.size()>limits21::legacyInserts)return true;
+    bool found=false;
+    drumOut::each(p.tracks,[&](const Track& t){
+        found|=t.inserts.size()>limits21::legacyInserts||t.reverbMute||
+            std::any_of(t.sendMute.begin(),t.sendMute.end(),[](bool b){return b;});
+    });
+    return found;
+}
+static var encodeCues(const Project& p){
+    Array<var> rows;
+    for(const auto& cue:p.cues){
+        auto row=object();
+        put(row,"id",cue.id);put(row,"name",cue.name);put(row,"mute",cue.mute);put(row,"click",cue.click);
+        put(row,"level",cue.level);put(row,"clickLevel",cue.clickLevel);
+        Array<var> levels;
+        for(const auto& [id,v]:cue.tracks)levels.add(Array<var>{id,v.gain,v.pan});
+        put(row,"tracks",levels);rows.add(row);
+    }
+    return rows;
+}
+static bool decodeCues(const var& value,Project& p){
+    if(value.isVoid())return true;
+    const auto* rows=value.getArray();
+    if(!rows||rows->size()>limits21::cues)return false;
+    for(const auto& row:*rows){
+        const auto* levels=row["tracks"].getArray();
+        if(!row.isObject()||!row["id"].isString()||row["id"].toString().isEmpty()||row["id"].toString().length()>96||
+           !levels||levels->size()>limits21::rows)return false;
+        auto& cue=p.cues.emplace_back();
+        cue.id=row["id"].toString();cue.name=str(row,"name",{}).substring(0,64);
+        cue.mute=(bool)row.getProperty("mute",true);cue.click=(bool)row["click"];
+        cue.level=(float)num(row,"level",.5,0,1.5);cue.clickLevel=(float)num(row,"clickLevel",.5,0,1.5);
+        for(const auto& v:*levels){
+            if(!v.isArray()||v.size()!=3||!v[0].isString()||v[0].toString().length()>4096)return false;
+            for(int k=1;k<3;++k)if(!(v[k].isDouble()||v[k].isInt())||!std::isfinite((double)v[k]))return false;
+            cue.tracks[v[0].toString()]={jlimit(0.f,1.5f,(float)v[1]),jlimit(-1.f,1.f,(float)v[2])};
+        }
+    }
+    return true;
+}
 var encode(const Project& p) {
 
     // Retain v14/v15 interchange without independent tracks. Older readers
@@ -661,7 +723,8 @@ var encode(const Project& p) {
     const bool curves25=std::any_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){return t.velocityCurve25!=1.f;});
     const bool hasKit=std::any_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){return t.instrument=="drumsampler";});
     const bool eleven=requiresV22(p);
-    const bool newest=eleven||hasKit||curves25||p.tracks.size()>256||p.controlTracks.size()>256||mixed(p.master)||std::any_of(p.tracks.begin(),p.tracks.end(),mixed);
+    const bool twelve=requiresV23(p);
+    const bool newest=twelve||eleven||hasKit||curves25||p.tracks.size()>256||p.controlTracks.size()>256||mixed(p.master)||std::any_of(p.tracks.begin(),p.tracks.end(),mixed);
     const bool modern=newest||requiresV18(p),extended=modern||requiresV17(p);
     const int width=modern?limits21::buses:extended?limits21::v17Buses:limits21::legacyBuses;
     const int nativeTargets=modern?automation::count:extended?24:20;
@@ -718,6 +781,8 @@ var encode(const Project& p) {
         put(tv,"makeupDb",t.makeupDb);
         put(tv,"inserts",encodeRack(t.inserts,true));put(tv,"frozen",t.frozenFile);put(tv,"freezeStamp",t.freezeStamp);put(tv,"bus",t.bus);put(tv,"send",t.send);put(tv,"reference",t.reference);put(tv,"gatePedal",t.gatePedal);put(tv,"midiChannel",t.midiChannel);put(tv,"pluginXml",t.pluginXml); put(tv,"pluginState",t.pluginState);
         put(tv,"busSends",busValues(t.busSends,width));put(tv,"sendPre",busValues(t.sendPre,width));put(tv,"reverbPre",t.reverbPre);
+        if(std::any_of(t.sendMute.begin(),t.sendMute.end(),[](bool b){return b;}))put(tv,"sendMute",busValues(t.sendMute,width));
+        if(t.reverbMute)put(tv,"reverbMute",true);
         put(tv,"sidechainId",t.sidechainId);put(tv,"sidechainDb",t.sidechainDb);
         put(tv,"sidechainPost",t.sidechainPost);put(tv,"sidechainComp",t.sidechainComp);
         put(tv,"colour",t.colour.toString()); put(tv,"gain",t.gain); put(tv,"pan",t.pan);
@@ -771,9 +836,21 @@ var encode(const Project& p) {
         return tv;
     };
     for(const auto& t:p.tracks)tracks.add(writeTrack(writeTrack,t));
+    if(busOut::used(p)){
+        int count=(int)p.master.channels.size();
+        while(busOut::neutral(p.master.channels[(size_t)count-1],count-1))--count;
+        Array<var> strips;
+        for(int k=0;k<count;++k){
+            auto row=writeTrack(writeTrack,p.master.channels[(size_t)k]);
+            if(p.master.channels[(size_t)k].fxReturn)put(row,"fxReturn",true);
+            strips.add(row);
+        }
+        put(v,"busStrips",strips);
+    }
+    if(!p.cues.empty())put(v,"cues",encodeCues(p));
     if(extended||!p.controlTracks.empty()){
         put(v,"controlTracks",encodeControlTracks(p));
-        version=eleven?22:hasKit?21:curves25?20:newest?19:modern?18:extended?17:16;
+        version=twelve?23:eleven?22:hasKit?21:curves25?20:newest?19:modern?18:extended?17:16;
     }
     put(v,"masterEq",writeParametricEq(p.masterEq));
     put(v,"tracks",tracks);put(v,"metronome",p.metronome);put(v,"masterGain",p.master.gain); put(v,"version",version);
@@ -819,10 +896,11 @@ String freezeSignature(const Project& p,const Track& t){
     uint64_t hash=14695981039346656037ull;auto* bytes=(const unsigned char*)stream.getData();for(size_t i=0;i<stream.getDataSize();++i){hash^=bytes[i];hash*=1099511628211ull;}return String::toHexString((int64)hash);
 }
 Result decode(const var& v, Project& dest) {
-    if(!v.isObject() || v["format"].toString() != "Hwaddoru" || !v["version"].isInt() || ((int)v["version"] < 1 || (int)v["version"] > 22))
+    if(!v.isObject() || v["format"].toString() != "Hwaddoru" || !v["version"].isInt() || ((int)v["version"] < 1 || (int)v["version"] > 23))
         return Result::fail(tr("This is not a supported Hwaddoru project."));
     const bool v14=(int)v["version"]>=14,v17=(int)v["version"]>=17;
-    const bool v18=(int)v["version"]>=18;
+    const bool v18=(int)v["version"]>=18,v23=(int)v["version"]>=23;
+    const int slots=v23?limits21::inserts:limits21::legacyInserts;
     const int width=v18?limits21::buses:v17?limits21::v17Buses:limits21::legacyBuses;
     const int oldCount=v18?automation::count:v17?24:v14?20:13;
     const bool routing=(int)v["version"]>=7, advanced=(int)v["version"]>=8;
@@ -871,7 +949,7 @@ Result decode(const var& v, Project& dest) {
              [](const auto& c){return c.target!=automation::level&&c.target<automation::count;}))
             return Result::fail(String::fromUTF8("Master Automation 데이터가 올바르지 않습니다."));
     }
-    if(!readRack(v["masterInserts"],p.master.inserts))return Result::fail(String::fromUTF8("Master FX 설정이 올바르지 않습니다."));
+    if(!readRack(v["masterInserts"],p.master.inserts,slots))return Result::fail(String::fromUTF8("Master FX 설정이 올바르지 않습니다."));
     readBusValues(v["busLevels"],p.busLevels,0,2);
     readBusFlags(v["folded"],p.folded);
     const bool v9=(int)v["version"]>=9;
@@ -932,7 +1010,7 @@ Result decode(const var& v, Project& dest) {
         }
         const auto id=tv["id"].toString();
         if(id.isNotEmpty() && id.length()<=4096)t.id=id;
-        if(!readRack(tv["inserts"],t.inserts,routing))return Result::fail(String::fromUTF8("트랙 FX 데이터가 올바르지 않습니다."));
+        if(!readRack(tv["inserts"],t.inserts,slots,routing))return Result::fail(String::fromUTF8("트랙 FX 데이터가 올바르지 않습니다."));
         if(v17&&((int)tv["bus"]<0||(int)tv["bus"]>width))return Result::fail(String::fromUTF8("트랙 출력 설정이 올바르지 않습니다."));
         t.bus=(int)num(tv,"bus",0,0,width);t.send=(float)num(tv,"send",0,0,1);t.reference=(bool)tv["reference"];t.gatePedal=(bool)tv["gatePedal"];t.frozenFile=tv["frozen"].toString();t.freezeStamp=str(tv,"freezeStamp",{});
         if(t.sendsOnly)t.bus=0;
@@ -963,6 +1041,7 @@ Result decode(const var& v, Project& dest) {
             readBusValues(tv["busSends"],t.busSends,0,1);
             readBusFlags(tv["sendPre"],t.sendPre);
             t.reverbPre=(bool)tv.getProperty("reverbPre",false);
+            if(v23){readBusFlags(tv["sendMute"],t.sendMute);t.reverbMute=(bool)tv.getProperty("reverbMute",false);}
             t.sidechainId=tv["sidechainId"].toString();
             t.sidechainDb=(float)num(tv,"sidechainDb",0,-36,24);
             t.sidechainPost=(bool)tv.getProperty("sidechainPost",false);
@@ -1096,18 +1175,33 @@ Result decode(const var& v, Project& dest) {
     for(const auto& tv:*v["tracks"].getArray())if(auto r=readTrack(readTrack,tv,p.tracks);r.failed())return r;
     if((int)p.tracks.size()+drumOut::count(p)>limits21::tracks)
         return Result::fail(tr("Invalid track list (maximum 512 tracks)."));
+    if(v23&&v.hasProperty("busStrips")){
+        const auto* rows=v["busStrips"].getArray();
+        if(!rows||rows->size()>limits21::buses)return Result::fail(String::fromUTF8("Bus 채널 데이터가 올바르지 않습니다."));
+        p.master.channels.reserve(limits21::buses);
+        for(const auto& row:*rows){
+            if(auto r=readTrack(readTrack,row,p.master.channels);r.failed())return r;
+            auto& strip=p.master.channels.back();
+            busOut::normalise(strip,(int)p.master.channels.size()-1);
+            strip.fxReturn=(bool)row.getProperty("fxReturn",false);
+        }
+        busOut::mirror(p);
+    }
+    if(v23&&!decodeCues(v["cues"],p))return Result::fail(String::fromUTF8("헤드폰 믹스 데이터가 올바르지 않습니다."));
     // Resolve forward references only once all tracks have loaded. Validate before
     // assigning fresh IDs so ambiguous keys never resolve to an arbitrary track.
     if((int)v["version"]>=16){
         if(auto r=decodeControlTracks(p,v["controlTracks"],controlCount);r.failed())return r;
     }else if(v.hasProperty("controlTracks"))return Result::fail(tr("MIDI 컨트롤 트랙에는 프로젝트 형식 16이 필요합니다."));
     p.validateSidechains();
+    if(!p.master.channels.empty()&&!BusRouting(p).valid)
+        return Result::fail(String::fromUTF8("Bus 연결이 순환합니다 · ")+BusRouting::loopText(p));
     p.busCount=jmax(p.busCount,minimumBusCount22(p));
     if(std::none_of(p.tracks.begin(),p.tracks.end(),[](const Track& t){return t.reference;}))
         p.listenReference=false;
     StringArray ids{p.master.id};
     for(auto& t:p.tracks){
-        if(ids.contains(t.id))t.id=Uuid().toString();
+        if(ids.contains(t.id)||busOut::index(t.id)>=0)t.id=Uuid().toString();
         ids.add(t.id);
     }
     for(auto& t:p.tracks)for(auto& c:t.channels){
@@ -1373,7 +1467,7 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
         return std::any_of(rack.begin(),rack.end(),[](const EffectSlot& fx){return fx.state.length()>maxStateLength;});
     };
     const auto validRack23=[](const auto& rack){
-        if(rack.size()>8)return false;
+        if(rack.size()>limits21::inserts)return false;
         for(size_t i=0;i<rack.size();++i){
             if(!(rack[i].wet>=0.f&&rack[i].wet<=1.f))return false;
             if(rack[i].parallelNext&&(i+1==rack.size()||rack[i+1].parallelNext))return false;
@@ -1383,7 +1477,7 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
     const auto badRack=[&](const Track& t){
         return !validRack23(t.inserts)||std::any_of(t.channels.begin(),t.channels.end(),[&](auto& c){return !validRack23(c.inserts);});
     };
-    if(!validRack23(saved.master.inserts)||std::any_of(saved.tracks.begin(),saved.tracks.end(),badRack))
+    if(!validRack23(saved.master.inserts)||badRack(saved.master)||std::any_of(saved.tracks.begin(),saved.tracks.end(),badRack))
         return Result::fail(juce::String::fromUTF8("Insert의 병렬 연결 또는 Wet 값을 확인하세요."));
     size_t pointCount22=0;
     if(saved.busCount<1||saved.busCount>limits21::buses)return Result::fail(String::fromUTF8("Bus 개수가 올바르지 않습니다."));
@@ -1430,8 +1524,8 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
     for(const auto& f:saved.collapsedFolders)if(!validFolder(f))return Result::fail(tr("폴더 이름 또는 경로가 너무 깁니다."));
     if(!BusRouting(saved).valid)return Result::fail(String::fromUTF8("Bus 연결이 올바르지 않습니다."));
     if(auto r=validateControlTracks(saved);r.failed())return r;
-    for(const auto& t:saved.tracks)if(!automation::valid(t))return Result::fail(String::fromUTF8("Automation Clip 범위를 확인하세요."));
-    if(oversized(saved.master.inserts))return Result::fail(tr("Plugin state is too large."));
+    for(const auto* list:{&saved.tracks,&saved.master.channels})for(const auto& t:*list)if(!automation::valid(t))return Result::fail(String::fromUTF8("Automation Clip 범위를 확인하세요."));
+    if(oversized(saved.master.inserts)||std::any_of(saved.master.channels.begin(),saved.master.channels.end(),[&](auto& c){return oversized(c.inserts);}))return Result::fail(tr("Plugin state is too large."));
     for(const auto& t:saved.tracks)
         if(t.pluginState.length()>maxStateLength||oversized(t.inserts)||
            std::any_of(t.channels.begin(),t.channels.end(),[&](auto& c){return oversized(c.inserts);}))
@@ -1483,6 +1577,14 @@ Result commit27(const File& f,const Project& saved,Project* verified,const var& 
            t.pluginXml!=r.pluginXml||t.sidechainId!=r.sidechainId||t.sidechainExtra!=r.sidechainExtra||
            t.outputSourceId!=r.outputSourceId||t.outputPair!=r.outputPair)return invalid();
     }
+    for(size_t i=0;i<saved.master.channels.size();++i){
+        const auto& t=saved.master.channels[i];
+        if(i>=loaded.master.channels.size()){if(!busOut::neutral(t,(int)i))return invalid();continue;}
+        const auto& r=loaded.master.channels[i];
+        if(t.name!=r.name||t.inserts.size()!=r.inserts.size()||t.automationClips.size()!=r.automationClips.size()||
+           t.fxBindings!=r.fxBindings||t.busSends!=r.busSends||t.sidechainId!=r.sidechainId)return invalid();
+    }
+    if(loaded.cues!=saved.cues||loaded.master.inserts.size()!=saved.master.inserts.size())return invalid();
     for(size_t i=0;i<saved.controlTracks.size();++i)if(loaded.controlTracks[i].targetId!=saved.controlTracks[i].targetId)return invalid();
     if(checked.isArray())if(auto r=embedded::unpack(loaded,checked);r.failed())return r;
     if(verified)resolveMedia27(f,loaded);

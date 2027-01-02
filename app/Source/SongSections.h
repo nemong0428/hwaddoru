@@ -3,6 +3,7 @@
 #include "Mpe22.h"
 #include "Patterns.h"
 #include "Folders21.h"
+#include "BusStrips.h"
 #include <map>
 #include <optional>
 
@@ -150,12 +151,17 @@ inline double stop(const Project&,const Clip& c){return c.start+c.length;}
 inline double stop(const Project&,const AutomationClip& c){return c.start+c.length;}
 inline double stop(const Project& p,const AudioClip& c){return c.start+p.audioLength(c);}
 
+// The tracks, then the Master, then the strips of the buses.
+inline size_t rows(const Project& p){return p.tracks.size()+1+p.master.channels.size();}
+template<class P> auto& rowAt(P& p,size_t i){
+    return i<p.tracks.size()?p.tracks[i]:i==p.tracks.size()?p.master:p.master.channels[i-p.tracks.size()-1];
+}
 inline Error copy(const Project& p,Range r,SongClipboard& result,bool moving=false){
     const double a=r.getStart(),b=r.getEnd();
     if(a<0||b>65536+eps||!before(a,b))return Error::range;
     SongClipboard block;block.length=b-a;
-    for(size_t i=0;i<=p.tracks.size();++i){
-        const auto& t=i==p.tracks.size()?p.master:p.tracks[i];
+    for(size_t i=0;i<rows(p);++i){
+        const auto& t=rowAt(p,i);
         SongClipboard::Row row;
         auto slice=[&](const auto& src,auto& dst){
             for(const auto& c:src){
@@ -230,7 +236,7 @@ inline Error check(const Project& p){
     };
     if(p.loopEnd>65536||p.loopStart>65532||!checkEvents(p.tempos)||!checkEvents(p.meters)||!checkEvents(p.markers))
         return Error::range;
-    if(!automation::valid(p.master))return Error::capacity;
+    if(!automation::valid(p.master)||!std::all_of(p.master.channels.begin(),p.master.channels.end(),[](auto& t){return automation::valid(t);}))return Error::capacity;
     size_t notes=0,events=0,expressions=0;
     if(p.tracks.size()>limits21::tracks||p.controlTracks.size()>limits21::tracks)return Error::capacity;
     for(const auto& lane:p.controlTracks){
@@ -263,7 +269,7 @@ inline Error splice(const Project& p,Project& out,Range remove,double insert,
     const double a=remove.getStart(),b=remove.getEnd();
     if(a<0||b>65536+eps||a+insert>65536+eps||insert<0||(!before(a,b)&&insert==0))return Error::range;
     if(in)for(const auto& pair:in->rows)
-        if(pair.first!=p.master.id&&std::none_of(p.tracks.begin(),p.tracks.end(),[&](auto& t){return t.id==pair.first;}))
+        if(pair.first!=p.master.id&&!busOut::at(p,busOut::index(pair.first))&&std::none_of(p.tracks.begin(),p.tracks.end(),[&](auto& t){return t.id==pair.first;}))
             return Error::missing;
     if(in)for(const auto& pair:in->controllerEvents)
         if(std::none_of(p.controlTracks.begin(),p.controlTracks.end(),[&](const auto& lane){return lane.id==pair.first;}))
@@ -291,9 +297,9 @@ inline Error splice(const Project& p,Project& out,Range remove,double insert,
             dst.push_back(e);
         }
     }
-    for(size_t index=0;index<=p.tracks.size();++index){
-        const auto& src=index==p.tracks.size()?p.master:p.tracks[index];
-        auto& t=index==p.tracks.size()?out.master:out.tracks[index];
+    for(size_t index=0;index<rows(p);++index){
+        const auto& src=rowAt(p,index);
+        auto& t=rowAt(out,index);
         const SongClipboard::Row* row=nullptr;
         if(in){
             auto it=in->rows.find(src.id);

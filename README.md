@@ -38,10 +38,10 @@
 | **Layer** | 한 트랙에 음색을 네 개까지 겹치고 음역과 Velocity로 나누기 |
 | **녹음** | 테이크 녹음과 Comp, 여러 입력 동시 녹음. 루프를 돌리며 MIDI 덧녹음, 교체, 회차별 테이크 |
 | **오디오 편집** | Warp, Slice, Time Stretch, Formant, 스펙트럼 편집과 노이즈 감소 |
-| **Mixer** | Bus 최대 16개, Send, Sidechain, 트랙별 Insert 8개, 믹스 A/B와 레퍼런스 비교 |
+| **Mixer** | Bus 최대 16개를 트랙처럼 EQ, Insert, Automation으로 믹싱. Send, Sidechain, 트랙·Bus별 Insert 32개, 신호 경로 표시, 헤드폰 믹스, 믹스 A/B와 레퍼런스 비교 |
 | **Automation** | Touch, Latch, Trim 기록과 MIDI Learn |
 | **플러그인** | VST® 3 악기와 이펙트를 독립 프로세스에서 실행 |
-| **내보내기** | WAV, FLAC, MP3와 트랙별·Bus별·드럼 채널별 스템 |
+| **내보내기** | WAV, FLAC, MP3와 트랙별·Bus별·드럼 채널별 스템. 필요한 스템만 골라 저장 |
 
 <table>
   <tr>

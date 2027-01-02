@@ -122,7 +122,7 @@ bool validPlugin(const String& xml, bool instrument) {
 }
 
 bool valid(const Track& t, int kind) {
-    if (kind<voice || kind>soundFx || t.inserts.size()>8 || !validState(t.pluginState) ||
+    if (kind<voice || kind>soundFx || t.inserts.size()>limits21::inserts || !validState(t.pluginState) ||
         !t.clips.empty() || !t.audioClips.empty() || !t.automationClips.empty() || t.frozenFile.isNotEmpty()) return false;
     if (kind==voice && t.instrument=="audio") return false;
     for (const auto& layer:t.layers) if (!layer.validResponse() || !validState(layer.state)) return false;
@@ -132,7 +132,7 @@ bool valid(const Track& t, int kind) {
     for (auto& fx : t.inserts) if (!validPlugin(fx.xml,false) || !validState(fx.state)) return false;
     if (t.channels.size()>(size_t)drumOut::perKit || (kind!=channel && !t.channels.empty())) return false;
     for (auto& c : t.channels) {
-        if (c.inserts.size()>8) return false;
+        if (c.inserts.size()>limits21::inserts) return false;
         for (auto& fx : c.inserts) if (!validPlugin(fx.xml,false) || !validState(fx.state)) return false;
     }
     return true;
@@ -160,10 +160,11 @@ void copySound(Track& dst,const Track& src){
 }
 Result capture(const Project& p, int ti, int kind, int index, Track& out) {
     const bool master=ti==-1;
-    if (kind<voice || kind>soundFx || (master && (usesInstrument(kind)||kind==soundFx)) ||
-        (!master && !isPositiveAndBelow(ti,(int)p.tracks.size())))
+    const auto* bus=ti<-1 ? busOut::at(p,-2-ti) : nullptr;
+    if (kind<voice || kind>soundFx || (master && (usesInstrument(kind)||kind==soundFx)) || (bus && usesInstrument(kind)) ||
+        (!master && !bus && !isPositiveAndBelow(ti,(int)p.tracks.size())))
         return Result::fail(ko("프리셋을 저장할 트랙을 선택하세요."));
-    const auto* t=master ? nullptr : &p.tracks[(size_t)ti];
+    const auto* t=master ? nullptr : bus ? bus : &p.tracks[(size_t)ti];
     if (usesInstrument(kind) && t->frozenFile.isNotEmpty())
         return Result::fail(ko("먼저 트랙의 Freeze를 해제하세요."));
     const auto& rack=master ? p.master.inserts : t->inserts;
@@ -244,9 +245,12 @@ Result localise(Track& stored, const KnownPluginList& list) {
 Result merge(Project& p, int ti, const Track& stored, int kind, int index) {
     if (!valid(stored,kind)) return Result::fail(ko("프리셋 형식이 올바르지 않습니다."));
     bool master=ti==-1;
-    if ((!master && !isPositiveAndBelow(ti,(int)p.tracks.size())) || (master && (usesInstrument(kind)||kind==soundFx)))
+    // Below the Master are the buses: -2 is Bus A.
+    Track* bus=ti<-1 && -2-ti<p.busCount ? &busOut::strip(p,-2-ti) : nullptr;
+    if ((!master && !bus && !isPositiveAndBelow(ti,(int)p.tracks.size())) || (master && (usesInstrument(kind)||kind==soundFx)) ||
+        (bus && usesInstrument(kind)))
         return Result::fail(ko("적용할 트랙을 선택하세요."));
-    auto* t=master ? nullptr : &p.tracks[(size_t)ti];
+    auto* t=master ? nullptr : bus ? bus : &p.tracks[(size_t)ti];
     if(kind==soundFx){
         copySound(*t,stored);
         return Result::ok();
@@ -269,7 +273,7 @@ Result merge(Project& p, int ti, const Track& stored, int kind, int index) {
             return Result::fail(ko("개별 채널은 키트마다 32개, 트랙과 합쳐 512개까지"));
     }
     Rack& rack=master ? p.master.inserts : t->inserts;
-    if (kind==slot && (index<0 || index>(int)rack.size() || index>=8))
+    if (kind==slot && (index<0 || index>(int)rack.size() || index>=(int)limits21::inserts))
         return Result::fail(ko("기존 슬롯을 선택하거나 빈 슬롯을 확보하세요."));
     Rack next=kind==slot ? rack : stored.inserts;
     if (kind==slot) {
@@ -544,7 +548,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
     String instrument25,dragId25;
     bool dragging25=false;
     bool matchesInstrument(const preset::Item& item) const {
-        if(!preset::usesInstrument(item.kind)||!studio.track()||master())return false;
+        if(!preset::usesInstrument(item.kind)||!studio.track()||mixerOnly())return false;
         if(item.instrument.isNotEmpty())return item.instrument==instrument25;
         // Older libraries have no instrument key. Their summary starts with
         // voiceName. Never parse all of the large patch files on a filter click.
@@ -574,12 +578,18 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
     uint64_t lastRevision=0;
     static String ko(const char* s){return preset::ko(s);}
     bool master() const {return target.getSelectedId()==2;}
-    int trackNumber() const {return master() ? -1 : studio.selectedTrack;}
+    // The bus that was selected in the mixer when the window opened.
+    int busNumber=-1;
+    bool bus() const {return target.getSelectedId()==3 && busNumber>=0 && busNumber<studio.project.busCount;}
+    bool mixerOnly() const {return master() || bus();}
+    int trackNumber() const {return master() ? -1 : bus() ? -2-busNumber : studio.selectedTrack;}
+    int rackRow() const {return bus() ? busOut::engineRow(studio.project,busNumber) : trackNumber();}
     bool idle() const {return !studio.busy() && !studio.audio.isRecording() && !studio.audio.midiRecording();}
-    bool hasTrack() const {return master() || studio.track()!=nullptr;}
+    bool hasTrack() const {return mixerOnly() || (target.getSelectedId()==1 && studio.track()!=nullptr);}
     const preset::Rack& rack() const {
         static const preset::Rack empty;
         if (master()) return studio.project.master.inserts;
+        if (bus()) {const auto* t=busOut::at(studio.project,busNumber);return t ? t->inserts : empty;}
         return studio.track() ? studio.track()->inserts : empty;
     }
     const preset::Item* at(int row) const {
@@ -598,7 +608,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
 
     void updateTarget(bool force=false) {
         auto* t=studio.track();
-        const String next=master() ? String("master") : t ? "track-"+t->id : String();
+        const String next=master() ? String("master") : bus() ? busOut::id(busNumber) : t ? "track-"+t->id : String();
         const bool changed=next!=targetKey;
         if (!force && !changed && studio.revision()==lastRevision) {buttons();return;}
         if (changed) {
@@ -610,8 +620,8 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         }
         targetKey=next;
         lastRevision=studio.revision();
-        targetName=master() ? String("Master") : t ? displayText(t->name) : ko("트랙 선택 필요");
-        const bool audioOnly=master() || !t || t->instrument=="audio";
+        targetName=master() ? String("Master") : bus() ? busOut::name(studio.project,busNumber) : t ? displayText(t->name) : ko("트랙 선택 필요");
+        const bool audioOnly=mixerOnly() || !t || t->instrument=="audio";
         const auto kind25=audioOnly?String():preset::instrumentKey(*t);
         if(instrument25!=kind25){
             instrument25=kind25;
@@ -626,10 +636,10 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
             const int old=saveKind.getSelectedId();
             saveKind.clear(dontSendNotification);
             for (int k=preset::voice;k<=preset::soundFx;++k)
-                if (!(master() && (preset::usesInstrument(k)||k==preset::soundFx)) && !(audioOnly && k==preset::voice))
+                if (!(mixerOnly() && preset::usesInstrument(k)) && !(master() && k==preset::soundFx) && !(audioOnly && k==preset::voice))
                     saveKind.addItem(preset::kindName(k),k);
             saveKind.setSelectedId(saveKind.indexOfItemId(old)>=0 ? old :
-                master() ? (rack().empty()?preset::equalizer:preset::chain) : audioOnly ? preset::channel : preset::voice,
+                mixerOnly() ? (rack().empty()?preset::equalizer:preset::chain) : audioOnly ? preset::channel : preset::voice,
                 dontSendNotification);
             if (changed) tell({});
         }
@@ -640,7 +650,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
             const auto oldSlot=sourceSlot.getSelectedId();
             sourceSlot.clear(dontSendNotification);
             destinationSlot.clear(dontSendNotification);
-            if (rack().size()<8) destinationSlot.addItem(ko("+ 맨 뒤에 추가"),9);
+            if (rack().size()<limits21::inserts) destinationSlot.addItem(ko("+ 맨 뒤에 추가"),99);
             int i=0;
             for (auto& fx:rack()) {
                 const String text=String(++i)+"   "+preset::pluginName(fx.xml);
@@ -648,7 +658,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
                 destinationSlot.addItem(ko("교체   ")+text,i);
             }
             sourceSlot.setSelectedId(i ? (changed?1:jlimit(1,i,oldSlot)) : 0,dontSendNotification);
-            destinationSlot.setSelectedId(i<8?9:0,dontSendNotification);
+            destinationSlot.setSelectedId(i<(int)limits21::inserts?99:0,dontSendNotification);
         }
         buttons();
         repaint();
@@ -665,7 +675,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         auto canUse=[&](int k) {
             if (!ready || (master() && k==preset::soundFx)) return false;
             if (!preset::usesInstrument(k)) return true;
-            return !master() && studio.track()->frozenFile.isEmpty() && (k!=preset::voice || studio.track()->instrument!="audio");
+            return !mixerOnly() && studio.track()->frozenFile.isEmpty() && (k!=preset::voice || studio.track()->instrument!="audio");
         };
         save.setEnabled(canUse(kind) && (!selectingSlot || sourceSlot.getSelectedId()>0)
             && (kind!=preset::chain || !rack().empty()));
@@ -687,7 +697,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         archive.setEnabled(item!=nullptr);
         archive.setButtonText(item && item->archived ? ko("복원") : ko("보관"));
         change.setEnabled(item!=nullptr);
-        const bool append=applySlot && destinationSlot.getSelectedId()==9;
+        const bool append=applySlot && destinationSlot.getSelectedId()==99;
         apply.setButtonText(append ? ko("Insert 추가") : applySlot ? ko("슬롯 교체") :
             item && item->kind==preset::chain ? ko("체인 교체") : item && item->kind==preset::channel ? ko("트랙 설정 적용") : ko("적용"));
         if (applySlot!=slotWasVisible || selectingSlot!=sourceWasVisible) {
@@ -801,7 +811,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
                 title=base+" "+String(n);
         }
         AudioProcessor* proc=nullptr;
-        if (kind==preset::slot) proc=studio.audio.effect(trackNumber(),sourceSlot.getSelectedId()-1);
+        if (kind==preset::slot) proc=studio.audio.effect(rackRow(),sourceSlot.getSelectedId()-1);
         else if(kind==preset::voice && (stored.instrument=="vst3" || stored.instrument=="sana" || stored.instrument=="fami"))
             proc=studio.audio.processor(trackNumber());
         put(stored,kind,title,group.getText(),preset::parameterPreview(proc));
@@ -876,7 +886,7 @@ class PresetLibrary final : public Component, private ListBoxModel, private Time
         studio.audio.captureStates(studio.project);
         auto candidate=studio.project;
         const auto kind=current()->kind;
-        int index=destinationSlot.getSelectedId()==9 ? (int)rack().size() : destinationSlot.getSelectedId()-1;
+        int index=destinationSlot.getSelectedId()==99 ? (int)rack().size() : destinationSlot.getSelectedId()-1;
         auto result=preset::merge(candidate,trackNumber(),stored,kind,index);
         if (result.failed()) {tell(result.getErrorMessage(),true);return;}
         commit(std::move(candidate),current()->title);
@@ -956,7 +966,9 @@ public:
         }
         target.addItem(ko("선택 트랙"),1);
         target.addItem("Master",2);
-        target.setSelectedId(openMaster?2:1,dontSendNotification);
+        busNumber=owner.mixerBus();
+        if(busNumber>=0)target.addItem(busOut::name(owner.project,busNumber),3);
+        target.setSelectedId(openMaster?2:busNumber>=0?3:1,dontSendNotification);
         target.setTitle(ko("저장 및 적용 대상"));
         target.onChange=[this]{updateTarget(true);};
         sourceSlot.setTextWhenNothingSelected(ko("슬롯 없음"));
@@ -993,12 +1005,12 @@ public:
         sound25::setupCurve(curve);
         curve.onDragStart=[this]{
             dragging25=true;dragId25=studio.track()?studio.track()->id:String();
-            if(curve.isEnabled()&&!master()&&studio.track())studio.checkpoint();
+            if(curve.isEnabled()&&!mixerOnly()&&studio.track())studio.checkpoint();
         };
         curve.onDragEnd=[this]{dragging25=false;updateTarget(true);};
         curve.onValueChange=[this]{
             auto* t=studio.track();
-            if(!t||master()||!idle()||t->instrument=="audio"||t->frozenFile.isNotEmpty()||
+            if(!t||mixerOnly()||!idle()||t->instrument=="audio"||t->frozenFile.isNotEmpty()||
                targetKey!="track-"+t->id||(dragging25&&dragId25!=t->id))return;
             if(!dragging25)studio.checkpoint();
             t->velocityCurve25=(float)curve.getValue();studio.mixerChanged();repaint();
@@ -1140,9 +1152,9 @@ public:
         if(lineText.isEmpty()){
             if(!idle())lineText=ko("녹음이나 내보내기가 끝나면 적용할 수 있습니다.");
             else if(!hasTrack())lineText=ko("Playlist에서 트랙을 선택하세요.");
-            else if(!master() && studio.track()->frozenFile.isNotEmpty())lineText=ko("악기나 트랙 전체를 적용하려면 Freeze를 먼저 해제하세요.");
+            else if(!mixerOnly() && studio.track()->frozenFile.isNotEmpty())lineText=ko("악기나 트랙 전체를 적용하려면 Freeze를 먼저 해제하세요.");
             else if(current()&&current()->kind==preset::soundFx&&master())lineText=ko("Sound FX는 트랙을 선택해 적용하세요.");
-            else if(current() && preset::usesInstrument(current()->kind) && master())lineText=ko("Master에는 Insert FX, FX Chain, EQ를 적용할 수 있습니다.");
+            else if(current() && preset::usesInstrument(current()->kind) && mixerOnly())lineText=ko("Master와 Bus에는 Insert FX, FX Chain, EQ를 적용할 수 있습니다.");
             else if (current() && preview && current()->kind==preset::channel &&
                      (preview->instrument=="audio")!=(studio.track()->instrument=="audio")) lineText=ko("같은 종류의 트랙에만 적용할 수 있습니다.");
         }

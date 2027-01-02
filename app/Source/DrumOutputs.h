@@ -25,8 +25,10 @@ inline bool sameChannels(const Track& a,const Track& b){
 }
 // The row of a channel in the engine, for meters, scopes and plug-in windows.
 inline int engineIndex(const Project& p,int track,int channel){
-    if(channel<0||!juce::isPositiveAndBelow(track,(int)p.tracks.size()))return track;
+    // The channels of the Master are the strips of the buses. They follow those of the kits.
+    if(channel<0||track>=(int)p.tracks.size())return track;
     int n=(int)p.tracks.size();
+    if(track<0)track=n;
     for(int i=0;i<track;++i)n+=(int)p.tracks[(size_t)i].channels.size();
     return n+channel;
 }

@@ -360,10 +360,49 @@ struct MissingProducts {
             for(int c=0;c<(int)t.channels.size();++c)for(int k=0;k<(int)t.channels[(size_t)c].inserts.size();++k)
                 if(!owner.audio.effect(drumOut::engineIndex(owner.project,i,c),k))add(t.channels[(size_t)c].inserts[(size_t)k].xml);
         };
-        inspect(-1,owner.project.master);
+        inspect(-1,owner.project.master); // With the strips of the buses.
         for(int i=0;i<(int)owner.project.tracks.size();++i)inspect(i,owner.project.tracks[(size_t)i]);
     }
 };
+}
+bool Studio::instrumentMissing12(int i){
+    return isPositiveAndBelow(i,(int)project.tracks.size())&&audio.instrumentMissing12(i);
+}
+// Everything that would be silent or skipped in a file: "track · product · reason".
+StringArray Studio::unresolved12(bool selectedOnly){
+    StringArray lines;
+    const auto product=[](const String& text,const String& other){
+        PluginDescription d;
+        if(auto xml=parseXML(text);xml&&d.loadFromXml(*xml)&&d.name.isNotEmpty())return displayText(d.name);
+        return other;
+    };
+    const auto rack=[&](const Track& t,const String& name,int row){
+        if(t.fxBypass)return;
+        for(int k=0;k<(int)t.inserts.size();++k){
+            if(t.inserts[(size_t)k].bypass)continue;
+            using State=AudioEngine::Slot12;
+            const auto state=audio.slotState12(row,k);
+            if(state!=State::missing&&state!=State::stopped)continue;
+            lines.add(displayText(name)+ko("  ·  ")+product(t.inserts[(size_t)k].xml,"Insert "+String(k+1))+ko("  ·  ")+
+                (audio.safePlugins?ko("보호 모드"):state==State::missing?ko("열 수 없음"):ko("중단됨")));
+        }
+    };
+    for(int i=0;i<(int)project.tracks.size();++i){
+        const auto& t=project.tracks[(size_t)i];
+        if(t.reference||(selectedOnly&&i!=selectedTrack))continue;
+        if(instrumentMissing12(i))lines.add(displayText(t.name)+ko("  ·  ")+product(t.pluginXml,instrumentName(t.instrument))+ko("  ·  악기 없음, 무음"));
+        if(t.frozenFile.isEmpty())rack(t,t.name,i);
+        for(int c=0;c<(int)t.channels.size();++c)rack(t.channels[(size_t)c],t.name+" / "+t.channels[(size_t)c].name,drumOut::engineIndex(project,i,c));
+    }
+    if(!selectedOnly){
+        for(int k=0;k<(int)project.master.channels.size();++k)
+            rack(project.master.channels[(size_t)k],busOut::name(project,k),drumOut::engineIndex(project,-1,k));
+        rack(project.master,"Master",-1);
+    }
+    if(mediaMissing())lines.add(ko("찾지 못한 오디오 파일"));
+    return lines;
+}
+namespace {
 // An inline notice leaves the transport and editors usable. Show it once on
 // open, then only on an explicit retry. The original slots and states stay put.
 struct MissingPanel final:Component {
@@ -541,7 +580,7 @@ void Studio::autosave() {
     }catch(...){retryRecovery27=now+10000;showStatus(ko("자동 저장 시작 실패 · 10초 뒤 재시도"));}
 }
 void Studio::openEq(bool master){
-    if(busy()||(!master&&!track()))return;
+    if(busy()||(!master&&!mixerTrack()))return;
     if(raiseUtility(ko(master?"Master · Parametric EQ":"Parametric EQ")))return;
     openUtility(ko(master?"Master · Parametric EQ":"Parametric EQ"),createEqPanel(*this,master).release());
     settingsWindow->setResizeLimits(680,410,2200,1400);
@@ -562,7 +601,7 @@ void Studio::openAnalysis(){
     openUtility(ko("출력 분석"),makeAnalysis(*this));settingsWindow->setResizeLimits(720,440,2400,1400);
 }
 void Studio::openSoundFx(){
-    if(busy()||!track()||raiseUtility("Sound FX"))return;
+    if(busy()||!mixerTrack()||raiseUtility("Sound FX"))return;
     openUtility("Sound FX",makeSoundFx14(*this));settingsWindow->setResizeLimits(780,512,1600,1080);
 }
 void Studio::openMasterTools(){
@@ -610,7 +649,7 @@ void Studio::openUtility(String name, Component *c,std::shared_ptr<AudioPluginIn
             }
             for(int c=0;c<(int)t.channels.size();++c)for(int i=0;i<(int)t.channels[(size_t)c].inserts.size();++i)
                 if(audio.effect(drumOut::engineIndex(project,row,c),i)==key){
-                    name=t.name+" / "+t.channels[(size_t)c].name+"  /  "+String(i+1)+"  "+name;
+                    name=(row<0?busOut::title(project,c):t.name+" / "+t.channels[(size_t)c].name)+"  /  "+String(i+1)+"  "+name;
                     return true;
                 }
             return false;
@@ -802,6 +841,7 @@ void Studio::toolsMenu() {
     add(menu,ko("그룹 · Send"),[this]{openRoutingMatrix();});
     add(menu,"Sound FX    Shift+F9",[this]{openSoundFx();},has);
     add(menu,ko("출력 설정    Shift+F10"),[this]{openMasterTools();});
+    add(menu,ko("헤드폰 믹스"),[this]{openCues12();});
     add(menu,ko("출력 분석"),[this]{openAnalysis();});
     add(menu,ko("즐겨찾기    Shift+F8"),[this]{favoriteMenu();});
     add(menu,ko("단축키 설정…"),[this]{editShortcuts();});
@@ -877,7 +917,7 @@ void Studio::toolsMenu() {
     add(automation,ko("MIDI Learn · 컨트롤러…"),[this]{openMidiLearn23();});
     add(automation,ko("녹음 설정…"),[this]{openRecording();});
     add(automation,ko("MIDI 컨트롤 트랙…"),[this]{openControlPanel();});
-    add(automation,ko("Automation · 전체 레인"),[this]{openUtility(ko("Automation · 전체 레인"),makeAutomationOverview(false));settingsWindow->setResizeLimits(680,360,2400,1500);});
+    add(automation,ko("Automation · 전체 레인"),[this]{openUtility(ko("Automation · 전체 레인"),makeAutomationOverview(Place12::track));settingsWindow->setResizeLimits(680,360,2400,1500);});
     add(automation,"Master Automation",[this]{openMasterAutomation();});
     add(automation,ko("Playlist Automation 표시 전환"),[this]{openAutomation();},track()!=nullptr);
     add(
@@ -949,7 +989,7 @@ void Studio::toolsMenu() {
             if (!d.isInstrument)
                 add(m, ko("삽입 · ") + d.name, [this, d, master] {
                     auto &rack = master ? project.master.inserts : track()->inserts;
-                    if (audio.safePlugins||rack.size() >= 8)
+                    if (audio.safePlugins||rack.size() >= limits21::inserts)
                         return;
                     checkpoint();
                     rack.push_back({d.createXml()->toString(), {}, false});
@@ -962,7 +1002,7 @@ void Studio::toolsMenu() {
                 if (auto x = parseXML(rack[i].xml))
                     d.loadFromXml(*x);
                 PopupMenu fx;
-                add(fx,ko("FX Automation…"),[this,i,master]{openFxAutomation(i,master);},audio.effect(ti,i)!=nullptr);
+                add(fx,ko("FX Automation…"),[this,i,master]{openFxAutomation(i,master?Place12::master:Place12::track);},audio.effect(ti,i)!=nullptr);
                 add(fx, ko("편집창 열기"), [this, i, ti] {
                     if (auto p = audio.effectHandle(ti, i))
                         if (auto *editor = p->getActiveEditor() ? p->getActiveEditor() : p->createEditorAndMakeActive())

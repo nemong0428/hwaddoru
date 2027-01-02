@@ -19,6 +19,7 @@ class Delay {
     int write = 0, valid = 0;
 public:
     void clear() noexcept { write = valid = 0; }
+    int filled() const noexcept { return valid; }
     Frame previous(int distance) const noexcept {
         if(distance<1||distance>valid)return {};
         return data[(write + Capacity - distance) & (Capacity - 1)];
@@ -31,6 +32,29 @@ public:
         if (valid < Capacity) ++valid;
         return output;
     }
+};
+
+// A line whose length may change while it plays. The old length stays in use until the
+// longer one is filled, so a plug-in that reports a new latency leaves no hole.
+struct Glide {
+    Delay<Stereo> line;
+    int lag=0;
+    void clear() noexcept {line.clear();held=lag;}
+    // cut: no glide, as in a render. It is called for every block, so an unchanged line stays.
+    void set(int want,bool cut) noexcept {
+        if(want==lag&&(!cut||held==want))return;
+        lag=want;
+        if(cut||!want){line.clear();held=want;}
+    }
+    Stereo push(Stereo v) noexcept {
+        if(!lag)return v;
+        if(line.filled()>=lag)held=lag;
+        if(held)return line.push(v,held);
+        line.push(v,limit);
+        return v;
+    }
+private:
+    int held=0;
 };
 
 inline void alignStereo(Delay<Stereo>& fifo,juce::AudioBuffer<float>& buffer,int samples) noexcept {
@@ -74,7 +98,7 @@ private:
 };
 
 struct Rack {
-    std::array<Reporter,8> taps;
+    std::array<Reporter,limits21::inserts> taps;
     void observe(const std::vector<RackEntry>& fx) {
         for(size_t i=0;i<taps.size();++i)taps[i].observe(i<fx.size()?fx[i].plugin.get():nullptr);
     }
@@ -96,7 +120,7 @@ struct Rack {
 struct TrackTiming {
     Reporter instrument;
     Rack inserts;
-    Delay<Stereo> output;
+    Glide output;
     std::unique_ptr<Delay<Stereo>> media;
     Delay<float> level,pan;
     int source=0, input=0, total=0, wait=0, flush=0;
